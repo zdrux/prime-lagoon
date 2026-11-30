@@ -3022,47 +3022,28 @@ function renderTable(resourceType, data) {
 
 
     let html = `
-
-        <div class="page-header">
-
-            ${titleHtml}
-
-            <div style="display:flex; align-items:center; gap:1rem;">
-
-                <div id="data-as-of-container" style="display:none; align-items:center; gap:0.4rem; font-size:0.75rem; color:var(--text-secondary); opacity:0.8;">
-
-                    <i class="far fa-clock"></i> Data as of: <span id="data-as-of-time" style="color:var(--accent-color); font-weight:600;">-</span>
-
-                    <span id="data-next-poll" style="font-style:italic; font-size:0.7rem;"></span>
-
+        <div class="card fade-in" style="padding:0; overflow:hidden;">
+            <div class="resource-header" style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+                <div style="display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;">
+                    <div class="inventory-search">
+                        <i class="fas fa-search" aria-hidden="true"></i>
+                        <input type="text" id="resource-filter" placeholder="Filter ${resourceType}..." onkeyup="filterTable()">
+                    </div>
+                    <div id="data-as-of-container" style="display:none; align-items:center; gap:0.4rem; font-size:0.76rem; color:var(--text-secondary);">
+                        <i class="far fa-clock"></i> Data as of: <span id="data-as-of-time" style="color:var(--accent-color); font-weight:600;">-</span>
+                        <span id="data-next-poll" style="font-style:italic; font-size:0.72rem;"></span>
+                    </div>
                 </div>
-
-                <input type="text" id="resource-filter" placeholder="Filter table..." class="form-input" style="width:250px;" onkeyup="filterTable()">
-
-                <div style="display:flex; gap:0.5rem;">
-
-                    <button class="btn btn-secondary" title="Export to Excel" onclick="exportTable('${resourceType}', 'excel')">
-
-                        <i class="fas fa-file-excel"></i>
-
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <span class="badge badge-blue" style="font-size:0.72rem;">${data.length} items</span>
+                    <button class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" title="Export to Excel" onclick="exportTable('${resourceType}', 'excel')">
+                        <i class="fas fa-file-excel"></i> Excel
                     </button>
-
-                    <button class="btn btn-secondary" title="Export to CSV" onclick="exportTable('${resourceType}', 'csv')">
-
-                        <i class="fas fa-file-csv"></i>
-
+                    <button class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" title="Export to CSV" onclick="exportTable('${resourceType}', 'csv')">
+                        <i class="fas fa-file-csv"></i> CSV
                     </button>
-
                 </div>
-
-                <span class="badge badge-blue">${data.length} items</span>
-
             </div>
-
-        </div>
-
-        <div class="card fade-in">
-
             <div class="table-container">
 
                 <table class="data-table" id="resource-table">

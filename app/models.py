@@ -67,6 +67,14 @@ class NamespaceCPUDaily(SQLModel, table=True):
     mapids_json: str
     ambiguous_quota: bool = False
 
+
+class MapIdAppMapping(SQLModel, table=True):
+    mapid: str = Field(primary_key=True)
+    app_name: str
+    lob: Optional[str] = None
+    updated_at: datetime = Field(default_factory=utc_now)
+    updated_by: Optional[str] = None
+
 class AuditBundle(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True)

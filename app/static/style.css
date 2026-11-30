@@ -840,11 +840,40 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 #cpu-results .cpu-row-button,
-#cpu-run .cpu-row-button {
+#cpu-run .cpu-row-button,
+#cpu-mapid-modal .cpu-row-button {
     padding: 0.15rem 0.4rem;
     font-size: 0.8rem;
     line-height: 1.3;
     border-radius: 0.35rem;
+}
+
+.cpu-mapid-section {
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.35rem;
+    background: var(--bg-primary);
+    margin-bottom: 0.75rem;
+}
+
+.cpu-mapid-form {
+    display: grid;
+    grid-template-columns: minmax(110px, 0.8fr) minmax(180px, 1.5fr) minmax(150px, 1.2fr) auto;
+    gap: 0.5rem;
+    align-items: center;
+    margin-bottom: 0.75rem;
+}
+
+.cpu-mapid-unmapped {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.5rem;
+}
+
+#cpu-mapid-modal .data-table th,
+#cpu-mapid-modal .data-table td {
+    padding: 0.35rem 0.6rem;
 }
 
 .cpu-run-selection-actions {

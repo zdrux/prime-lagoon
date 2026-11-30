@@ -141,8 +141,8 @@
     const environment = get('cpu-environment');
     const activeEnvironments = new Set();
     const sortableFields = new Set(['date_et', 'cluster', 'environment', 'namespace', 'mapid',
-        'cpu_limit_quota_vcpu', 'cpu_request_quota_vcpu', 'memory_requests_gib', 'memory_limits_gib',
-        'avg_vcpu', 'sum_avg_vcpu_hours', 'hours_with_data']);
+        'app_name', 'lob', 'cpu_limit_quota_vcpu', 'cpu_request_quota_vcpu', 'memory_requests_gib',
+        'memory_limits_gib', 'avg_vcpu', 'sum_avg_vcpu_hours', 'hours_with_data']);
     let sortField = '';
     let descending = false;
 
@@ -685,4 +685,287 @@
         request?.abort();
         searchTimer = setTimeout(() => loadPage(1), 250);
     });
+
+    const mapidModal = get('cpu-mapid-modal');
+    if (mapidModal) {
+        const canManage = mapidModal.dataset.canManage === 'true';
+        const mapidStatus = get('cpu-mapid-status');
+        const mapidSearch = get('cpu-mapid-search');
+        const mapidRows = get('cpu-mapid-rows');
+        const mapidCount = get('cpu-mapid-count');
+        const mapidForm = get('cpu-mapid-form');
+        const mapidInput = get('cpu-mapid-input');
+        const appNameInput = get('cpu-appname-input');
+        const lobInput = get('cpu-lob-input');
+        const mapidSave = get('cpu-mapid-save');
+        const mapidCancel = get('cpu-mapid-cancel');
+        const mapidFile = get('cpu-mapid-file');
+        const mapidUploadBtn = get('cpu-mapid-upload-btn');
+        const unmappedWrap = get('cpu-mapid-unmapped-wrap');
+        const unmappedList = get('cpu-mapid-unmapped');
+        let mappings = [];
+
+        function resetMapidForm() {
+            if (!mapidForm) return;
+            mapidInput.value = '';
+            mapidInput.readOnly = false;
+            appNameInput.value = '';
+            lobInput.value = '';
+            mapidSave.textContent = 'Save';
+            mapidCancel.hidden = true;
+        }
+
+        function renderMappings() {
+            const term = mapidSearch.value.trim().toLowerCase();
+            const filtered = term
+                ? mappings.filter(item =>
+                    item.mapid.toLowerCase().includes(term) ||
+                    item.app_name.toLowerCase().includes(term) ||
+                    (item.lob || '').toLowerCase().includes(term))
+                : mappings;
+            mapidCount.textContent = filtered.length + ' of ' + mappings.length + ' mappings';
+            mapidRows.replaceChildren();
+            if (!filtered.length) {
+                const row = mapidRows.insertRow();
+                const cell = row.insertCell();
+                cell.colSpan = canManage ? 4 : 3;
+                cell.style.textAlign = 'center';
+                cell.style.opacity = '0.7';
+                cell.textContent = mappings.length
+                    ? 'No mappings match your filter.'
+                    : 'No MAPID mappings defined yet.';
+                return;
+            }
+            for (const item of filtered) {
+                const row = mapidRows.insertRow();
+                appendCell(row, item.mapid);
+                appendCell(row, item.app_name);
+                appendCell(row, item.lob || '—');
+                if (canManage) {
+                    const actions = row.insertCell();
+                    actions.style.display = 'flex';
+                    actions.style.gap = '0.35rem';
+                    const editBtn = document.createElement('button');
+                    editBtn.type = 'button';
+                    editBtn.className = 'btn btn-secondary cpu-row-button';
+                    editBtn.title = 'Edit';
+                    editBtn.setAttribute('aria-label', 'Edit ' + item.mapid);
+                    editBtn.innerHTML = '<i class="fas fa-edit" aria-hidden="true"></i>';
+                    editBtn.addEventListener('click', () => {
+                        mapidInput.value = item.mapid;
+                        mapidInput.readOnly = true;
+                        appNameInput.value = item.app_name;
+                        lobInput.value = item.lob || '';
+                        mapidSave.textContent = 'Update';
+                        mapidCancel.hidden = false;
+                        appNameInput.focus();
+                    });
+                    const delBtn = document.createElement('button');
+                    delBtn.type = 'button';
+                    delBtn.className = 'btn btn-danger cpu-row-button';
+                    delBtn.title = 'Delete';
+                    delBtn.setAttribute('aria-label', 'Delete ' + item.mapid);
+                    delBtn.innerHTML = '<i class="fas fa-trash" aria-hidden="true"></i>';
+                    delBtn.addEventListener('click', async () => {
+                        if (!confirm('Remove mapping for MAPID "' + item.mapid + '"?')) return;
+                        mapidStatus.textContent = 'Deleting mapping…';
+                        try {
+                            await read(endpoint + '/mapid-mappings/' + encodeURIComponent(item.mapid), {
+                                method: 'DELETE',
+                            });
+                            if (mapidInput.value.trim().toLowerCase() === item.mapid.toLowerCase()) {
+                                resetMapidForm();
+                            }
+                            await loadMappings();
+                            mapidStatus.textContent = 'Removed mapping for MAPID ' + item.mapid + '.';
+                            if (scope) loadPage(page);
+                        } catch (error) {
+                            mapidStatus.textContent = error.message;
+                        }
+                    });
+                    actions.append(editBtn, delBtn);
+                }
+            }
+        }
+
+        function renderUnmapped(unmapped) {
+            if (!unmappedWrap || !unmappedList) return;
+            unmappedList.replaceChildren();
+            if (!unmapped.length) {
+                unmappedWrap.hidden = true;
+                return;
+            }
+            unmappedWrap.hidden = false;
+            for (const value of unmapped) {
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'filter-btn';
+                chip.textContent = value;
+                chip.addEventListener('click', () => {
+                    mapidInput.value = value;
+                    mapidInput.readOnly = false;
+                    appNameInput.value = '';
+                    lobInput.value = '';
+                    mapidSave.textContent = 'Save';
+                    mapidCancel.hidden = true;
+                    appNameInput.focus();
+                });
+                unmappedList.append(chip);
+            }
+        }
+
+        async function loadMappings() {
+            mapidStatus.textContent = 'Loading mappings…';
+            try {
+                const data = await read(endpoint + '/mapid-mappings');
+                mappings = data.mappings || [];
+                renderMappings();
+                renderUnmapped(data.unmapped || []);
+                mapidStatus.textContent = '';
+            } catch (error) {
+                mapidStatus.textContent = error.message;
+            }
+        }
+
+        get('cpu-open-mapids').addEventListener('click', () => {
+            resetMapidForm();
+            mapidModal.showModal();
+            loadMappings();
+        });
+
+        mapidSearch.addEventListener('input', renderMappings);
+
+        if (mapidCancel) {
+            mapidCancel.addEventListener('click', resetMapidForm);
+        }
+
+        if (mapidForm) {
+            mapidForm.addEventListener('submit', async event => {
+                event.preventDefault();
+                const mapid = mapidInput.value.trim();
+                const app_name = appNameInput.value.trim();
+                const lob = lobInput.value.trim();
+                if (!mapid || !app_name) {
+                    mapidStatus.textContent = 'Both MAPID and App Name are required.';
+                    return;
+                }
+                mapidSave.disabled = true;
+                mapidStatus.textContent = 'Saving mapping…';
+                try {
+                    await read(endpoint + '/mapid-mappings', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ mapid, app_name, lob: lob || null }),
+                    });
+                    resetMapidForm();
+                    await loadMappings();
+                    mapidStatus.textContent = 'Saved mapping for MAPID ' + mapid + '.';
+                    if (scope) loadPage(page);
+                } catch (error) {
+                    mapidStatus.textContent = error.message;
+                } finally {
+                    mapidSave.disabled = false;
+                }
+            });
+        }
+
+        function normalizeHeader(value) {
+            return String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        }
+
+        function normalizeCell(value) {
+            if (value === null || value === undefined) return '';
+            if (typeof value === 'number') {
+                return Number.isInteger(value) ? String(value) : String(value).replace(/\.0+$/, '');
+            }
+            return String(value).trim();
+        }
+
+        function parseMappingSheet(rows) {
+            const mapidNames = new Set(['mapid', 'mapidentifier']);
+            const appNames = new Set(['appname', 'applicationname', 'application', 'app']);
+            const lobNames = new Set(['lob', 'lineofbusiness']);
+            let headerIndex = -1;
+            let mapidCol = -1;
+            let appCol = -1;
+            let lobCol = -1;
+            for (let i = 0; i < Math.min(rows.length, 10); i++) {
+                const cells = (rows[i] || []).map(normalizeHeader);
+                const mIdx = cells.findIndex(name => mapidNames.has(name));
+                const aIdx = cells.findIndex(name => appNames.has(name));
+                if (mIdx >= 0 && aIdx >= 0) {
+                    headerIndex = i;
+                    mapidCol = mIdx;
+                    appCol = aIdx;
+                    lobCol = cells.findIndex(name => lobNames.has(name));
+                    break;
+                }
+            }
+            if (headerIndex < 0) {
+                throw new Error('Could not find "Map ID" and "App Name" columns in the uploaded file.');
+            }
+            const items = [];
+            for (let i = headerIndex + 1; i < rows.length; i++) {
+                const row = rows[i] || [];
+                const mapid = normalizeCell(row[mapidCol]);
+                const app_name = normalizeCell(row[appCol]);
+                if (!mapid && !app_name) continue;
+                const item = { mapid, app_name };
+                if (lobCol >= 0) {
+                    const lob = normalizeCell(row[lobCol]);
+                    if (lob) item.lob = lob;
+                }
+                items.push(item);
+            }
+            return { items, hasLob: lobCol >= 0 };
+        }
+
+        if (mapidUploadBtn && mapidFile) {
+            mapidUploadBtn.addEventListener('click', () => mapidFile.click());
+            mapidFile.addEventListener('change', async () => {
+                const file = mapidFile.files?.[0];
+                mapidFile.value = '';
+                if (!file) return;
+                if (!window.XLSX) {
+                    mapidStatus.textContent = 'Spreadsheet parser is unavailable.';
+                    return;
+                }
+                mapidUploadBtn.disabled = true;
+                mapidStatus.textContent = 'Reading ' + file.name + '…';
+                try {
+                    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+                    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: false });
+                    const { items, hasLob } = parseMappingSheet(rows);
+                    if (!items.length) {
+                        throw new Error('No MAPID rows found in the uploaded file.');
+                    }
+                    mapidStatus.textContent = 'Importing ' + items.length + ' row(s)…';
+                    const result = await read(endpoint + '/mapid-mappings/bulk', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ items }),
+                    });
+                    await loadMappings();
+                    const parts = [
+                        result.created + ' created',
+                        result.updated + ' updated',
+                        result.unchanged + ' unchanged',
+                    ];
+                    if (result.skipped) parts.push(result.skipped + ' skipped');
+                    let message = 'Import complete (' + (hasLob ? 'MAPID, App Name, LOB' : 'MAPID, App Name') + '): ' + parts.join(', ') + '.';
+                    if (result.conflicts?.length) {
+                        message += ' Conflicting duplicate MAPIDs: ' + result.conflicts.slice(0, 5).join('; ') +
+                            (result.conflicts.length > 5 ? '…' : '') + '.';
+                    }
+                    mapidStatus.textContent = message;
+                    if (scope) loadPage(page);
+                } catch (error) {
+                    mapidStatus.textContent = error.message;
+                } finally {
+                    mapidUploadBtn.disabled = false;
+                }
+            });
+        }
+    }
 })();

@@ -272,3 +272,131 @@ def test_eastern_report_hours_follow_daylight_saving():
         "00:00 EDT", "01:00 EDT", "01:00 EST", "02:00 EST",
     ]
     assert [hour.fold for hour in fall[:4]] == [0, 0, 1, 0]
+
+
+def test_mapid_mappings_crud_bulk_upload_permissions_and_report_enrichment(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'mapid.db'}", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    today = namespace_cpu.eastern_today()
+    yesterday = today - timedelta(days=1)
+
+    with Session(engine) as session:
+        session.add_all([
+            Cluster(id=1, name="cmsp-dev", environment="DEV", api_url="https://api.example.test", token="t"),
+            AppConfig(key="SNAPSHOT_RETENTION_DAYS", value="30"),
+            NamespaceCPUDaily(
+                cluster_id=1, day=yesterday, eastern_day=True, namespace="notes-dev",
+                cluster_name="cmsp-dev", environment="DEV",
+                usage_json=json.dumps([1.0] * 24), quota_json=json.dumps([4.0] * 24),
+                mapids_json=json.dumps(["5294"] * 24),
+            ),
+            NamespaceCPUDaily(
+                cluster_id=1, day=yesterday, eastern_day=True, namespace="ai-poc-dev",
+                cluster_name="cmsp-dev", environment="DEV",
+                usage_json=json.dumps([2.0] * 24), quota_json=json.dumps([8.0] * 24),
+                mapids_json=json.dumps(["POC"] * 24),
+            ),
+            NamespaceCPUDaily(
+                cluster_id=1, day=yesterday, eastern_day=True, namespace="unmapped-ns",
+                cluster_name="cmsp-dev", environment="DEV",
+                usage_json=json.dumps([0.5] * 24), quota_json=json.dumps([2.0] * 24),
+                mapids_json=json.dumps(["99999"] * 24),
+            ),
+        ])
+        session.commit()
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    current_user = {"user": User(username="ops1", role="operator")}
+    monkeypatch.setitem(app.dependency_overrides, get_session, override_session)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: current_user["user"])
+
+    client = TestClient(app)
+    base = "/api/reporting/namespace-cpu"
+
+    # Initial unmapped list includes observed MAPIDs
+    initial = client.get(base + "/mapid-mappings")
+    assert initial.status_code == 200
+    assert initial.json()["mappings"] == []
+    assert initial.json()["unmapped"] == ["5294", "99999", "POC"]
+
+    # Operator can bulk upload with duplicate Map IDs and optional LOB
+    bulk = client.post(base + "/mapid-mappings/bulk", json={
+        "items": [
+            {"mapid": "5294", "app_name": "ESP Internet Site", "lob": "Application Engineering"},
+            {"mapid": "5294", "app_name": "ESP Internet Site", "lob": "Application Engineering"},
+            {"mapid": "poc", "app_name": "Proof of Concept"},
+            {"mapid": "", "app_name": "Missing ID"},
+        ],
+    })
+    assert bulk.status_code == 200
+    assert bulk.json() == {"created": 2, "updated": 0, "unchanged": 0, "skipped": 1, "conflicts": []}
+
+    # Re-uploading 5294 without LOB preserves existing LOB
+    reupload = client.post(base + "/mapid-mappings/bulk", json={
+        "items": [{"mapid": "5294", "app_name": "ESP Internet Site"}],
+    })
+    assert reupload.status_code == 200
+    assert reupload.json()["unchanged"] == 1
+
+    # Unmapped list now only contains 99999
+    listed = client.get(base + "/mapid-mappings").json()
+    assert listed["unmapped"] == ["99999"]
+    assert [(m["mapid"], m["app_name"], m["lob"]) for m in listed["mappings"]] == [
+        ("5294", "ESP Internet Site", "Application Engineering"),
+        ("poc", "Proof of Concept", ""),
+    ]
+
+    # Report rows dynamically include app_name and lob (case-insensitive match for POC)
+    params = {"start": yesterday.isoformat(), "end": yesterday.isoformat()}
+    rows = {r["namespace"]: r for r in client.get(base, params=params).json()["rows"]}
+    assert rows["notes-dev"]["app_name"] == "ESP Internet Site"
+    assert rows["notes-dev"]["lob"] == "Application Engineering"
+    assert rows["ai-poc-dev"]["app_name"] == "Proof of Concept"
+    assert rows["ai-poc-dev"]["lob"] == ""
+    assert rows["unmapped-ns"]["app_name"] == ""
+    assert rows["unmapped-ns"]["lob"] == ""
+
+    # Search by app_name and by lob
+    assert [r["namespace"] for r in client.get(base, params={**params, "search": "Proof of Concept"}).json()["rows"]] == ["ai-poc-dev"]
+    assert [r["namespace"] for r in client.get(base, params={**params, "search": "Application Engineering"}).json()["rows"]] == ["notes-dev"]
+
+    # Sort by app_name
+    sorted_asc = client.get(base, params={**params, "sort": "app_name", "descending": "false"}).json()["rows"]
+    assert [r["namespace"] for r in sorted_asc] == ["notes-dev", "ai-poc-dev", "unmapped-ns"]
+
+    # CSV export includes app_name and lob
+    exported = list(csv.DictReader(io.StringIO(
+        client.get(base + "/export", params={**params, "fields": ["namespace", "mapid", "app_name", "lob"]}).text
+    )))
+    by_ns = {r["namespace"]: r for r in exported}
+    assert by_ns["notes-dev"] == {
+        "namespace": "notes-dev", "mapid": "5294", "app_name": "ESP Internet Site", "lob": "Application Engineering",
+    }
+
+    # Operator can manually update and delete
+    updated = client.put(base + "/mapid-mappings", json={
+        "mapid": "POC", "app_name": "Sandbox POC", "lob": "Platform",
+    })
+    assert updated.status_code == 200
+    assert updated.json()["app_name"] == "Sandbox POC"
+    assert updated.json()["lob"] == "Platform"
+
+    deleted = client.delete(base + "/mapid-mappings/poc")
+    assert deleted.status_code == 200
+    assert client.delete(base + "/mapid-mappings/poc").status_code == 404
+
+    # Regular user cannot modify mappings (403)
+    current_user["user"] = User(username="viewer", role="user")
+    assert client.put(base + "/mapid-mappings", json={"mapid": "1", "app_name": "Test"}).status_code == 403
+    assert client.post(base + "/mapid-mappings/bulk", json={"items": []}).status_code == 403
+    assert client.delete(base + "/mapid-mappings/5294").status_code == 403
+
+    # Operator sees the MAPID Mappings UI controls on the report page
+    current_user["user"] = User(username="ops1", role="operator")
+    html = client.get("/reports?tab=namespace-cpu").text
+    assert 'id="cpu-open-mapids"' in html
+    assert 'id="cpu-mapid-modal"' in html
+    assert 'id="cpu-mapid-upload-btn"' in html

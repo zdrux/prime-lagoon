@@ -8,12 +8,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, tuple_
+from pydantic import BaseModel
+from sqlalchemy import func, or_, text, tuple_
 from sqlmodel import Session, select
 
 from app.database import get_session
 from app.dependencies import get_current_user, operator_allowed
-from app.models import Cluster, NamespaceCPUCollection, NamespaceCPUDaily, User
+from app.models import Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, User, utc_now
 from app.services.namespace_cpu import CollectionResult, collect_day, eastern_today, report_hours, retention_start
 from app.services.page_access import require_page_access
 
@@ -26,6 +27,8 @@ REPORT_FIELDS = {
     "environment": "Environment",
     "namespace": "Namespace",
     "mapid": "MAPID",
+    "app_name": "App Name",
+    "lob": "LOB",
     "cpu_limit_quota_vcpu": "CPU limits",
     "cpu_request_quota_vcpu": "CPU requests",
     "avg_vcpu": "Avg CPU (vCPU)",
@@ -197,6 +200,13 @@ def scope_conditions(model, scope):
     return conditions
 
 
+def load_mapid_lookup(session: Session) -> dict[str, tuple[str, str]]:
+    return {
+        record.mapid.strip().lower(): (record.app_name, record.lob or "")
+        for record in session.exec(select(MapIdAppMapping)).all()
+    }
+
+
 def report_query(scope, environments, search: str, sort: str, descending: bool):
     row = NamespaceCPUDaily
     statement = select(row).where(row.eastern_day == True, *scope_conditions(row, scope))
@@ -205,12 +215,20 @@ def report_query(scope, environments, search: str, sort: str, descending: bool):
     if search.strip():
         term = search.strip().lower()
         mapids = func.json_each(row.mapids_json).table_valued("value")
+        mapping = MapIdAppMapping
         statement = statement.where(or_(*(
             func.lower(column).contains(term, autoescape=True)
             for column in (row.cluster_name, row.namespace, row.environment, row.day)
-        ), select(1).select_from(mapids).where(
-            func.lower(mapids.c.value).contains(term, autoescape=True)
-        ).exists()))
+        ), select(1).select_from(mapids).where(or_(
+            func.lower(mapids.c.value).contains(term, autoescape=True),
+            select(1).select_from(mapping).where(
+                func.lower(mapping.mapid) == func.lower(func.trim(mapids.c.value)),
+                or_(
+                    func.lower(mapping.app_name).contains(term, autoescape=True),
+                    func.lower(func.coalesce(mapping.lob, "")).contains(term, autoescape=True),
+                ),
+            ).exists(),
+        )).exists()))
     usage = func.json_each(row.usage_json).table_valued("key", "value")
     labels = func.json_each(row.mapids_json).table_valued("value")
     columns = {
@@ -219,6 +237,12 @@ def report_query(scope, environments, search: str, sort: str, descending: bool):
         "environment": func.lower(row.environment),
         "namespace": func.lower(row.namespace),
         "mapid": select(func.min(func.lower(labels.c.value))).scalar_subquery(),
+        "app_name": select(func.min(func.lower(MapIdAppMapping.app_name))).select_from(labels).join(
+            MapIdAppMapping, func.lower(MapIdAppMapping.mapid) == func.lower(func.trim(labels.c.value)),
+        ).scalar_subquery(),
+        "lob": select(func.min(func.lower(MapIdAppMapping.lob))).select_from(labels).join(
+            MapIdAppMapping, func.lower(MapIdAppMapping.mapid) == func.lower(func.trim(labels.c.value)),
+        ).where(MapIdAppMapping.lob.is_not(None), MapIdAppMapping.lob != "").scalar_subquery(),
         "cpu_limit_quota_vcpu": func.json_extract(row.quota_json, "$[#-1]"),
         "cpu_request_quota_vcpu": row.cpu_request_quota_vcpu,
         "avg_vcpu": select(func.avg(usage.c.value)).scalar_subquery(),
@@ -236,11 +260,23 @@ def report_query(scope, environments, search: str, sort: str, descending: bool):
     return statement.order_by(row.day.desc(), row.cluster_name, row.namespace, row.cluster_id)
 
 
-def summarize(row: NamespaceCPUDaily):
+def summarize(row: NamespaceCPUDaily, mapid_lookup: dict[str, tuple[str, str]] | None = None):
     usage = json.loads(row.usage_json)
     quota = json.loads(row.quota_json)
     labels = json.loads(row.mapids_json)
     mapids = sorted({label for label in labels if label is not None})
+    lookup = mapid_lookup or {}
+    app_names = []
+    lobs = []
+    for mapid in mapids:
+        resolved = lookup.get(mapid.strip().lower())
+        if not resolved:
+            continue
+        app_name, lob = resolved
+        if app_name and app_name not in app_names:
+            app_names.append(app_name)
+        if lob and lob not in lobs:
+            lobs.append(lob)
     measured = [value for value in usage if value is not None]
     hours = report_hours(row.day)
     memory = json.loads(row.memory_json) if row.memory_json else {}
@@ -249,6 +285,7 @@ def summarize(row: NamespaceCPUDaily):
     return {
         "date_et": row.day, "cluster": row.cluster_name, "environment": row.environment,
         "namespace": row.namespace, "mapid": ", ".join(mapids),
+        "app_name": ", ".join(app_names), "lob": ", ".join(lobs),
         "avg_vcpu": sum(measured) / len(measured) if measured else None,
         "sum_avg_vcpu_hours": cpu_hours,
         "observed_cpu_vcpu_hours": cpu_hours,
@@ -308,11 +345,12 @@ def view_report(
     legacy = session.exec(issues.where(
         NamespaceCPUCollection.eastern_day == False,
     )).all()
+    mapid_lookup = load_mapid_lookup(session)
     return {
         "environments": sorted(value for value in environments if value),
         "targets": [{"cluster": cluster, "environment": environment, "id": cluster_id}
                     for cluster, environment, cluster_id in targets],
-        "rows": [summarize(row) for row in records], "has_more": page < page_count,
+        "rows": [summarize(row, mapid_lookup) for row in records], "has_more": page < page_count,
         "page": page, "page_count": page_count, "total": total, "page_size": PAGE_SIZE,
         "days": [{"day": day, "count": count} for day, count in day_counts],
         "collection_issues": [
@@ -365,11 +403,12 @@ def export_report(
         writer.writerow([*columns, "cluster_id"] if include_cluster_id else columns)
         yield buffer.getvalue()
         selected_envs = [value.upper() for value in environment or [] if value]
+        mapid_lookup = load_mapid_lookup(session)
         query = report_query(scope, selected_envs, search, sort, descending)
         if result_cluster_id is not None:
             query = query.where(NamespaceCPUDaily.cluster_id == result_cluster_id)
         for row in session.exec(query.execution_options(yield_per=250)):
-            values = summarize(row)
+            values = summarize(row, mapid_lookup)
             hours = report_hours(row.day)
             cells = []
             for field in selected:
@@ -387,3 +426,181 @@ def export_report(
     return StreamingResponse(generate(), media_type="text/csv", headers={
         "Content-Disposition": 'attachment; filename="namespace-cpu.csv"',
     })
+
+
+class MapIdMappingPayload(BaseModel):
+    mapid: str
+    app_name: str
+    lob: str | None = None
+
+
+class MapIdMappingBulkPayload(BaseModel):
+    items: list[MapIdMappingPayload]
+
+
+def _serialize_mapping(record: MapIdAppMapping) -> dict:
+    return {
+        "mapid": record.mapid,
+        "app_name": record.app_name,
+        "lob": record.lob or "",
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
+        "updated_by": record.updated_by,
+    }
+
+
+@router.get("/mapid-mappings")
+def list_mapid_mappings(
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    require_page_access("reports", user, session)
+    records = session.exec(
+        select(MapIdAppMapping).order_by(func.lower(MapIdAppMapping.mapid))
+    ).all()
+    mapped_keys = {record.mapid.strip().lower() for record in records}
+
+    cutoff = retention_start(session, eastern_today())
+    labels = func.json_each(NamespaceCPUDaily.mapids_json).table_valued("value")
+    observed = session.exec(
+        select(labels.c.value)
+        .select_from(NamespaceCPUDaily)
+        .join(labels, text("1=1"))
+        .where(
+            NamespaceCPUDaily.eastern_day == True,
+            NamespaceCPUDaily.day >= cutoff,
+            labels.c.value.is_not(None),
+        )
+        .distinct()
+    ).all()
+    unmapped_by_key: dict[str, str] = {}
+    for value in observed:
+        cleaned = str(value).strip()
+        if cleaned and cleaned.lower() not in mapped_keys:
+            unmapped_by_key.setdefault(cleaned.lower(), cleaned)
+    return {
+        "mappings": [_serialize_mapping(record) for record in records],
+        "unmapped": sorted(unmapped_by_key.values(), key=str.lower),
+    }
+
+
+@router.put("/mapid-mappings")
+def upsert_mapid_mapping(
+    payload: MapIdMappingPayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(operator_allowed),
+):
+    require_page_access("reports", user, session)
+    mapid = payload.mapid.strip()
+    app_name = payload.app_name.strip()
+    lob = (payload.lob or "").strip() or None
+    if not mapid or not app_name:
+        raise HTTPException(422, "Both MAPID and App Name are required.")
+    existing = session.exec(
+        select(MapIdAppMapping).where(func.lower(MapIdAppMapping.mapid) == mapid.lower())
+    ).first()
+    now = utc_now()
+    if existing:
+        existing.app_name = app_name
+        existing.lob = lob
+        existing.updated_at = now
+        existing.updated_by = user.username
+        session.add(existing)
+        record = existing
+    else:
+        record = MapIdAppMapping(
+            mapid=mapid,
+            app_name=app_name,
+            lob=lob,
+            updated_at=now,
+            updated_by=user.username,
+        )
+        session.add(record)
+    session.commit()
+    session.refresh(record)
+    return _serialize_mapping(record)
+
+
+@router.post("/mapid-mappings/bulk")
+def bulk_upsert_mapid_mappings(
+    payload: MapIdMappingBulkPayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(operator_allowed),
+):
+    require_page_access("reports", user, session)
+    deduped: dict[str, tuple[str, str, str | None]] = {}
+    skipped = 0
+    conflicts: list[str] = []
+    for item in payload.items:
+        mapid = item.mapid.strip()
+        app_name = item.app_name.strip()
+        lob = item.lob.strip() if item.lob is not None else None
+        if lob == "":
+            lob = None
+        if not mapid or not app_name:
+            skipped += 1
+            continue
+        key = mapid.lower()
+        if key in deduped:
+            prev_mapid, prev_app, prev_lob = deduped[key]
+            app_diff = prev_app.lower() != app_name.lower()
+            lob_diff = lob is not None and prev_lob is not None and prev_lob.lower() != lob.lower()
+            if app_diff or lob_diff:
+                conflicts.append(f"{prev_mapid}: '{prev_app}' vs '{app_name}'")
+            deduped[key] = (prev_mapid, app_name, lob if lob is not None else prev_lob)
+        else:
+            deduped[key] = (mapid, app_name, lob)
+
+    existing = {
+        record.mapid.strip().lower(): record
+        for record in session.exec(select(MapIdAppMapping)).all()
+    }
+    created = updated = unchanged = 0
+    now = utc_now()
+    for key, (mapid, app_name, lob) in deduped.items():
+        record = existing.get(key)
+        if record:
+            next_lob = lob if lob is not None else record.lob
+            if record.app_name == app_name and record.lob == next_lob:
+                unchanged += 1
+                continue
+            record.app_name = app_name
+            record.lob = next_lob
+            record.updated_at = now
+            record.updated_by = user.username
+            session.add(record)
+            updated += 1
+        else:
+            session.add(MapIdAppMapping(
+                mapid=mapid,
+                app_name=app_name,
+                lob=lob,
+                updated_at=now,
+                updated_by=user.username,
+            ))
+            created += 1
+    session.commit()
+    return {
+        "created": created,
+        "updated": updated,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "conflicts": conflicts,
+    }
+
+
+@router.delete("/mapid-mappings/{mapid:path}")
+def delete_mapid_mapping(
+    mapid: str,
+    session: Session = Depends(get_session),
+    user: User = Depends(operator_allowed),
+):
+    require_page_access("reports", user, session)
+    cleaned = mapid.strip()
+    record = session.exec(
+        select(MapIdAppMapping).where(func.lower(MapIdAppMapping.mapid) == cleaned.lower())
+    ).first()
+    if not record:
+        raise HTTPException(404, "MAPID mapping not found.")
+    session.delete(record)
+    session.commit()
+    return {"deleted": record.mapid}

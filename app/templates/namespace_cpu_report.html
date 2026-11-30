@@ -22,6 +22,9 @@
     <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
         <a class="btn btn-secondary" id="cpu-download-active" style="display:none;">Download CSV</a>
         <button class="btn btn-secondary" id="cpu-download-excel" type="button" hidden>Download Excel</button>
+        <button class="btn btn-secondary" type="button" id="cpu-open-mapids">
+            <i class="fas fa-tags" aria-hidden="true"></i> MAPID Mappings
+        </button>
         {% if can_manage_reports %}
         <button class="btn btn-secondary" type="button" id="cpu-open-run">
             <i class="fas fa-play" aria-hidden="true"></i> Run Now
@@ -116,6 +119,62 @@
     </form>
 </dialog>
 {% endif %}
+
+<dialog id="cpu-mapid-modal" class="card" data-can-manage="{{ 'true' if can_manage_reports else 'false' }}" style="width:min(860px, 95vw); max-height:90vh; overflow:auto; color:inherit; margin:auto;">
+    <div class="modal-header">
+        <h2>MAPID to App Name Mappings</h2>
+        <button class="close-btn" type="button" data-close="cpu-mapid-modal" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+        {% if can_manage_reports %}
+        <div class="cpu-mapid-section">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+                <input type="file" id="cpu-mapid-file" accept=".xlsx,.xls,.csv" hidden>
+                <button class="btn btn-secondary" type="button" id="cpu-mapid-upload-btn">
+                    <i class="fas fa-file-upload" aria-hidden="true"></i> Upload Excel / CSV
+                </button>
+                <span class="cpu-field-help" style="margin:0;">Reads <strong>Map ID</strong>, <strong>App Name</strong>, and optional <strong>LOB</strong> columns. Duplicate Map IDs are collapsed automatically.</span>
+            </div>
+        </div>
+        <form id="cpu-mapid-form" class="cpu-mapid-form">
+            <input type="text" id="cpu-mapid-input" class="form-input" placeholder="MAPID (e.g. 5294)" required aria-label="MAPID">
+            <input type="text" id="cpu-appname-input" class="form-input" placeholder="App Name" required aria-label="App Name">
+            <input type="text" id="cpu-lob-input" class="form-input" placeholder="LOB (optional)" aria-label="LOB">
+            <div style="display:flex; gap:0.4rem;">
+                <button class="btn btn-primary" type="submit" id="cpu-mapid-save">Save</button>
+                <button class="btn btn-secondary" type="button" id="cpu-mapid-cancel" hidden>Cancel</button>
+            </div>
+        </form>
+        <div id="cpu-mapid-unmapped-wrap" class="cpu-mapid-unmapped" hidden>
+            <span class="cpu-field-help" style="margin:0;">Unmapped MAPIDs in recent reports (click to fill):</span>
+            <div id="cpu-mapid-unmapped" class="cpu-environment-filters"></div>
+        </div>
+        {% endif %}
+        <p id="cpu-mapid-status" role="status" style="margin:0.5rem 0;"></p>
+        <div class="cpu-report-toolbar" style="padding-left:0; padding-right:0;">
+            <div class="inventory-search">
+                <i class="fas fa-search" aria-hidden="true"></i>
+                <input id="cpu-mapid-search" type="search" aria-label="Filter mappings" placeholder="Filter by MAPID, App Name, or LOB...">
+            </div>
+            <span id="cpu-mapid-count" class="cpu-field-help" style="margin:0 0 0 auto;"></span>
+        </div>
+        <div class="table-container" style="max-height:42vh; overflow:auto;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th scope="col">MAPID</th>
+                        <th scope="col">App Name</th>
+                        <th scope="col">LOB</th>
+                        {% if can_manage_reports %}
+                        <th scope="col" style="width:110px;">Actions</th>
+                        {% endif %}
+                    </tr>
+                </thead>
+                <tbody id="cpu-mapid-rows"></tbody>
+            </table>
+        </div>
+    </div>
+</dialog>
 
 <dialog id="cpu-hourly" class="card" style="width:min(860px, 95vw); max-height:90vh; overflow:auto; color:inherit; margin:auto;">
     <div class="modal-header">

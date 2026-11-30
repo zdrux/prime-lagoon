@@ -362,7 +362,7 @@
             <h3><i class="fas fa-file-excel" style="color:var(--accent-color); margin-right:8px;"></i> Generate License Report (Excel)</h3>
             <span class="close-btn" onclick="closeReportModal()">&times;</span>
         </div>
-        <div class="modal-body" style="padding: 1.25rem 1.5rem;">
+        <div class="modal-body" style="padding: 0;">
             <div id="report-main-view" class="report-picker-grid">
                 {{ report_cluster_picker('toggleReportFilter') }}
 
@@ -392,7 +392,7 @@
                 <div id="report-progress-text" class="report-progress-text">Preparing data...</div>
             </div>
         </div>
-        <div class="modal-footer" style="padding: 1rem 1.5rem; display:flex; justify-content:flex-end; gap:0.6rem;">
+        <div class="modal-footer" style="padding: 1rem 0 0; margin-top: 1rem; border-top: 1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
             <button type="button" class="btn btn-secondary" onclick="closeReportModal()">Cancel</button>
             <button class="btn btn-primary" id="report-gen-btn" onclick="generateReport()">
                 <i class="fas fa-file-excel"></i> Generate Excel Report

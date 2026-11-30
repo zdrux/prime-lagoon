@@ -1355,14 +1355,10 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 
 .modal-content {
-
     background: var(--card-bg);
-
     border: 1px solid var(--border-color);
-
-    padding: 2.5rem;
-
-    border-radius: 1.5rem;
+    padding: 1.25rem 1.5rem;
+    border-radius: 12px;
 
     width: 90%;
 
@@ -1381,14 +1377,10 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 
 .modal-header {
-
     display: flex;
-
     justify-content: space-between;
-
     align-items: center;
-
-    margin-bottom: 2rem;
+    margin-bottom: 1rem;
 
 }
 

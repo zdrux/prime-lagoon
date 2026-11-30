@@ -26,7 +26,7 @@
             <i class="fas fa-tags" aria-hidden="true"></i> MAPID Mappings
         </button>
         {% if can_manage_reports %}
-        <button class="btn btn-secondary" type="button" id="cpu-open-run">
+        <button class="btn btn-primary" type="button" id="cpu-open-run">
             <i class="fas fa-play" aria-hidden="true"></i> Run Now
         </button>
         {% endif %}
@@ -133,18 +133,21 @@
                 <button class="btn btn-secondary" type="button" id="cpu-mapid-upload-btn">
                     <i class="fas fa-file-upload" aria-hidden="true"></i> Upload Excel / CSV
                 </button>
-                <span class="cpu-field-help" style="margin:0;">Reads <strong>Map ID</strong>, <strong>App Name</strong>, and optional <strong>LOB</strong> columns. Duplicate Map IDs are collapsed automatically.</span>
+                <span class="cpu-field-help" style="margin:0;">Imports and saves immediately. Reads <strong>Map ID</strong>, <strong>App Name</strong>, and optional <strong>LOB</strong> columns.</span>
             </div>
         </div>
-        <form id="cpu-mapid-form" class="cpu-mapid-form">
-            <input type="text" id="cpu-mapid-input" class="form-input" placeholder="MAPID (e.g. 5294)" required aria-label="MAPID">
-            <input type="text" id="cpu-appname-input" class="form-input" placeholder="App Name" required aria-label="App Name">
-            <input type="text" id="cpu-lob-input" class="form-input" placeholder="LOB (optional)" aria-label="LOB">
-            <div style="display:flex; gap:0.4rem;">
-                <button class="btn btn-primary" type="submit" id="cpu-mapid-save">Save</button>
-                <button class="btn btn-secondary" type="button" id="cpu-mapid-cancel" hidden>Cancel</button>
-            </div>
-        </form>
+        <div class="cpu-mapid-section">
+            <p class="cpu-field-help" style="margin-bottom:0.45rem;">Add or edit a single mapping:</p>
+            <form id="cpu-mapid-form" class="cpu-mapid-form">
+                <input type="text" id="cpu-mapid-input" class="form-input" placeholder="MAPID (e.g. 5294)" required aria-label="MAPID">
+                <input type="text" id="cpu-appname-input" class="form-input" placeholder="App Name" required aria-label="App Name">
+                <input type="text" id="cpu-lob-input" class="form-input" placeholder="LOB (optional)" aria-label="LOB">
+                <div style="display:flex; gap:0.4rem;">
+                    <button class="btn btn-primary" type="submit" id="cpu-mapid-save">Add Mapping</button>
+                    <button class="btn btn-secondary" type="button" id="cpu-mapid-cancel" hidden>Cancel</button>
+                </div>
+            </form>
+        </div>
         <div id="cpu-mapid-unmapped-wrap" class="cpu-mapid-unmapped" hidden>
             <span class="cpu-field-help" style="margin:0;">Unmapped MAPIDs in recent reports (click to fill):</span>
             <div id="cpu-mapid-unmapped" class="cpu-environment-filters"></div>
@@ -173,6 +176,9 @@
                 <tbody id="cpu-mapid-rows"></tbody>
             </table>
         </div>
+    </div>
+    <div class="modal-footer">
+        <button class="btn btn-secondary" type="button" data-close="cpu-mapid-modal">Close</button>
     </div>
 </dialog>
 

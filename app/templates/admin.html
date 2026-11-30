@@ -98,7 +98,22 @@
 </style>
 
 <div class="page-header">
-    <h1 class="page-title">Administration</h1>
+    <div>
+        <h1 class="page-title">Cluster Config</h1>
+        <p style="opacity:0.65; font-size:0.88rem; margin:0.25rem 0 0;">Manage registered OpenShift clusters, polling schedules, and database health.</p>
+    </div>
+</div>
+
+<div class="ocp-tab-bar">
+    <a href="/admin?tab=clusters" class="ocp-tab-btn {% if active_tab == 'clusters' or not active_tab %}active{% endif %}">
+        <i class="fas fa-server"></i> Clusters
+    </a>
+    <a href="/admin?tab=schedulers" class="ocp-tab-btn {% if active_tab == 'schedulers' %}active{% endif %}">
+        <i class="fas fa-clock"></i> Scheduler
+    </a>
+    <a href="/settings/db-stats" class="ocp-tab-btn">
+        <i class="fas fa-database"></i> DB Stats
+    </a>
 </div>
 
 <!-- Clusters Tab -->

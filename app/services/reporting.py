@@ -227,6 +227,143 @@ def analyze_rbac_access(
     return rows
 
 
+SUPPORTED_REPORT_TYPES = {
+    "rbac_access_membership",
+    "k8s_resource_query",
+    "thanos_promql_query",
+}
+
+
+def validate_k8s_query_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = dict(config or {})
+    api_version = str(cfg.get("api_version") or "").strip()
+    kind = str(cfg.get("kind") or "").strip()
+    if not api_version or not kind:
+        raise ValueError("api_version and kind are required for K8s API queries")
+    ns_excl = cfg.get("namespace_exclusions") or []
+    if isinstance(ns_excl, str):
+        ns_excl = [x.strip() for x in ns_excl.split(",") if x.strip()]
+    cols = cfg.get("output_columns") or ["metadata.namespace", "metadata.name"]
+    if isinstance(cols, str):
+        cols = [x.strip() for x in cols.split(",") if x.strip()]
+    return {
+        "api_version": api_version,
+        "kind": kind,
+        "namespace_exclusions": ns_excl,
+        "field_path": str(cfg.get("field_path") or "").strip(),
+        "operator": str(cfg.get("operator") or "any").strip(),
+        "expected_value": str(cfg.get("expected_value") or "").strip(),
+        "output_columns": cols or ["metadata.namespace", "metadata.name"],
+    }
+
+
+def validate_thanos_query_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = dict(config or {})
+    promql = str(cfg.get("promql") or "").strip()
+    if not promql:
+        raise ValueError("A PromQL expression is required for Thanos queries")
+    return {
+        "promql": promql,
+        "unit": str(cfg.get("unit") or "").strip(),
+    }
+
+
+def validate_report_config(report_type: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    if report_type == "rbac_access_membership":
+        return validate_rbac_report_config(config)
+    if report_type == "k8s_resource_query":
+        return validate_k8s_query_config(config)
+    if report_type == "thanos_promql_query":
+        return validate_thanos_query_config(config)
+    raise ValueError(f"Unsupported report type: {report_type}")
+
+
+def _extract_path(obj: Any, path: str) -> Any:
+    cur = obj
+    for part in path.split("."):
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        else:
+            return None
+    return cur
+
+
+def collect_k8s_resource_report(cluster: Cluster, config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    items = fetch_resources(cluster, config["api_version"], config["kind"], timeout=60)
+    rows: List[Dict[str, Any]] = []
+    ns_excl = config.get("namespace_exclusions") or []
+    field_path = config.get("field_path") or ""
+    operator = config.get("operator") or "any"
+    expected = config.get("expected_value") or ""
+
+    for raw in items:
+        d = _resource_dict(raw)
+        meta = d.get("metadata") or {}
+        ns = meta.get("namespace") or ""
+        if ns and _namespace_is_excluded(ns, ns_excl):
+            continue
+        if field_path and operator != "any":
+            val = _extract_path(d, field_path)
+            sval = "" if val is None else str(val)
+            if operator == "equals" and sval != expected:
+                continue
+            elif operator == "contains" and expected.lower() not in sval.lower():
+                continue
+            elif operator == "is_empty" and sval != "":
+                continue
+            elif operator == "exists" and val is None:
+                continue
+        extracted = {col: _extract_path(d, col) for col in config.get("output_columns", [])}
+        rows.append({
+            "cluster": cluster.name,
+            "scope": ns or "Cluster",
+            "binding": meta.get("name") or "-",
+            "cluster_role": config["kind"],
+            "subject": config["api_version"],
+            "users": "",
+            "nonmatching_users": "",
+            "finding": "MATCH",
+            "detail": json.dumps(extracted, default=str),
+        })
+    return rows
+
+
+def collect_thanos_promql_report(cluster: Cluster, config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    import requests
+    if not cluster.thanos_url:
+        raise ValueError(f"Cluster {cluster.name} does not have a Thanos URL configured")
+    resp = requests.get(
+        f"{cluster.thanos_url.rstrip('/')}/api/v1/query",
+        params={"query": config["promql"]},
+        headers={"Authorization": f"Bearer {cluster.token}"},
+        timeout=(5, 30),
+        verify=False,
+    )
+    if resp.status_code != 200:
+        raise ValueError(f"Thanos returned HTTP {resp.status_code}")
+    payload = resp.json()
+    results = (payload.get("data") or {}).get("result") or []
+    unit = config.get("unit") or ""
+    rows: List[Dict[str, Any]] = []
+    for item in results:
+        metric = item.get("metric") or {}
+        val_pair = item.get("value") or [None, ""]
+        val_str = f"{val_pair[1]} {unit}".strip()
+        ns = metric.get("namespace") or metric.get("exported_namespace") or "Cluster"
+        rows.append({
+            "cluster": cluster.name,
+            "scope": ns,
+            "binding": metric.get("pod") or metric.get("container") or metric.get("__name__") or "-",
+            "cluster_role": "PromQL",
+            "subject": metric.get("label_mapid") or metric.get("mapid") or "-",
+            "users": val_str,
+            "nonmatching_users": "",
+            "finding": "METRIC",
+            "detail": json.dumps(metric, default=str),
+        })
+    return rows
+
+
 def collect_rbac_report(cluster: Cluster, config: Dict[str, Any]) -> List[Dict[str, Any]]:
     role_bindings = fetch_resources(cluster, "rbac.authorization.k8s.io/v1", "RoleBinding", timeout=60)
     cluster_role_bindings = fetch_resources(cluster, "rbac.authorization.k8s.io/v1", "ClusterRoleBinding", timeout=60)
@@ -251,7 +388,7 @@ def execute_report_run(run_id: int) -> None:
         session.commit()
 
         try:
-            config = validate_rbac_report_config(json.loads(run.config_json))
+            config = validate_report_config(run.report_type, json.loads(run.config_json))
             cluster_runs = session.exec(
                 select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.id)
             ).all()
@@ -269,7 +406,12 @@ def execute_report_run(run_id: int) -> None:
                 try:
                     if not cluster:
                         raise ValueError("Cluster no longer exists")
-                    rows = collect_rbac_report(cluster, config)
+                    if run.report_type == "k8s_resource_query":
+                        rows = collect_k8s_resource_report(cluster, config)
+                    elif run.report_type == "thanos_promql_query":
+                        rows = collect_thanos_promql_report(cluster, config)
+                    else:
+                        rows = collect_rbac_report(cluster, config)
                     cluster_run.results_json = json.dumps(rows, default=str)
                     cluster_run.row_count = len(rows)
                     cluster_run.status = "COMPLETED"

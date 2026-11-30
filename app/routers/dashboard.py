@@ -1868,3 +1868,178 @@ def get_resource_trends_diffs(
     # Sort by timestamp desc
     changes.sort(key=lambda x: x["timestamp"], reverse=True)
     return changes
+
+
+@router.get("/search")
+def universal_fleet_search(
+    q: str = "",
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user_optional),
+):
+    """Universal hierarchical search across MAPIDs, Projects, Nodes, and Clusters."""
+    require_page_access("dashboard", user, session)
+    query = (q or "").strip().lower()
+
+    from app.models import MapIdAppMapping, MapidLicenseUsage
+
+    clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
+    cluster_map = {c.id: c for c in clusters}
+
+    matched_clusters = [
+        {
+            "id": c.id,
+            "name": c.name,
+            "environment": c.environment or "DEV",
+            "datacenter": c.datacenter or "Azure",
+            "api_url": c.api_url,
+        }
+        for c in clusters
+        if not query
+        or query in (c.name or "").lower()
+        or query in (c.environment or "").lower()
+        or query in (c.datacenter or "").lower()
+    ][:12]
+
+    # MapId app names
+    app_mappings = {
+        m.mapid.lower(): {"mapid": m.mapid, "app_name": m.app_name, "lob": m.lob}
+        for m in session.exec(select(MapIdAppMapping)).all()
+    }
+
+    projects_matches = []
+    nodes_matches = []
+    mapid_trees: dict = {}
+
+    if query:
+        for c in clusters:
+            snap = session.exec(
+                select(ClusterSnapshot)
+                .where(
+                    ClusterSnapshot.cluster_id == c.id,
+                    ClusterSnapshot.status == "Success",
+                )
+                .order_by(ClusterSnapshot.timestamp.desc())
+                .limit(1)
+            ).first()
+            if not snap or not snap.data_json:
+                continue
+            try:
+                data = json.loads(snap.data_json)
+            except Exception:
+                continue
+
+            # Search projects / namespaces
+            for proj in data.get("projects", []):
+                meta = proj.get("metadata") or {}
+                p_name = meta.get("name") or ""
+                labels = meta.get("labels") or {}
+                p_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
+                app_info = app_mappings.get(p_mapid.lower(), {})
+                app_name = app_info.get("app_name", "")
+
+                if (
+                    query in p_name.lower()
+                    or (p_mapid and query in p_mapid.lower())
+                    or (app_name and query in app_name.lower())
+                ):
+                    item = {
+                        "name": p_name,
+                        "cluster_id": c.id,
+                        "cluster_name": c.name,
+                        "environment": c.environment or "DEV",
+                        "datacenter": c.datacenter or "Azure",
+                        "mapid": p_mapid,
+                        "app_name": app_name,
+                    }
+                    if len(projects_matches) < 25:
+                        projects_matches.append(item)
+                    if p_mapid and (query in p_mapid.lower() or (app_name and query in app_name.lower())):
+                        tree = mapid_trees.setdefault(
+                            p_mapid,
+                            {
+                                "mapid": p_mapid,
+                                "app_name": app_name or "Application",
+                                "clusters": {},
+                            },
+                        )
+                        c_branch = tree["clusters"].setdefault(
+                            c.id,
+                            {
+                                "cluster_id": c.id,
+                                "cluster_name": c.name,
+                                "environment": c.environment or "DEV",
+                                "datacenter": c.datacenter or "Azure",
+                                "projects": [],
+                                "nodes": [],
+                            },
+                        )
+                        if len(c_branch["projects"]) < 8:
+                            c_branch["projects"].append(p_name)
+
+            # Search nodes
+            for node in data.get("nodes", []):
+                meta = node.get("metadata") or {}
+                n_name = meta.get("name") or ""
+                labels = meta.get("labels") or {}
+                n_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
+                app_info = app_mappings.get(n_mapid.lower(), {})
+                app_name = app_info.get("app_name", "")
+                cap = (node.get("status") or {}).get("capacity") or {}
+                vcpu = cap.get("cpu", "-")
+
+                if (
+                    query in n_name.lower()
+                    or (n_mapid and query in n_mapid.lower())
+                    or (app_name and query in app_name.lower())
+                ):
+                    item = {
+                        "name": n_name,
+                        "cluster_id": c.id,
+                        "cluster_name": c.name,
+                        "environment": c.environment or "DEV",
+                        "datacenter": c.datacenter or "Azure",
+                        "mapid": n_mapid,
+                        "vcpu": vcpu,
+                    }
+                    if len(nodes_matches) < 25:
+                        nodes_matches.append(item)
+                    if n_mapid and (query in n_mapid.lower() or (app_name and query in app_name.lower())):
+                        tree = mapid_trees.setdefault(
+                            n_mapid,
+                            {
+                                "mapid": n_mapid,
+                                "app_name": app_name or "Application",
+                                "clusters": {},
+                            },
+                        )
+                        c_branch = tree["clusters"].setdefault(
+                            c.id,
+                            {
+                                "cluster_id": c.id,
+                                "cluster_name": c.name,
+                                "environment": c.environment or "DEV",
+                                "datacenter": c.datacenter or "Azure",
+                                "projects": [],
+                                "nodes": [],
+                            },
+                        )
+                        if len(c_branch["nodes"]) < 8:
+                            c_branch["nodes"].append({"name": n_name, "vcpu": vcpu})
+
+    formatted_mapids = []
+    for m_key, tree in list(mapid_trees.items())[:6]:
+        formatted_mapids.append(
+            {
+                "mapid": tree["mapid"],
+                "app_name": tree["app_name"],
+                "clusters": list(tree["clusters"].values()),
+            }
+        )
+
+    return {
+        "query": q,
+        "mapids": formatted_mapids,
+        "projects": projects_matches,
+        "nodes": nodes_matches,
+        "clusters": matched_clusters,
+    }

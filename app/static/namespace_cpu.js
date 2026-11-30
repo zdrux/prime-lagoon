@@ -711,7 +711,7 @@
             mapidInput.readOnly = false;
             appNameInput.value = '';
             lobInput.value = '';
-            mapidSave.textContent = 'Save';
+            mapidSave.textContent = 'Add Mapping';
             mapidCancel.hidden = true;
         }
 
@@ -756,7 +756,7 @@
                         mapidInput.readOnly = true;
                         appNameInput.value = item.app_name;
                         lobInput.value = item.lob || '';
-                        mapidSave.textContent = 'Update';
+                        mapidSave.textContent = 'Update Mapping';
                         mapidCancel.hidden = false;
                         appNameInput.focus();
                     });
@@ -806,7 +806,7 @@
                     mapidInput.readOnly = false;
                     appNameInput.value = '';
                     lobInput.value = '';
-                    mapidSave.textContent = 'Save';
+                    mapidSave.textContent = 'Add Mapping';
                     mapidCancel.hidden = true;
                     appNameInput.focus();
                 });

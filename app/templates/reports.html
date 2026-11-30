@@ -2,17 +2,21 @@
 
 {% block content %}
 {% set cpu_tab = request.query_params.get('tab') == 'namespace-cpu' %}
-<nav aria-label="Report types" style="display:flex; gap:0.5rem; margin-bottom:1rem;">
-    <a href="/reports" class="btn {{ 'btn-secondary' if cpu_tab else 'btn-primary' }}" {% if not cpu_tab %}aria-current="page"{% endif %}>RBAC Access</a>
-    <a href="/reports?tab=namespace-cpu" class="btn {{ 'btn-primary' if cpu_tab else 'btn-secondary' }}" {% if cpu_tab %}aria-current="page"{% endif %}>Namespace CPU</a>
-</nav>
+<div class="ocp-tab-bar" role="navigation" aria-label="Report types">
+    <a href="/reports" class="ocp-tab-btn {{ '' if cpu_tab else 'active' }}" {% if not cpu_tab %}aria-current="page"{% endif %}>
+        <i class="fas fa-layer-group"></i> Reports &amp; Custom Queries
+    </a>
+    <a href="/reports?tab=namespace-cpu" class="ocp-tab-btn {{ 'active' if cpu_tab else '' }}" {% if cpu_tab %}aria-current="page"{% endif %}>
+        <i class="fas fa-microchip"></i> Namespace CPU (Thanos)
+    </a>
+</div>
 {% if cpu_tab %}
 {% include "namespace_cpu_report.html" %}
 {% else %}
 <div class="page-header">
     <div>
-        <h1 class="page-title">Reports</h1>
-        <p style="opacity:0.65; margin:0.25rem 0 0;">Run reusable, live queries against selected clusters without compliance scoring.</p>
+        <h1 class="page-title">Reports &amp; Custom Queries</h1>
+        <p style="opacity:0.65; margin:0.25rem 0 0;">Run reusable K8s API, RBAC, and Thanos/PromQL queries against selected clusters.</p>
     </div>
     <div class="report-header-actions">
         <div class="report-menu">
@@ -39,7 +43,9 @@
                 <div id="run-list" class="report-card-list"><div class="report-empty">Loading runs…</div></div>
             </div>
         </div>
+        {% if user and user.is_admin %}
         <button class="btn btn-primary report-header-button" onclick="openReportWizard()"><i class="fas fa-plus"></i> New Template</button>
+        {% endif %}
     </div>
 </div>
 

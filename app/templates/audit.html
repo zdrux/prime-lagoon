@@ -119,11 +119,16 @@
         <button class="btn btn-secondary" onclick="openBundleModal()">
             <i class="fas fa-box"></i> New Bundle
         </button>
-        <button class="btn btn-secondary" onclick="openRuleModal()">
+        <button class="btn btn-primary" onclick="openRuleModal()">
             <i class="fas fa-plus"></i> New Ad-hoc Rule
         </button>
         {% endif %}
     </div>
+</div>
+
+<div class="ocp-tab-bar">
+    <a href="/compliance" class="ocp-tab-btn"><i class="fas fa-check-circle"></i> Run Compliance</a>
+    <a href="/audit" class="ocp-tab-btn active"><i class="fas fa-clipboard-list"></i> Compliance Rules</a>
 </div>
 
 <!-- Bundles Section -->

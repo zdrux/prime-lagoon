@@ -358,9 +358,27 @@ def poll_cluster(
             data_json=json.dumps(snapshot_data, default=str) # default=str handles datetime objects in k8s responses
         )
         session.add(snapshot)
-        
         session.commit()
+        session.refresh(snapshot)
         logger.info(f"Snapshot saved for {cluster.name}")
+
+        # 4b. Compact older snapshots for this cluster (keep only latest resource blobs;
+        # scalar metrics + LicenseUsage + MapidLicenseUsage remain intact for trends)
+        if status == "Success" and snapshot.id is not None:
+            try:
+                from sqlalchemy import text
+                session.execute(
+                    text(
+                        "UPDATE clustersnapshot "
+                        "SET data_json = '{}', service_mesh_json = NULL, argocd_json = NULL "
+                        "WHERE cluster_id = :cid AND id != :latest_id "
+                        "AND (length(data_json) > 2 OR service_mesh_json IS NOT NULL OR argocd_json IS NOT NULL)"
+                    ),
+                    {"cid": cluster.id, "latest_id": snapshot.id},
+                )
+                session.commit()
+            except Exception as compact_err:
+                logger.warning(f"Failed to compact prior snapshot blobs for {cluster.name}: {compact_err}")
 
         # 5. Run Compliance checks (if enabled)
         if run_compliance and audit_rules:

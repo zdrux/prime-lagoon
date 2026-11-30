@@ -2,19 +2,24 @@
 
 {% block content %}
 <div class="page-header">
-    <div style="display:flex; align-items:center; gap:1rem;">
-        <h1 class="page-title">Database Statistics</h1>
-        <span class="badge badge-blue">Admin Settings</span>
+    <div>
+        <h1 class="page-title">Cluster Config</h1>
+        <p style="opacity:0.65; font-size:0.88rem; margin:0.25rem 0 0;">Manage registered OpenShift clusters, polling schedules, and database health.</p>
     </div>
     <div style="display:flex; gap:0.5rem;">
-        <button id="vacuum-btn" class="btn btn-secondary" onclick="vacuumDb()"
-            style="font-size:0.85rem; padding:0.5rem 1rem; color:var(--accent-color); border-color:var(--accent-color);">
-            <i class="fas fa-broom"></i> Optimize Database
-        </button>
         <button class="btn btn-secondary" onclick="loadDbStats()" style="font-size:0.85rem; padding:0.5rem 1rem;">
             <i class="fas fa-sync"></i> Refresh Stats
         </button>
+        <button id="vacuum-btn" class="btn btn-primary" onclick="vacuumDb()" style="font-size:0.85rem; padding:0.5rem 1rem;">
+            <i class="fas fa-broom"></i> Optimize Database
+        </button>
     </div>
+</div>
+
+<div class="ocp-tab-bar">
+    <a href="/admin?tab=clusters" class="ocp-tab-btn"><i class="fas fa-server"></i> Clusters</a>
+    <a href="/admin?tab=schedulers" class="ocp-tab-btn"><i class="fas fa-clock"></i> Scheduler</a>
+    <a href="/settings/db-stats" class="ocp-tab-btn active"><i class="fas fa-database"></i> DB Stats</a>
 </div>
 
 <div class="card fade-in" style="max-width: 900px;">

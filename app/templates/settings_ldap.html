@@ -2,22 +2,18 @@
 
 {% block content %}
 <div class="page-header">
-    <div style="display:flex; align-items:center; gap:1rem;">
-        <h1 class="page-title">LDAP Configuration</h1>
-        <span class="badge badge-blue">Admin Settings</span>
+    <div>
+        <h1 class="page-title">App Settings</h1>
+        <p style="opacity:0.65; font-size:0.88rem; margin:0.25rem 0 0;">Role-based access control, LDAP integration, licensing, and namespace rules.</p>
     </div>
-    <div style="display:flex; gap:0.5rem;">
-        <a href="/settings/users"
-            class="btn {% if page == 'settings_users' %}btn-primary{% else %}btn-secondary{% endif %}"
-            style="font-size:0.85rem; padding:0.5rem 1rem;">
-            <i class="fas fa-users"></i> Users
-        </a>
-        <a href="/settings/ldap"
-            class="btn {% if page == 'settings_ldap' %}btn-primary{% else %}btn-secondary{% endif %}"
-            style="font-size:0.85rem; padding:0.5rem 1rem;">
-            <i class="fas fa-server"></i> LDAP
-        </a>
-    </div>
+</div>
+
+<div class="ocp-tab-bar">
+    <a href="/settings/users" class="ocp-tab-btn"><i class="fas fa-users"></i> Users</a>
+    <a href="/settings/users?tab=page-access" class="ocp-tab-btn"><i class="fas fa-lock"></i> Page Access</a>
+    <a href="/settings/ldap" class="ocp-tab-btn active"><i class="fas fa-network-wired"></i> LDAP</a>
+    <a href="/settings/license" class="ocp-tab-btn"><i class="fas fa-file-invoice-dollar"></i> License Config</a>
+    <a href="/settings/namespaces" class="ocp-tab-btn"><i class="fas fa-filter"></i> Namespace Rules</a>
 </div>
 
 <div class="card fade-in" style="max-width: 800px;">

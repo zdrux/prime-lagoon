@@ -1005,136 +1005,80 @@ function updateGlobalSummary() {
 
 
 function renderClusterRows(clusters) {
-
     if (clusters.length === 0) {
-
         return '<tr><td colspan="11" style="text-align:center; padding:2rem; opacity:0.6;">No matching clusters found</td></tr>';
-
     }
-
     return clusters.map(c => {
-
         let statusColor = 'var(--text-secondary)';
-
         let statusTitle = 'Unknown';
-
         if (c.status === 'green') { statusColor = 'var(--success-color)'; statusTitle = 'Healthy'; }
-
         else if (c.status === 'yellow') { statusColor = 'var(--warning-color)'; statusTitle = 'Stale / Polling'; }
-
         else if (c.status === 'red') { statusColor = 'var(--danger-color)'; statusTitle = 'Error / Degraded'; }
-
         else if (c.status === 'gray') { statusColor = 'var(--text-secondary)'; statusTitle = 'No Data'; }
 
-
-
         const stats = c.stats || {};
-
         const licenseInfo = c.license_info || {};
-
-
+        const meta = (window.OCP_CLUSTERS || []).find(x => x.id === c.id) || {};
+        const safeName = (c.name || '').replace(/'/g, "\\'");
+        const apiUrl = c.api_url || meta.api_url || '';
+        const hasSm = Boolean(c.has_service_mesh || meta.has_service_mesh);
+        const hasCd = Boolean(c.has_argocd || meta.has_argocd);
 
         return `
-
         <tr id="cluster-row-${c.id}">
-
             <td style="font-weight:600; color:var(--accent-color);">
-
-                <div style="display:flex; align-items:center;">
-
-                    <span style="cursor:pointer; display:flex; align-items:center;" onclick="showClusterDetails(${c.id}, '${c.name.replace(/'/g, "\\'")}')">
-
-                        <i class="fas fa-circle ${c.status === 'yellow' ? 'fa-pulse' : ''}" style="color:${statusColor}; font-size:0.6rem; margin-right:0.5rem;" title="${statusTitle}"></i>
-
+                <div class="cluster-name-cell">
+                    <span style="cursor:pointer; display:inline-flex; align-items:center;" onclick="openClusterWorkspace(${c.id}, 'nodes', '${safeName}')" title="Explore ${c.name} resources">
+                        <i class="fas fa-circle ${c.status === 'yellow' ? 'fa-pulse' : ''}" style="color:${statusColor}; font-size:0.55rem; margin-right:0.5rem;" title="${statusTitle}"></i>
                         ${c.name}
-
                     </span>
-
                     ${stats.upgrade_status && stats.upgrade_status.is_upgrading ?
-
-                `<i class="fas fa-sync fa-spin" style="margin-left:0.5rem; color:#f39c12; font-size:0.8rem; cursor:pointer;" title="Upgrade in progress" onclick="showUpgradeDetails(${c.id})"></i>` : ''}
-
+                        `<i class="fas fa-sync fa-spin" style="color:#f39c12; font-size:0.8rem; cursor:pointer;" title="Upgrade in progress" onclick="showUpgradeDetails(${c.id})"></i>` : ''}
+                    <span class="cluster-tags-aligned">
+                        <span class="mini-tag sm ${hasSm ? '' : 'placeholder'}" title="Service Mesh Installed">SM</span>
+                        <span class="mini-tag cd ${hasCd ? '' : 'placeholder'}" title="ArgoCD Installed">CD</span>
+                    </span>
                 </div>
-
             </td>
-
             <td style="font-family:monospace; font-size:0.85rem; opacity:0.9;">${stats.node_count !== undefined ? stats.node_count : '<i class="fas fa-spinner fa-spin" style="opacity:0.3;"></i>'}</td>
-
             <td>
-
                 <span class="badge" style="background:rgba(255,255,255,0.05); color:var(--text-secondary); opacity:0.8;">
-
                     ${c.licensed_node_count !== undefined ? c.licensed_node_count : '-'}
-
                 </span>
-
             </td>
-
             <td>
-
-                <span class="badge badge-purple" 
-
-                        style="cursor:pointer;" 
-
-                        onclick="showLicenseDetails(${c.id}, ${licenseInfo.usage_id || 'null'})"
-
-                        title="View License Breakdown">
-
+                <span class="badge badge-purple" style="cursor:pointer;" onclick="showLicenseDetails(${c.id}, ${licenseInfo.usage_id || 'null'})" title="View License Breakdown">
                     ${licenseInfo.count !== undefined ? licenseInfo.count : '-'}
-
                 </span>
-
             </td>
-
             <td style="font-family:monospace; font-size:0.85rem; opacity:0.9;">${stats.vcpu_count !== undefined ? stats.vcpu_count : '-'}</td>
-
             <td style="font-family:monospace; font-size:0.85rem; opacity:0.9;">${c.licensed_vcpu_count !== undefined ? c.licensed_vcpu_count : '-'}</td>
-
             <td>
-
-                ${stats.console_url && stats.console_url !== '#'
-
-                ? `<a href="${stats.console_url}" target="_blank" class="btn btn-primary" style="padding:0.2rem 0.4rem; font-size:0.7rem; border-radius:4px; display:inline-block;" title="Open Console">
-
-                            <i class="fas fa-external-link-alt"></i>
-
-                        </a>`
-
-                : '<span style="opacity:0.5;">-</span>'
-
-            }
-
+                <div class="console-cell-actions">
+                    ${stats.console_url && stats.console_url !== '#'
+                        ? `<a href="${stats.console_url}" target="_blank" class="btn-icon" style="color:var(--accent-color);" title="Open OpenShift Console"><i class="fas fa-external-link-alt"></i></a>`
+                        : '<span style="opacity:0.4; padding:0 6px;">-</span>'}
+                    ${apiUrl
+                        ? `<button type="button" class="btn-icon" onclick="copyClusterApiUrl('${apiUrl.replace(/'/g, "\\'")}')" title="Copy API URL (${apiUrl})"><i class="fas fa-copy"></i></button>`
+                        : ''}
+                </div>
             </td>
-
             <td><span class="badge badge-blue" style="font-size:0.7rem;">${c.datacenter || '-'}</span></td>
-
             <td><span class="badge badge-green" style="font-size:0.7rem;">${c.environment || '-'}</span></td>
-
             <td style="font-family:monospace; font-size:0.85rem; opacity:0.9;">${stats.version || '-'}</td>
-
             <td>
-
-                <button class="btn btn-secondary" style="padding:0.2rem 0.4rem; font-size:0.7rem; opacity:0.8;" onclick="refreshClusterLive(${c.id})" title="Refresh Now">
-
-                    <i class="fas fa-sync-alt"></i>
-
-                </button>
-
-                <button class="btn btn-secondary" style="padding:0.2rem 0.4rem; font-size:0.7rem; opacity:0.8;" onclick="showClusterDetails(${c.id}, '${c.name.replace(/'/g, "\\'")}')">
-
-                    <i class="fas fa-info-circle"></i>
-
-                </button>
-
-            </td >
-
-        </tr >
-
-            `}).join('');
-
+                <div style="display:inline-flex; align-items:center; gap:4px;">
+                    <button type="button" class="btn-icon" onclick="refreshClusterLive(${c.id})" title="Refresh Now">
+                        <i class="fas fa-sync-alt"></i>
+                    </button>
+                    <button type="button" class="btn-icon" onclick="showClusterDetails(${c.id}, '${safeName}')" title="Cluster Technical Details & Operators">
+                        <i class="fas fa-eye"></i>
+                    </button>
+                </div>
+            </td>
+        </tr>`;
+    }).join('');
 }
-
-
 
 /* Dashboard Specific Filtering */
 
@@ -7474,3 +7418,261 @@ async function loadArgoCDAppSetDetails(clusterId, namespace, name) {
     }
 }
 
+
+
+/* === OCP_UI_V2_HELPERS === */
+function toggleSidebarRail() {
+    const sb = document.getElementById('app-sidebar');
+    const icon = document.getElementById('sidebar-rail-icon');
+    if (!sb) return;
+    sb.classList.toggle('collapsed');
+    const isCollapsed = sb.classList.contains('collapsed');
+    if (icon) icon.className = isCollapsed ? 'fas fa-angles-right' : 'fas fa-angles-left';
+    try { localStorage.setItem('ocp_sidebar_collapsed', isCollapsed ? '1' : '0'); } catch (_) {}
+}
+
+let _toastTimeout = null;
+function showGlobalToast(msg) {
+    const el = document.getElementById('ocp-global-toast');
+    const txt = document.getElementById('ocp-global-toast-msg');
+    if (!el || !txt) return;
+    txt.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(_toastTimeout);
+    _toastTimeout = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function copyClusterApiUrl(apiUrl) {
+    if (!apiUrl) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(apiUrl).then(() => showGlobalToast('Copied API URL: ' + apiUrl)).catch(() => showGlobalToast('API URL: ' + apiUrl));
+    } else {
+        showGlobalToast('API URL: ' + apiUrl);
+    }
+}
+
+function renderClusterWorkspaceBar(clusterId, activeTab, clusterName) {
+    const meta = (window.OCP_CLUSTERS || []).find(x => x.id === clusterId) || {};
+    const name = clusterName || meta.name || ('Cluster #' + clusterId);
+    const safeName = name.replace(/'/g, "\\'");
+    const allClusters = window.OCP_CLUSTERS || [];
+
+    const bc = document.getElementById('global-breadcrumbs');
+    if (bc) {
+        bc.innerHTML = `<a href="/dashboard">Fleet</a> <span style="opacity:0.4;">/</span> <a href="/dashboard">All Clusters</a> <span style="opacity:0.4;">/</span> <span class="crumb-current">${name}</span>`;
+    }
+
+    const tabs = [
+        { id: 'nodes', label: 'Nodes', icon: 'fa-microchip', action: `openClusterWorkspace(${clusterId}, 'nodes', '${safeName}')` },
+        { id: 'machines', label: 'Machines', icon: 'fa-server', action: `openClusterWorkspace(${clusterId}, 'machines', '${safeName}')` },
+        { id: 'machinesets', label: 'MachineSets', icon: 'fa-layer-group', action: `openClusterWorkspace(${clusterId}, 'machinesets', '${safeName}')` },
+        { id: 'projects', label: 'Projects', icon: 'fa-folder', action: `openClusterWorkspace(${clusterId}, 'projects', '${safeName}')` },
+        { id: 'storage', label: 'PV/PVC Storage', icon: 'fa-hard-drive', href: `/storage-analytics/${clusterId}` },
+        { id: 'machineautoscalers', label: 'Autoscalers', icon: 'fa-sliders', action: `openClusterWorkspace(${clusterId}, 'machineautoscalers', '${safeName}')` }
+    ];
+    if (window.isAdmin && meta.has_service_mesh) {
+        tabs.push({ id: 'servicemesh', label: 'Service Mesh', icon: 'fa-project-diagram', action: `openClusterWorkspace(${clusterId}, 'servicemesh', '${safeName}')` });
+    }
+    if (window.isAdmin && meta.has_argocd) {
+        tabs.push({ id: 'argocd', label: 'ArgoCD', icon: 'fa-sync', action: `openClusterWorkspace(${clusterId}, 'argocd', '${safeName}')` });
+    }
+
+    const existing = document.getElementById('cluster-workspace-header');
+    if (existing) existing.remove();
+
+    const container = document.getElementById('dashboard-content');
+    if (!container) return;
+
+    const bar = document.createElement('div');
+    bar.id = 'cluster-workspace-header';
+    bar.style.marginBottom = '1rem';
+    bar.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.75rem;">
+            <div style="display:flex; align-items:center; gap:0.75rem;">
+                <a href="/dashboard" class="btn btn-secondary btn-sm" style="padding:0.35rem 0.7rem; font-size:0.8rem;"><i class="fas fa-arrow-left"></i> All Clusters</a>
+                <h2 style="margin:0; font-size:1.2rem;">${name}</h2>
+                ${meta.environment ? `<span class="badge badge-green">${meta.environment}</span>` : ''}
+                ${meta.datacenter ? `<span class="badge badge-blue">${meta.datacenter}</span>` : ''}
+            </div>
+            <div style="display:flex; align-items:center; gap:0.5rem;">
+                ${allClusters.length > 1 ? `
+                <select class="form-input" style="width:auto; padding:0.35rem 0.65rem; font-size:0.82rem;" onchange="openClusterWorkspace(Number(this.value), '${activeTab}')">
+                    ${allClusters.map(cl => `<option value="${cl.id}" ${cl.id === clusterId ? 'selected' : ''}>${cl.name}</option>`).join('')}
+                </select>` : ''}
+                ${meta.api_url ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:0.35rem 0.7rem; font-size:0.8rem;" onclick="copyClusterApiUrl('${meta.api_url.replace(/'/g, "\\'")}')"><i class="fas fa-copy"></i> Copy API</button>` : ''}
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:0.35rem 0.7rem; font-size:0.8rem;" onclick="showClusterDetails(${clusterId}, '${safeName}')"><i class="fas fa-eye"></i> Technical Details</button>
+            </div>
+        </div>
+        <div class="ocp-tab-bar">
+            ${tabs.map(t => t.href
+                ? `<a href="${t.href}" class="ocp-tab-btn ${activeTab === t.id ? 'active' : ''}"><i class="fas ${t.icon}"></i> ${t.label}</a>`
+                : `<button type="button" class="ocp-tab-btn ${activeTab === t.id ? 'active' : ''}" onclick="${t.action}"><i class="fas ${t.icon}"></i> ${t.label}</button>`
+            ).join('')}
+        </div>
+    `;
+    container.parentNode.insertBefore(bar, container);
+}
+
+function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = null) {
+    if (!document.getElementById('dashboard-content')) {
+        window.location.href = `/dashboard?cluster=${encodeURIComponent(clusterId)}&resource=${encodeURIComponent(resourceType)}`;
+        return;
+    }
+    const meta = (window.OCP_CLUSTERS || []).find(x => x.id === clusterId) || {};
+    const name = clusterName || meta.name || ('Cluster #' + clusterId);
+    renderClusterWorkspaceBar(clusterId, resourceType, name);
+
+    if (resourceType === 'servicemesh' && typeof loadServiceMesh === 'function') {
+        loadServiceMesh(clusterId);
+    } else if (resourceType === 'argocd' && typeof loadArgoCD === 'function') {
+        loadArgoCD(clusterId);
+    } else if (typeof loadResource === 'function') {
+        loadResource(clusterId, resourceType, name);
+    }
+}
+
+// Universal Search (Ctrl+K)
+let _uSearchScope = 'all';
+let _uSearchTimer = null;
+let _uSearchLastData = null;
+
+function openUniversalSearch() {
+    const modal = document.getElementById('universal-search-modal');
+    const inp = document.getElementById('universal-search-input');
+    if (!modal || !inp) return;
+    modal.classList.add('open');
+    inp.focus();
+    inp.select();
+    if (!_uSearchLastData) {
+        fetchUniversalSearch(inp.value || '');
+    }
+}
+
+function closeUniversalSearch() {
+    const modal = document.getElementById('universal-search-modal');
+    if (modal) modal.classList.remove('open');
+}
+
+function setUniversalSearchScope(scope, btn) {
+    _uSearchScope = scope;
+    document.querySelectorAll('#universal-search-scopes .filter-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    if (_uSearchLastData) renderUniversalSearchResults(_uSearchLastData);
+}
+
+function handleUniversalSearchInput() {
+    const q = (document.getElementById('universal-search-input')?.value || '').trim();
+    clearTimeout(_uSearchTimer);
+    _uSearchTimer = setTimeout(() => fetchUniversalSearch(q), 180);
+}
+
+async function fetchUniversalSearch(q) {
+    const box = document.getElementById('universal-search-results');
+    if (!box) return;
+    try {
+        const res = await fetch('/api/dashboard/search?q=' + encodeURIComponent(q));
+        if (!res.ok) throw new Error('Search failed');
+        const data = await res.json();
+        _uSearchLastData = data;
+        renderUniversalSearchResults(data);
+    } catch (e) {
+        box.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-secondary);">Search unavailable right now.</div>`;
+    }
+}
+
+function renderUniversalSearchResults(data) {
+    const box = document.getElementById('universal-search-results');
+    if (!box) return;
+    const scope = _uSearchScope;
+    let html = '';
+
+    if ((scope === 'all' || scope === 'mapids') && data.mapids && data.mapids.length) {
+        html += `<div class="cmd-group-label">Applications / MAPID Hierarchy</div>`;
+        html += data.mapids.map(m => `
+            <div class="cmd-tree-card">
+                <div class="cmd-tree-header" onclick="closeUniversalSearch(); window.location.href='/license-analytics';">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span class="badge badge-purple">${m.mapid}</span>
+                        <strong style="font-size:0.86rem;">${m.app_name || 'Application'}</strong>
+                    </div>
+                    <span style="font-size:0.75rem; color:var(--text-secondary);">${m.clusters.length} cluster(s)</span>
+                </div>
+                ${m.clusters.map(cl => `
+                    <div class="cmd-tree-branch">
+                        <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.8rem; font-weight:600; margin-bottom:4px;">
+                            <span><i class="fas fa-server" style="color:var(--accent-color); margin-right:6px;"></i>${cl.cluster_name}</span>
+                            <span style="display:flex; gap:4px;"><span class="badge badge-green" style="font-size:0.65rem;">${cl.environment}</span><span class="badge badge-blue" style="font-size:0.65rem;">${cl.datacenter}</span></span>
+                        </div>
+                        ${(cl.projects || []).map(p => `
+                            <div class="cmd-tree-leaf" onclick="closeUniversalSearch(); openClusterWorkspace(${cl.cluster_id}, 'projects', '${(cl.cluster_name || '').replace(/'/g, "\\'")}')">
+                                <span><i class="fas fa-folder" style="color:var(--accent-color); margin-right:6px;"></i>Project: <strong style="color:var(--text-primary);">${p}</strong></span>
+                                <span style="font-size:0.72rem;">Open Projects &rarr;</span>
+                            </div>
+                        `).join('')}
+                        ${(cl.nodes || []).map(n => `
+                            <div class="cmd-tree-leaf" onclick="closeUniversalSearch(); openClusterWorkspace(${cl.cluster_id}, 'nodes', '${(cl.cluster_name || '').replace(/'/g, "\\'")}')">
+                                <span><i class="fas fa-microchip" style="color:var(--success-color); margin-right:6px;"></i>Node: <span style="font-family:monospace; color:var(--text-primary);">${n.name}</span></span>
+                                <span style="font-size:0.72rem;">${n.vcpu} vCPU</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                `).join('')}
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'projects' || (scope === 'all' && !(data.mapids && data.mapids.length))) && data.projects && data.projects.length) {
+        html += `<div class="cmd-group-label">Projects / Namespaces</div>`;
+        html += data.projects.slice(0, 10).map(p => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${p.cluster_id}, 'projects', '${(p.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-folder" style="color:var(--accent-color); margin-right:8px;"></i><strong>${p.name}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${p.cluster_name}</span></span>
+                <span style="display:flex; gap:6px;">${p.mapid ? `<span class="badge badge-purple" style="font-size:0.68rem;">${p.mapid}</span>` : ''}<span class="badge badge-green" style="font-size:0.68rem;">${p.environment}</span></span>
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'nodes' || scope === 'all') && data.nodes && data.nodes.length) {
+        html += `<div class="cmd-group-label">Nodes</div>`;
+        html += data.nodes.slice(0, 8).map(n => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${n.cluster_id}, 'nodes', '${(n.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-microchip" style="color:var(--success-color); margin-right:8px;"></i><span style="font-family:monospace; font-size:0.8rem;">${n.name}</span> <span style="color:var(--text-secondary); font-size:0.76rem;">(${n.cluster_name})</span></span>
+                <span style="display:flex; gap:6px;">${n.mapid ? `<span class="badge badge-purple" style="font-size:0.68rem;">${n.mapid}</span>` : ''}<span style="font-size:0.75rem; color:var(--text-secondary);">${n.vcpu} vCPU</span></span>
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'all' || scope === 'clusters') && data.clusters && data.clusters.length) {
+        html += `<div class="cmd-group-label">Clusters</div>`;
+        html += data.clusters.map(c => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${c.id}, 'nodes', '${(c.name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-server" style="color:var(--accent-color); margin-right:8px;"></i><strong>${c.name}</strong></span>
+                <span style="display:flex; gap:6px;"><span class="badge badge-green" style="font-size:0.68rem;">${c.environment}</span><span class="badge badge-blue" style="font-size:0.68rem;">${c.datacenter}</span></span>
+            </div>
+        `).join('');
+    }
+
+    box.innerHTML = html || `<div style="padding:24px; text-align:center; color:var(--text-secondary);">No matching MAPIDs, clusters, projects, or nodes found.</div>`;
+}
+
+document.addEventListener('keydown', function(e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openUniversalSearch();
+    } else if (e.key === 'Escape') {
+        closeUniversalSearch();
+    }
+});
+
+document.addEventListener('DOMContentLoaded', function() {
+    try {
+        if (localStorage.getItem('ocp_sidebar_collapsed') === '1') {
+            toggleSidebarRail();
+        }
+    } catch (_) {}
+    const params = new URLSearchParams(window.location.search);
+    const cid = params.get('cluster');
+    const res = params.get('resource') || 'nodes';
+    if (cid && document.getElementById('dashboard-content')) {
+        setTimeout(() => openClusterWorkspace(Number(cid), res), 120);
+    }
+});

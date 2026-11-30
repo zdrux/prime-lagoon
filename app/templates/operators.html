@@ -1,35 +1,29 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div style="padding: 1rem;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 2rem;">
-        <div style="display:flex; align-items:center; gap: 2rem;">
-            <div>
-                <h2 style="margin:0; font-weight:300;">Cluster <span style="font-weight:700;">Operators</span></h2>
-                <p style="margin:0.5rem 0 0 0; color:var(--text-secondary); font-size:0.9rem;">
-                    Track installed market operators and version consistency across the fleet.
-                </p>
-            </div>
-
-
-        </div>
-        <div style="display:flex; align-items:center; gap:0.5rem;">
-            <button class="btn btn-secondary btn-sm" title="Export to Excel"
-                onclick="exportTable('Operator_Matrix', 'excel', 'operators-matrix-table')">
-                <i class="fas fa-file-excel"></i>
-            </button>
-            <button class="btn btn-secondary btn-sm" title="Export to CSV"
-                onclick="exportTable('Operator_Matrix', 'csv', 'operators-matrix-table')">
-                <i class="fas fa-file-csv"></i>
-            </button>
-            <div class="input-group" style="width: 300px;">
-                <span class="input-group-text"><i class="fas fa-search"></i></span>
-                <input type="text" id="operator-search" class="form-control"
-                    placeholder="Search operators or clusters..." onkeyup="filterOperators()">
-            </div>
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Cluster Operators</h1>
+        <p style="margin:0.35rem 0 0 0; color:var(--text-secondary); font-size:0.9rem;">
+            Track installed market operators and version consistency across the fleet.
+        </p>
+    </div>
+    <div style="display:flex; align-items:center; gap:0.5rem;">
+        <button class="btn btn-secondary btn-sm" title="Export to Excel"
+            onclick="exportTable('Operator_Matrix', 'excel', 'operators-matrix-table')">
+            <i class="fas fa-file-excel"></i> Excel
+        </button>
+        <button class="btn btn-secondary btn-sm" title="Export to CSV"
+            onclick="exportTable('Operator_Matrix', 'csv', 'operators-matrix-table')">
+            <i class="fas fa-file-csv"></i> CSV
+        </button>
+        <div class="inventory-search">
+            <i class="fas fa-search"></i>
+            <input type="text" id="operator-search" placeholder="Search operators or clusters..." onkeyup="filterOperators()">
         </div>
     </div>
-
+</div>
+<div>
     <!-- Filter Buttons & Legend -->
     <div style="margin-bottom: 1.5rem; display:flex; align-items:center; gap:0.5rem;">
         <button class="filter-btn" onclick="toggleOperatorFilter(this, 'DEV')"

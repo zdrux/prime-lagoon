@@ -5453,9 +5453,10 @@ function openReportModal() {
 
     document.getElementById('report-loading').style.display = 'none';
 
-    document.getElementById('report-advanced').style.display = 'none';
+    const adv = document.getElementById('report-advanced');
+    if (adv) adv.style.display = 'block';
 
-    document.getElementById('report-main-view').style.display = 'block';
+    document.getElementById('report-main-view').style.display = '';
 
 
 
@@ -5928,7 +5929,7 @@ async function generateReport() {
 
         loader.style.display = 'none';
 
-        document.getElementById('report-main-view').style.display = 'block';
+        document.getElementById('report-main-view').style.display = '';
 
         genBtn.style.display = 'block';
 

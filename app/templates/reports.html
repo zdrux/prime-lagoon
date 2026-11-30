@@ -44,10 +44,14 @@
             </div>
         </div>
         {% if user and user.is_admin %}
-        <button class="btn btn-primary report-header-button" onclick="openReportWizard()"><i class="fas fa-plus"></i> New Template</button>
+        <button class="btn btn-secondary report-header-button" onclick="openReportWizard()"><i class="fas fa-user-shield"></i> New RBAC Report</button>
+        <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()"><i class="fas fa-plus"></i> New Custom Query</button>
         {% endif %}
     </div>
 </div>
+
+<!-- Reports Catalog Grid (Visible landing cards) -->
+<section id="report-catalog-section" class="report-catalog-grid"></section>
 
 <section id="report-results-card" class="card" style="display:none; margin-top:0;">
     <div class="reports-panel-header" style="gap:1rem; flex-wrap:wrap;">
@@ -330,21 +334,104 @@
         renderTemplates(); renderRuns(); renderClusterPicker();
     }
 
+    function reportTypeBadge(rt) {
+        if (rt === 'thanos_promql_query') return '<span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>';
+        if (rt === 'k8s_resource_query') return '<span class="badge badge-blue" style="font-size:0.68rem;">K8s API Query</span>';
+        return '<span class="badge badge-green" style="font-size:0.68rem;">RBAC (K8s API)</span>';
+    }
+
+    function templateSummary(t) {
+        if (t.report_type === 'thanos_promql_query') {
+            return `PromQL: ${(t.config?.promql || '').slice(0, 65)}`;
+        }
+        if (t.report_type === 'k8s_resource_query') {
+            return `${t.config?.api_version || 'v1'} / ${t.config?.kind || 'Resource'}`;
+        }
+        const roles = t.config?.cluster_roles || [];
+        return `${roles.length} ClusterRole(s) · ALL ${escapeHtml(t.config?.user_condition?.operator || 'contains')} ${formatConditionValues(t.config?.user_condition)}`;
+    }
+
     function renderTemplates() {
         document.getElementById('template-count').innerText = reportTemplates.length;
         const list = document.getElementById('template-list');
+        const isAdmin = Boolean(window.isAdmin);
         if (!reportTemplates.length) {
-            list.innerHTML = '<div class="report-empty">No saved templates yet. Create an ad-hoc report and save it for reuse.</div>'; return;
+            list.innerHTML = '<div class="report-empty">No saved templates yet.</div>';
+        } else {
+            list.innerHTML = reportTemplates.map(t => `
+                <div class="report-card">
+                    <div class="report-card-main">
+                        <div class="report-card-title">${escapeHtml(t.name)}</div>
+                        <div class="report-card-meta">${templateSummary(t)}</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" onclick="runOrOpenTemplate(${t.id})"><i class="fas fa-play"></i> Run</button>
+                    ${isAdmin ? `<button class="btn btn-secondary btn-sm" onclick="editTemplate(${t.id})" title="Edit"><i class="fas fa-edit"></i></button><button class="btn btn-danger btn-sm" onclick="archiveTemplate(${t.id})" title="Delete"><i class="fas fa-trash"></i></button>` : ''}
+                </div>`).join('');
         }
-        list.innerHTML = reportTemplates.map(t => `
-            <div class="report-card">
-                <div class="report-card-main">
-                    <div class="report-card-title">${escapeHtml(t.name)}</div>
-                    <div class="report-card-meta">${t.config.cluster_roles.length} ClusterRole(s) · condition: ALL ${escapeHtml(t.config.user_condition.operator)} ${formatConditionValues(t.config.user_condition)}</div>
+
+        // Render visible Reports Catalog Grid
+        const catalog = document.getElementById('report-catalog-section');
+        if (!catalog) return;
+        const builtInCpuCard = `
+            <div class="report-catalog-card" onclick="window.location.href='/reports?tab=namespace-cpu'">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                    <strong style="font-size:0.95rem;">Namespace Average vCPU by Hour</strong>
+                    <span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>
                 </div>
-                <button class="btn btn-primary btn-sm" onclick="openReportWizard(${t.id})"><i class="fas fa-play"></i> Run</button>
-                ${CAN_MANAGE_REPORTS ? `<button class="btn btn-secondary btn-sm" onclick="openReportWizard(${t.id})" title="Edit"><i class="fas fa-edit"></i></button><button class="btn btn-danger btn-sm" onclick="archiveTemplate(${t.id})" title="Archive"><i class="fas fa-trash"></i></button>` : ''}
+                <p style="margin:0; font-size:0.82rem; color:var(--text-secondary); flex:1;">Hourly container CPU usage, CPU/Memory quotas, and MAPID attribution collected from Thanos.</p>
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);">
+                    <span>Built-in Report</span>
+                    <a href="/reports?tab=namespace-cpu" class="btn btn-secondary btn-sm" onclick="event.stopPropagation()">Open <i class="fas fa-arrow-right"></i></a>
+                </div>
+            </div>`;
+
+        const templateCards = reportTemplates.map(t => `
+            <div class="report-catalog-card" onclick="runOrOpenTemplate(${t.id})">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                    <strong style="font-size:0.95rem;">${escapeHtml(t.name)}</strong>
+                    ${reportTypeBadge(t.report_type)}
+                </div>
+                <p style="margin:0; font-size:0.82rem; color:var(--text-secondary); flex:1;">${escapeHtml(t.description || templateSummary(t))}</p>
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
+                    <span>By ${escapeHtml(t.created_by || 'admin')}</span>
+                    <div style="display:flex; gap:6px;">
+                        ${isAdmin ? `
+                            <button type="button" class="btn btn-ghost btn-sm" style="padding:0.25rem 0.5rem;" onclick="editTemplate(${t.id})" title="Edit (Admin)"><i class="fas fa-pen"></i></button>
+                            <button type="button" class="btn btn-danger btn-sm" style="padding:0.25rem 0.5rem;" onclick="archiveTemplate(${t.id})" title="Delete (Admin)"><i class="fas fa-trash"></i></button>
+                        ` : ''}
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="runOrOpenTemplate(${t.id})"><i class="fas fa-play"></i> Run</button>
+                    </div>
+                </div>
             </div>`).join('');
+
+        catalog.innerHTML = builtInCpuCard + templateCards;
+    }
+
+    function editTemplate(id) {
+        const t = reportTemplates.find(x => x.id === id);
+        if (!t) return;
+        if (t.report_type === 'rbac_access_membership') openReportWizard(id);
+        else openCustomQueryBuilder(id);
+    }
+
+    async function runOrOpenTemplate(id) {
+        const t = reportTemplates.find(x => x.id === id);
+        if (!t) return;
+        if (t.report_type === 'rbac_access_membership') {
+            openReportWizard(id);
+            return;
+        }
+        const allIds = reportClusters.map(c => c.id);
+        if (!allIds.length) { alert('No clusters available.'); return; }
+        const res = await fetch('/api/reporting/runs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ template_id: t.id, name: t.name, report_type: t.report_type, cluster_ids: allIds })
+        });
+        const data = await res.json();
+        if (!res.ok) { alert(data.detail || 'Unable to start report run.'); return; }
+        await loadReportData();
+        showReportRun(data.id);
     }
 
     function renderRuns() {
@@ -589,7 +676,172 @@
         document.getElementById('run-list').innerHTML = `<div class="report-empty" style="color:var(--danger-color);">${escapeHtml(error.message)}</div>`;
     });
     document.addEventListener('click', closeReportMenus);
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') closeReportMenus(); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); } });
+
+    /* === Admin Custom Query Builder (K8s API & Thanos / PromQL) === */
+    let _cqEngine = 'k8s_resource_query';
+    function openCustomQueryBuilder(templateId = null) {
+        closeReportMenus();
+        const modal = document.getElementById('custom-query-modal');
+        if (!modal) return;
+        const t = templateId ? reportTemplates.find(x => x.id === templateId) : null;
+        document.getElementById('cq-id').value = t?.id || '';
+        document.getElementById('cq-name').value = t?.name || '';
+        document.getElementById('cq-desc').value = t?.description || '';
+        _cqEngine = (t && t.report_type !== 'rbac_access_membership') ? t.report_type : 'k8s_resource_query';
+        setCustomQueryEngine(_cqEngine);
+        if (t && t.report_type === 'k8s_resource_query') {
+            document.getElementById('cq-apiversion').value = t.config?.api_version || 'v1';
+            document.getElementById('cq-kind').value = t.config?.kind || 'Pod';
+            document.getElementById('cq-nsexclude').value = (t.config?.namespace_exclusions || []).join(', ');
+            document.getElementById('cq-fieldpath').value = t.config?.field_path || '';
+            document.getElementById('cq-operator').value = t.config?.operator || 'any';
+            document.getElementById('cq-expected').value = t.config?.expected_value || '';
+            document.getElementById('cq-cols').value = (t.config?.output_columns || ['metadata.namespace', 'metadata.name']).join(', ');
+        } else if (t && t.report_type === 'thanos_promql_query') {
+            document.getElementById('cq-promql').value = t.config?.promql || '';
+            document.getElementById('cq-unit').value = t.config?.unit || '';
+        }
+        modal.classList.add('open');
+    }
+    function closeCustomQueryBuilder() {
+        const modal = document.getElementById('custom-query-modal');
+        if (modal) modal.classList.remove('open');
+    }
+    function setCustomQueryEngine(eng) {
+        _cqEngine = eng;
+        document.querySelectorAll('#custom-query-modal .engine-option').forEach(el => {
+            el.classList.toggle('active', el.dataset.engine === eng);
+        });
+        document.getElementById('cq-k8s-fields').style.display = eng === 'k8s_resource_query' ? 'block' : 'none';
+        document.getElementById('cq-thanos-fields').style.display = eng === 'thanos_promql_query' ? 'block' : 'none';
+    }
+    async function saveCustomQueryTemplate() {
+        const id = document.getElementById('cq-id').value;
+        const name = document.getElementById('cq-name').value.trim();
+        const description = document.getElementById('cq-desc').value.trim();
+        if (!name) { alert('Report name is required.'); return; }
+        let config = {};
+        if (_cqEngine === 'k8s_resource_query') {
+            config = {
+                api_version: document.getElementById('cq-apiversion').value.trim(),
+                kind: document.getElementById('cq-kind').value.trim(),
+                namespace_exclusions: document.getElementById('cq-nsexclude').value.split(',').map(s => s.trim()).filter(Boolean),
+                field_path: document.getElementById('cq-fieldpath').value.trim(),
+                operator: document.getElementById('cq-operator').value,
+                expected_value: document.getElementById('cq-expected').value.trim(),
+                output_columns: document.getElementById('cq-cols').value.split(',').map(s => s.trim()).filter(Boolean)
+            };
+        } else {
+            config = {
+                promql: document.getElementById('cq-promql').value.trim(),
+                unit: document.getElementById('cq-unit').value.trim()
+            };
+        }
+        const res = await fetch(id ? `/api/reporting/templates/${id}` : '/api/reporting/templates', {
+            method: id ? 'PUT' : 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, description, report_type: _cqEngine, config })
+        });
+        const data = await res.json();
+        if (!res.ok) { alert(data.detail || 'Unable to save custom query.'); return; }
+        closeCustomQueryBuilder();
+        await loadReportData();
+        if (typeof showGlobalToast === 'function') showGlobalToast(`Saved "${name}" to Reports Catalog`);
+    }
 </script>
+
+{% if user and user.is_admin %}
+<div id="custom-query-modal" class="modal">
+    <div class="modal-content" style="max-width: 760px; width: 92vw;">
+        <div class="modal-header">
+            <h3><i class="fas fa-wand-magic-sparkles" style="color:var(--accent-color); margin-right:8px;"></i> Custom Report / Query Builder <span class="badge badge-blue" style="margin-left:6px; font-size:0.7rem;">Admin</span></h3>
+            <span class="close-btn" onclick="closeCustomQueryBuilder()">&times;</span>
+        </div>
+        <div class="modal-body" style="padding:1.25rem 1.5rem;">
+            <input type="hidden" id="cq-id">
+            <div class="engine-selector-grid" style="grid-template-columns:1fr 1fr;">
+                <button type="button" class="engine-option active" data-engine="k8s_resource_query" onclick="setCustomQueryEngine('k8s_resource_query')">
+                    <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-cubes" style="color:var(--accent-color); margin-right:6px;"></i> K8s API Query</div>
+                    <div style="font-size:0.78rem; color:var(--text-secondary);">Fetch live OpenShift resources, filter by field path, and extract columns.</div>
+                </button>
+                <button type="button" class="engine-option" data-engine="thanos_promql_query" onclick="setCustomQueryEngine('thanos_promql_query')">
+                    <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-fire-flame-curved" style="color:#a855f7; margin-right:6px;"></i> Thanos / PromQL</div>
+                    <div style="font-size:0.78rem; color:var(--text-secondary);">Execute an instant PromQL query against each cluster's Thanos API.</div>
+                </button>
+            </div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.85rem; margin-bottom:1rem;">
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">Report Name</label>
+                    <input id="cq-name" class="form-input" placeholder="e.g. Pods Missing Limits">
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">Description</label>
+                    <input id="cq-desc" class="form-input" placeholder="What does this report check?">
+                </div>
+            </div>
+
+            <div id="cq-k8s-fields">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.85rem; margin-bottom:0.85rem;">
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">API Version</label>
+                        <input id="cq-apiversion" class="form-input" value="v1" placeholder="v1, apps/v1, route.openshift.io/v1">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">Resource Kind</label>
+                        <input id="cq-kind" class="form-input" value="Pod" placeholder="Pod, Route, Secret, Ingress">
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1.2fr 0.8fr 1fr; gap:0.75rem; margin-bottom:0.85rem;">
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">Field Path (optional)</label>
+                        <input id="cq-fieldpath" class="form-input" placeholder="status.phase">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">Operator</label>
+                        <select id="cq-operator" class="form-input">
+                            <option value="any">Any (no filter)</option>
+                            <option value="equals">equals</option>
+                            <option value="contains">contains</option>
+                            <option value="is_empty">is empty</option>
+                            <option value="exists">exists</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">Expected Value</label>
+                        <input id="cq-expected" class="form-input" placeholder="Running">
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.85rem;">
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">Namespace Exclusions (comma-separated)</label>
+                        <input id="cq-nsexclude" class="form-input" value="openshift-*, kube-*">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label class="form-label">Output Columns (dot-paths)</label>
+                        <input id="cq-cols" class="form-input" value="metadata.namespace, metadata.name">
+                    </div>
+                </div>
+            </div>
+
+            <div id="cq-thanos-fields" style="display:none;">
+                <div class="form-group">
+                    <label class="form-label">PromQL Expression</label>
+                    <textarea id="cq-promql" class="form-input" rows="3" style="font-family:monospace; font-size:0.82rem;" placeholder='sum by (namespace) (kube_pod_container_status_restarts_total{namespace!~"openshift-.*"}) > 0'></textarea>
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">Value Unit (optional)</label>
+                    <input id="cq-unit" class="form-input" placeholder="e.g. vCPU, GiB, restarts">
+                </div>
+            </div>
+        </div>
+        <div class="modal-footer" style="padding:1rem 1.5rem; display:flex; justify-content:flex-end; gap:0.6rem;">
+            <button type="button" class="btn btn-secondary" onclick="closeCustomQueryBuilder()">Cancel</button>
+            <button type="button" class="btn btn-primary" onclick="saveCustomQueryTemplate()"><i class="fas fa-save"></i> Save to Catalog</button>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endif %}
 {% endblock %}

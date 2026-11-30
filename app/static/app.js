@@ -5050,50 +5050,58 @@ async function loadTrendsDiffs() {
                         }
                     };
 
-                    // Format Date Range
+                    // Format concise Date + node count delta
+                    const addedCnt = g.items.filter(i => i.type === 'ADDED').length;
+                    const removedCnt = g.items.filter(i => i.type === 'REMOVED').length;
+                    const nodeDeltaParts = [];
+                    if (addedCnt) nodeDeltaParts.push(`<span style="color:var(--success-color);">+${addedCnt}</span>`);
+                    if (removedCnt) nodeDeltaParts.push(`<span style="color:var(--danger-color);">-${removedCnt}</span>`);
+                    const nodeDeltaHtml = nodeDeltaParts.length ? `${nodeDeltaParts.join(' / ')} nodes` : `${g.items.length} event(s)`;
+
                     let dateDisplay = formatEST(g.maxTs, false).split(',')[0];
                     if (g.minTs !== g.maxTs) {
                         const d1 = formatEST(g.minTs, false).split(',')[0];
-                        dateDisplay = `${d1} - ${dateDisplay}`;
+                        if (d1 !== dateDisplay) dateDisplay = `${d1} – ${dateDisplay}`;
                     }
 
                     parentRow.innerHTML = `
-                        <td style="text-align:center;"><i class="fas fa-chevron-right" style="transition:transform 0.2s; font-size:0.7rem; opacity:0.7;"></i></td>
-                        <td style="font-family:monospace; color:var(--text-secondary); font-size:0.8rem;">
-                            ${dateDisplay}
+                        <td style="text-align:center; width:26px;"><i class="fas fa-chevron-right" style="transition:transform 0.2s; font-size:0.7rem; opacity:0.7;"></i></td>
+                        <td style="font-family:monospace; color:var(--text-secondary); font-size:0.76rem; white-space:nowrap;">${dateDisplay}</td>
+                        <td style="font-weight:600; white-space:nowrap;">${g.cluster}</td>
+                        <td style="white-space:nowrap;">${mapidDisplay}</td>
+                        <td style="white-space:nowrap;">
+                             <span class="badge ${badgeClass}" style="font-size:0.78rem;">${sign}${g.net} Lic</span>
                         </td>
-                        <td>
-                            <div style="font-weight:600;">${g.cluster}</div>
-                        </td>
-                        <td>${mapidDisplay}</td>
-                        <td>
-                             <span class="badge ${badgeClass}" style="font-size:0.85rem;">${sign}${g.net}</span>
-                        </td>
-                        <td style="font-size:0.75rem; opacity:0.5;">
-                            ${g.items.length} event(s)
-                        </td>
+                        <td style="font-size:0.75rem; white-space:nowrap;">${nodeDeltaHtml}</td>
                    `;
 
                     const childRow = document.createElement('tr');
                     childRow.id = groupId;
                     childRow.style.display = 'none';
-                    childRow.style.background = 'rgba(0,0,0,0.1)';
+                    childRow.style.background = 'rgba(15,23,42,0.45)';
 
                     const childContent = g.items
-                        .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)) // Newest first
-                        .map(item => `
-                        <div style="padding:0.4rem 0.5rem; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap;">
-                             <div style="font-family:monospace; font-size:0.75rem; opacity:0.7; min-width:130px;">${formatEST(item.timestamp)}</div>
-                             <span class="badge ${item.type === 'ADDED' ? 'badge-green' : 'badge-red'}" style="font-size:0.65rem; width:50px; text-align:center;">${item.type}</span>
-                             <span style="font-family:monospace; font-size:0.75rem; flex:1; min-width:120px;">${item.detail}</span>
-                             ${item.mapid && item.mapid !== '-' ? `<span class="badge badge-blue" style="font-size:0.65rem;" title="MAPID">${item.mapid}</span>` : ''}
-                             ${item.vcpu ? `<span class="badge badge-purple" style="font-size:0.65rem;">${item.vcpu} vCPU</span>` : ''}
-                        </div>
-                   `).join('');
+                        .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+                        .map(item => {
+                            const shortNode = (item.detail || '').replace(/^Node\s+/i, '').replace(/\s*\(Licensed\)$/i, '');
+                            const shortTime = formatEST(item.timestamp, false).replace(/,\s*/, ' ');
+                            return `
+                        <div style="padding:0.35rem 0.5rem; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; gap:0.5rem; align-items:center; justify-content:space-between;">
+                             <div style="display:flex; align-items:center; gap:0.5rem; min-width:0; flex:1;">
+                                 <span class="badge ${item.type === 'ADDED' ? 'badge-green' : 'badge-red'}" style="font-size:0.62rem; min-width:52px; text-align:center; flex-shrink:0;">${item.type}</span>
+                                 <span style="font-family:monospace; font-size:0.74rem; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${shortNode}">${shortNode}</span>
+                             </div>
+                             <div style="display:flex; align-items:center; gap:0.4rem; flex-shrink:0;">
+                                 ${item.mapid && item.mapid !== '-' ? `<span class="badge badge-blue" style="font-size:0.62rem;" title="MAPID">${item.mapid}</span>` : ''}
+                                 ${item.vcpu ? `<span class="badge badge-purple" style="font-size:0.62rem;">${item.vcpu} vCPU</span>` : ''}
+                                 <span style="font-family:monospace; font-size:0.68rem; color:var(--text-secondary); white-space:nowrap;">${shortTime}</span>
+                             </div>
+                        </div>`;
+                        }).join('');
 
                     childRow.innerHTML = `
                         <td colspan="6" style="padding:0;">
-                            <div style="max-height:300px; overflow-y:auto; padding:0.5rem 1rem 1rem 2rem;">
+                            <div style="max-height:240px; overflow-y:auto; padding:0.35rem 0.75rem 0.5rem 1.5rem;">
                                 ${childContent}
                             </div>
                         </td>
@@ -5196,11 +5204,8 @@ function renderTrendsChart(data, allowedClusters = null) {
     const sortedTimestamps = Array.from(allTimestamps).sort();
 
     const labels = sortedTimestamps.map(ts => {
-
-        // Simplified EST label for charts
-
-        return formatEST(ts, false);
-
+        const parts = formatEST(ts, false).split(',');
+        return parts[0] || formatEST(ts, false);
     });
 
 
@@ -7560,22 +7565,42 @@ function setUniversalSearchScope(scope, btn) {
     if (_uSearchLastData) renderUniversalSearchResults(_uSearchLastData);
 }
 
+let _uSearchAbort = null;
+
+function setUniversalSearchLoading(isLoading) {
+    const icon = document.getElementById('universal-search-icon');
+    const spinner = document.getElementById('universal-search-spinner');
+    const status = document.getElementById('universal-search-status');
+    if (icon) icon.style.display = isLoading ? 'none' : '';
+    if (spinner) spinner.style.display = isLoading ? '' : 'none';
+    if (status) status.style.display = isLoading ? '' : 'none';
+}
+
 function handleUniversalSearchInput() {
     const q = (document.getElementById('universal-search-input')?.value || '').trim();
     clearTimeout(_uSearchTimer);
+    setUniversalSearchLoading(true);
     _uSearchTimer = setTimeout(() => fetchUniversalSearch(q), 180);
 }
 
 async function fetchUniversalSearch(q) {
     const box = document.getElementById('universal-search-results');
     if (!box) return;
+    if (_uSearchAbort) {
+        try { _uSearchAbort.abort(); } catch (_) {}
+    }
+    _uSearchAbort = new AbortController();
+    setUniversalSearchLoading(true);
     try {
-        const res = await fetch('/api/dashboard/search?q=' + encodeURIComponent(q));
+        const res = await fetch('/api/dashboard/search?q=' + encodeURIComponent(q), { signal: _uSearchAbort.signal });
         if (!res.ok) throw new Error('Search failed');
         const data = await res.json();
         _uSearchLastData = data;
         renderUniversalSearchResults(data);
+        setUniversalSearchLoading(false);
     } catch (e) {
+        if (e.name === 'AbortError') return;
+        setUniversalSearchLoading(false);
         box.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-secondary);">Search unavailable right now.</div>`;
     }
 }

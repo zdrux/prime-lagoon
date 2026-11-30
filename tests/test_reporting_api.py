@@ -58,7 +58,7 @@ def test_reporting_template_run_and_export_lifecycle(tmp_path, monkeypatch):
 
         page = asyncio.run(request("GET", "/reports"))
         assert page.status_code == 200
-        assert "New Template" in page.text
+        assert "New Custom Query" in page.text
         assert "Saved Templates" in page.text
         assert 'id="template-menu"' in page.text
         assert 'id="run-menu"' in page.text

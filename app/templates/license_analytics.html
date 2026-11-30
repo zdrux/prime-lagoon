@@ -355,32 +355,24 @@
 </script>
 
 
-<!-- Report Generation Modal -->
+<!-- Report Generation Modal (Unified 2-Column Picker) -->
 <div id="report-modal" class="modal">
-    <div class="modal-content" style="max-width: 600px;">
+    <div class="modal-content" style="max-width: 900px; width: 92vw;">
         <div class="modal-header">
-            <h3>Generate License Report (Excel)</h3>
+            <h3><i class="fas fa-file-excel" style="color:var(--accent-color); margin-right:8px;"></i> Generate License Report (Excel)</h3>
             <span class="close-btn" onclick="closeReportModal()">&times;</span>
         </div>
-        <div class="modal-body" style="padding: 1.5rem;">
-
-            <!-- Filters & Preview Combined -->
-            <div id="report-main-view">
+        <div class="modal-body" style="padding: 1.25rem 1.5rem;">
+            <div id="report-main-view" class="report-picker-grid">
                 {{ report_cluster_picker('toggleReportFilter') }}
 
-                <!-- Advanced Options -->
-                <div>
-                    <button class="btn btn-sm btn-secondary"
-                        onclick="document.getElementById('report-advanced').style.display = document.getElementById('report-advanced').style.display === 'none' ? 'block' : 'none'"
-                        style="width:100%; text-align:left; display:flex; justify-content:space-between; align-items:center; padding: 0.6rem 1rem; border: 1px solid var(--border-color);">
-                        <span><i class="fas fa-cog"></i> Advanced Options (Columns)</span>
-                        <i class="fas fa-chevron-down"></i>
-                    </button>
-                    <div id="report-advanced"
-                        style="display:none; margin-top:0.5rem; border:1px solid var(--border-color); border-radius:6px; padding:0.5rem; background:rgba(0,0,0,0.2);">
-                        <p style="font-size:0.8rem; opacity:0.8; margin-bottom:0.5rem;">Toggle columns to include and
-                            reorder them.</p>
-                        <div id="column-list" style="max-height:200px; overflow-y:auto;">
+                <div class="report-picker-pane">
+                    <div class="report-picker-pane-header">
+                        <span><i class="fas fa-columns" style="color:var(--accent-color); margin-right:6px;"></i> Report Columns</span>
+                        <span style="font-size:0.72rem; color:var(--text-secondary);">Toggle &amp; reorder</span>
+                    </div>
+                    <div id="report-advanced" style="display:block;">
+                        <div id="column-list" class="report-picker-scroll">
                             <!-- Populated by JS -->
                         </div>
                     </div>
@@ -400,8 +392,9 @@
                 <div id="report-progress-text" class="report-progress-text">Preparing data...</div>
             </div>
         </div>
-        <div class="modal-footer" style="padding: 1.5rem;">
-            <button class="btn btn-primary" id="report-gen-btn" onclick="generateReport()" style="width:100%;">
+        <div class="modal-footer" style="padding: 1rem 1.5rem; display:flex; justify-content:flex-end; gap:0.6rem;">
+            <button type="button" class="btn btn-secondary" onclick="closeReportModal()">Cancel</button>
+            <button class="btn btn-primary" id="report-gen-btn" onclick="generateReport()">
                 <i class="fas fa-file-excel"></i> Generate Excel Report
             </button>
         </div>

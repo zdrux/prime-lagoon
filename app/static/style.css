@@ -645,8 +645,8 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
+    width: 26px;
+    height: 26px;
     padding: 0;
     border-radius: 6px;
     background: transparent;
@@ -687,29 +687,19 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 
 .data-table th {
-
     text-align: left;
-
-    padding: 1rem;
-
+    padding: 0.6rem 0.85rem;
     color: var(--text-secondary);
-
     border-bottom: 1px solid var(--border-color);
-
     font-weight: 600;
-
+    font-size: 0.78rem;
 }
 
-
-
 .data-table td {
-
-    padding: 1rem;
-
+    padding: 0.55rem 0.85rem;
     border-bottom: 1px solid var(--border-color);
-
     color: var(--text-primary);
-
+    font-size: 0.86rem;
 }
 
 
@@ -2125,4 +2115,46 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .ocp-toast.show {
     opacity: 1;
     transform: translateY(0);
+}
+
+/* Unified 2-Column Report Picker Modal */
+.report-picker-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.25rem;
+    align-items: stretch;
+}
+
+@media (max-width: 760px) {
+    .report-picker-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.report-picker-pane {
+    display: flex;
+    flex-direction: column;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 0.9rem 1rem;
+    min-height: 0;
+}
+
+.report-picker-pane-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 0.88rem;
+    padding-bottom: 0.6rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.report-picker-scroll {
+    max-height: 290px;
+    overflow-y: auto;
+    font-size: 0.83rem;
+    padding-right: 4px;
 }

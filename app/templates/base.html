@@ -174,8 +174,10 @@
     <div id="universal-search-modal" class="cmd-backdrop" onclick="if(event.target===this) closeUniversalSearch()">
         <div class="cmd-dialog">
             <div class="cmd-input-wrap">
-                <i class="fas fa-search" style="color:var(--text-secondary);"></i>
+                <i class="fas fa-search" id="universal-search-icon" style="color:var(--text-secondary);"></i>
+                <i class="fas fa-circle-notch fa-spin" id="universal-search-spinner" style="display:none; color:var(--accent-color);"></i>
                 <input type="text" id="universal-search-input" placeholder="Search MAPID (e.g. 4021), cluster, project, or node..." oninput="handleUniversalSearchInput()">
+                <span id="universal-search-status" style="font-size:0.72rem; color:var(--text-secondary); display:none;">Searching...</span>
                 <span class="kbd" style="font-size:0.7rem; padding:2px 6px; border-radius:4px; background:var(--bg-primary); border:1px solid var(--border-color); color:var(--text-secondary);">ESC</span>
             </div>
             <div class="cmd-scope-bar" id="universal-search-scopes">

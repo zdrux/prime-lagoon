@@ -58,8 +58,11 @@ def test_reporting_template_run_and_export_lifecycle(tmp_path, monkeypatch):
 
         page = asyncio.run(request("GET", "/reports"))
         assert page.status_code == 200
-        assert "New Report" in page.text
+        assert "Create Report" not in page.text
         assert "Recent Runs" in page.text
+        catalog_page = asyncio.run(request("GET", "/reports?tab=catalog"))
+        assert catalog_page.status_code == 200
+        assert "Create Report" in catalog_page.text
         assert 'id="report-catalog-section"' in page.text
         assert 'id="recent-runs-table"' in page.text
         assert 'id="report-results-columns"' in page.text

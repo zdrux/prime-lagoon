@@ -32,9 +32,9 @@
                 <i class="fas fa-rotate"></i> Refresh
             </button>
             {% endif %}
-            {% if user and user.is_admin %}
+            {% if catalog_tab and user and user.is_admin %}
             <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()">
-                <i class="fas fa-plus"></i> New Report
+                <i class="fas fa-plus"></i> Create Report
             </button>
             {% endif %}
         </div>

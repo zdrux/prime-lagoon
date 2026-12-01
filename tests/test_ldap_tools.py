@@ -75,7 +75,7 @@ def test_ldap_tools_domains_and_ephemeral_sessions(tmp_path, monkeypatch):
             def unbind(self):
                 pass
 
-        monkeypatch.setattr(ldap_tools, "_open_connection", lambda domain, u, p: (object(), _DummyConn()))
+        monkeypatch.setattr(ldap_tools, "_open_connection", lambda domain, u, p, **kw: (object(), _DummyConn()))
         conn_res = asyncio.run(request("POST", "/api/tools/ldap/connect", json={
             "domain_id": extra_id,
             "username": "jdoe",

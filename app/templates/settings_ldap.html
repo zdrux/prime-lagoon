@@ -68,6 +68,19 @@
             </div>
         </div>
 
+        <div style="display:grid; grid-template-columns: 2fr 1fr; gap:1.5rem; margin-top:1rem;">
+            <div class="form-group">
+                <label class="form-label">Search Base DN (Optional)</label>
+                <input type="text" id="ldap-search-base" class="form-input" value="{{ ldap_search_base }}" placeholder="Auto-detected if blank (e.g. OU=Users,DC=ad,DC=example,DC=com)">
+                <small style="opacity:0.6;">Scope LDAP Lookup to a specific OU for faster searches</small>
+            </div>
+            <div class="form-group">
+                <label class="form-label">Search Timeout (Seconds)</label>
+                <input type="number" id="ldap-search-timeout" class="form-input" value="{{ ldap_search_timeout }}" min="5" max="120" placeholder="30">
+                <small style="opacity:0.6;">Applies to Tools LDAP Lookup (5–120s)</small>
+            </div>
+        </div>
+
         <hr style="border:0; border-top:1px solid var(--border-color); margin:2rem 0;">
 
         <div style="display:flex; gap:1rem; margin-top:2.5rem;">
@@ -246,7 +259,9 @@
             port: parseInt(document.getElementById('ldap-port').value.trim()),
             use_ssl: document.getElementById('ldap-ssl').checked,
             auth_type: document.getElementById('ldap-auth-type').value,
-            domain_prefix: document.getElementById('ldap-domain').value.trim()
+            domain_prefix: document.getElementById('ldap-domain').value.trim(),
+            search_base: document.getElementById('ldap-search-base').value.trim(),
+            search_timeout: parseInt(document.getElementById('ldap-search-timeout').value, 10) || 30
         };
 
         const status = document.getElementById('cfg-status');

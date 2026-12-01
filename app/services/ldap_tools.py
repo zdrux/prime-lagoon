@@ -7,7 +7,7 @@ import time
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from ldap3 import ALL, BASE, NTLM, SUBTREE, Connection, Server, Tls
+from ldap3 import BASE, DSA, NONE, NTLM, SUBTREE, Connection, Server, Tls
 from ldap3.utils.conv import escape_filter_chars
 from sqlmodel import Session
 
@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 LDAP_TOOLS_SESSION_TTL_SECONDS = 30 * 60  # 30 minutes
 EXTRA_DOMAINS_CONFIG_KEY = "LDAP_TOOLS_DOMAINS"
+DEFAULT_LDAP_SEARCH_TIMEOUT = 30
 
 # Ephemeral process-local key — vanishes on server restart, never written to disk/DB
 _EPHEMERAL_KEY = secrets.token_bytes(32)
@@ -58,6 +59,10 @@ def _prune_expired_locked(now: float) -> None:
 def list_ldap_domains(session: Session) -> List[Dict[str, Any]]:
     """Return Primary LDAP (if configured) plus any additional Tools search domains."""
     cfg = get_ldap_config(session)
+    try:
+        search_timeout = max(5, min(120, int(cfg.get("LDAP_SEARCH_TIMEOUT") or DEFAULT_LDAP_SEARCH_TIMEOUT)))
+    except ValueError:
+        search_timeout = DEFAULT_LDAP_SEARCH_TIMEOUT
     domains: List[Dict[str, Any]] = []
 
     primary_host = (cfg.get("LDAP_HOST") or "").strip()
@@ -71,6 +76,7 @@ def list_ldap_domains(session: Session) -> List[Dict[str, Any]]:
             "auth_type": cfg.get("LDAP_AUTH_TYPE") or "SIMPLE",
             "domain_prefix": (cfg.get("LDAP_USER_DOMAIN") or "").strip(),
             "search_base": (cfg.get("LDAP_USER_SEARCH_BASE") or "").strip(),
+            "search_timeout": search_timeout,
             "is_primary": True,
         })
 
@@ -91,6 +97,7 @@ def list_ldap_domains(session: Session) -> List[Dict[str, Any]]:
                         "auth_type": str(item.get("auth_type") or "SIMPLE").upper(),
                         "domain_prefix": str(item.get("domain_prefix") or "").strip(),
                         "search_base": str(item.get("search_base") or "").strip(),
+                        "search_timeout": search_timeout,
                         "is_primary": False,
                     })
         except Exception as exc:
@@ -139,16 +146,23 @@ def save_extra_ldap_domains(session: Session, domains: List[Dict[str, Any]]) -> 
     return cleaned
 
 
-def _open_connection(domain: Dict[str, Any], bind_user: str, bind_password: str) -> tuple[Server, Connection]:
+def _open_connection(
+    domain: Dict[str, Any],
+    bind_user: str,
+    bind_password: str,
+    *,
+    need_dsa_info: bool = False,
+) -> tuple[Server, Connection]:
     use_ssl = bool(domain.get("use_ssl"))
+    timeout_s = max(5, min(120, int(domain.get("search_timeout") or DEFAULT_LDAP_SEARCH_TIMEOUT)))
     tls = Tls(validate=ssl.CERT_NONE) if use_ssl else None
     server = Server(
         domain["host"],
         port=int(domain.get("port") or (636 if use_ssl else 389)),
         use_ssl=use_ssl,
         tls=tls,
-        get_info=ALL,
-        connect_timeout=10,
+        get_info=DSA if need_dsa_info else NONE,
+        connect_timeout=min(15, timeout_s),
     )
     user_str = bind_user.strip()
     prefix = (domain.get("domain_prefix") or "").strip()
@@ -156,10 +170,15 @@ def _open_connection(domain: Dict[str, Any], bind_user: str, bind_password: str)
         user_str = f"{prefix}\\{user_str}"
 
     auth_type = (domain.get("auth_type") or "SIMPLE").upper()
+    conn_kwargs: Dict[str, Any] = {
+        "user": user_str,
+        "password": bind_password,
+        "receive_timeout": timeout_s,
+        "auto_referrals": False,
+    }
     if auth_type == "NTLM":
-        conn = Connection(server, user=user_str, password=bind_password, authentication=NTLM, receive_timeout=15)
-    else:
-        conn = Connection(server, user=user_str, password=bind_password, receive_timeout=15)
+        conn_kwargs["authentication"] = NTLM
+    conn = Connection(server, **conn_kwargs)
 
     if not conn.bind():
         desc = (conn.result or {}).get("description") or "Invalid credentials or bind failed"
@@ -182,7 +201,8 @@ def _resolve_search_base(server: Server, domain: Dict[str, Any]) -> str:
 
 
 def connect_ldap_session(app_username: str, domain: Dict[str, Any], bind_user: str, bind_password: str) -> Dict[str, Any]:
-    server, conn = _open_connection(domain, bind_user, bind_password)
+    need_dsa = not bool((domain.get("search_base") or "").strip())
+    server, conn = _open_connection(domain, bind_user, bind_password, need_dsa_info=need_dsa)
     try:
         search_base = _resolve_search_base(server, domain)
     finally:
@@ -291,7 +311,9 @@ def search_ldap(
         raise ValueError("Enter at least 2 characters to search.")
 
     bind_user, bind_password, cached_base = _get_active_creds(app_username, domain["id"])
-    server, conn = _open_connection(domain, bind_user, bind_password)
+    timeout_s = max(5, min(120, int(domain.get("search_timeout") or DEFAULT_LDAP_SEARCH_TIMEOUT)))
+    need_dsa = not bool((domain.get("search_base") or "").strip() or cached_base)
+    server, conn = _open_connection(domain, bind_user, bind_password, need_dsa_info=need_dsa)
     try:
         base = (domain.get("search_base") or "").strip() or cached_base or _resolve_search_base(server, domain)
         if not base:
@@ -303,8 +325,8 @@ def search_ldap(
 
         if mode in ("all", "users"):
             user_filter = (
-                f"(&(|(objectClass=user)(objectClass=inetOrgPerson))(!(objectClass=computer))"
-                f"(|(sAMAccountName=*{safe_q}*)(displayName=*{safe_q}*)(cn=*{safe_q}*)(mail=*{safe_q}*)(uid=*{safe_q}*)(userPrincipalName=*{safe_q}*)))"
+                f"(&(|(objectCategory=person)(objectClass=inetOrgPerson))(!(objectClass=computer))"
+                f"(|(anr={safe_q})(sAMAccountName={safe_q}*)(uid={safe_q}*)(mail={safe_q}*)))"
             )
             conn.search(
                 search_base=base,
@@ -312,6 +334,7 @@ def search_ldap(
                 search_scope=SUBTREE,
                 attributes=["sAMAccountName", "uid", "displayName", "cn", "mail", "title", "department", "userPrincipalName"],
                 size_limit=limit,
+                time_limit=timeout_s,
             )
             for entry in conn.entries:
                 users.append({
@@ -325,8 +348,8 @@ def search_ldap(
 
         if mode in ("all", "groups"):
             group_filter = (
-                f"(&(|(objectClass=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames)(objectClass=posixGroup))"
-                f"(|(cn=*{safe_q}*)(sAMAccountName=*{safe_q}*)(description=*{safe_q}*)))"
+                f"(&(|(objectCategory=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames)(objectClass=posixGroup))"
+                f"(|(anr={safe_q})(cn=*{safe_q}*)(sAMAccountName=*{safe_q}*)))"
             )
             conn.search(
                 search_base=base,
@@ -334,6 +357,7 @@ def search_ldap(
                 search_scope=SUBTREE,
                 attributes=["cn", "sAMAccountName", "description", "mail", "member", "uniqueMember", "memberUid"],
                 size_limit=limit,
+                time_limit=timeout_s,
             )
             for entry in conn.entries:
                 members = _attr_list(entry, "member") or _attr_list(entry, "uniqueMember") or _attr_list(entry, "memberUid")

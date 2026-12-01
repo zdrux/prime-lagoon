@@ -42,6 +42,8 @@ class LDAPConfig(BaseModel):
     use_ssl: bool
     auth_type: str = "SIMPLE" # SIMPLE or NTLM
     domain_prefix: Optional[str] = None
+    search_base: Optional[str] = None
+    search_timeout: Optional[int] = 30
 
 class LDAPTestRequest(LDAPConfig):
     test_username: str
@@ -109,6 +111,8 @@ def ldap_settings_page(
         "ldap_enabled": cfg_dict.get("LDAP_ENABLED") == "True",
         "ldap_auth_type": cfg_dict.get("LDAP_AUTH_TYPE", "SIMPLE"),
         "ldap_domain": cfg_dict.get("LDAP_USER_DOMAIN", ""),
+        "ldap_search_base": cfg_dict.get("LDAP_USER_SEARCH_BASE", ""),
+        "ldap_search_timeout": cfg_dict.get("LDAP_SEARCH_TIMEOUT", "30"),
         "user": user,
         "page": "settings_ldap",
         "page_access": template_page_access(user, session),
@@ -203,7 +207,9 @@ def update_ldap(config: LDAPConfig, session: Session = Depends(get_session), use
         "LDAP_PORT": str(config.port),
         "LDAP_USE_SSL": str(config.use_ssl),
         "LDAP_AUTH_TYPE": config.auth_type,
-        "LDAP_USER_DOMAIN": config.domain_prefix
+        "LDAP_USER_DOMAIN": config.domain_prefix,
+        "LDAP_USER_SEARCH_BASE": (config.search_base or "").strip(),
+        "LDAP_SEARCH_TIMEOUT": str(max(5, min(120, int(config.search_timeout or 30))))
     }
     
     for key, value in settings_map.items():

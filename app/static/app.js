@@ -3856,13 +3856,22 @@ function exportTable(filename, format, tableId = null) {
 async function showClusterDetails(clusterId, clusterName) {
 
     const modal = document.getElementById('details-modal');
-
     const body = document.getElementById('details-modal-body');
+    const titleEl = document.getElementById('details-modal-title');
+    const exploreBtn = document.getElementById('details-explore-btn');
 
-
+    if (titleEl) {
+        titleEl.textContent = clusterName ? `Cluster Technical Details — ${clusterName}` : 'Cluster Technical Details';
+    }
+    if (exploreBtn) {
+        exploreBtn.style.display = 'inline-flex';
+        exploreBtn.onclick = () => {
+            closeDetailsModal();
+            openClusterWorkspace(clusterId, 'nodes', clusterName);
+        };
+    }
 
     modal.classList.add('open');
-
     body.innerHTML = '<div style="text-align:center; padding:3rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Fetching technical details...</div>';
 
 
@@ -3892,106 +3901,62 @@ async function showClusterDetails(clusterId, clusterName) {
 
 
         body.innerHTML = `
-
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.5rem; margin-bottom:2rem;">
-
-                <div class="card" style="margin:0; padding:1.2rem;">
-
-                    <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-info-circle"></i> Basic Info</h4>
-
-                    <div style="display:grid; grid-template-columns:100px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">API URL:</span> <code style="word-break:break-all;">${data.api_url}</code>
-
-                        <span style="opacity:0.6;">Console:</span> <a href="${data.console_url}" target="_blank">${data.console_url}</a>
-
-                        <span style="opacity:0.6;">Type:</span> <strong>${data.infrastructure.type}</strong>
-
-                        <span style="opacity:0.6;">Infra Name:</span> <code>${data.infrastructure.infrastructure_name}</code>
-
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap:1rem; margin-bottom:1rem;">
+                <div class="card" style="margin:0; padding:1rem 1.15rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.75rem 0; font-size:0.9rem; color:var(--accent-color);"><i class="fas fa-info-circle" style="margin-right:6px;"></i> Basic Info</h4>
+                    <div style="display:grid; grid-template-columns:95px 1fr; row-gap:0.45rem; column-gap:0.5rem; font-size:0.84rem;">
+                        <span style="color:var(--text-secondary);">API URL:</span>
+                        <span style="font-weight:600; word-break:break-all;">${data.api_url}</span>
+                        <span style="color:var(--text-secondary);">Console:</span>
+                        <a href="${data.console_url}" target="_blank" style="word-break:break-all;">${data.console_url}</a>
+                        <span style="color:var(--text-secondary);">Type:</span>
+                        <strong>${data.infrastructure.type}</strong>
+                        <span style="color:var(--text-secondary);">Infra Name:</span>
+                        <span style="font-family:monospace; font-size:0.82rem;">${data.infrastructure.infrastructure_name}</span>
                     </div>
-
                 </div>
-
-                <div class="card" style="margin:0; padding:1.2rem;">
-
-                    <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-code-branch"></i> Version Info</h4>
-
-                    <div style="display:grid; grid-template-columns:100px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">Desired:</span> <strong>${data.version_info.desired_version}</strong>
-
-                        <span style="opacity:0.6;">Cluster ID:</span> <small><code>${data.version_info.cluster_id}</code></small>
-
-                        <span style="opacity:0.6;">History:</span> 
-
-                        <div style="max-height:80px; overflow-y:auto;">
-
+                <div class="card" style="margin:0; padding:1rem 1.15rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.75rem 0; font-size:0.9rem; color:var(--accent-color);"><i class="fas fa-code-branch" style="margin-right:6px;"></i> Version Info</h4>
+                    <div style="display:grid; grid-template-columns:95px 1fr; row-gap:0.45rem; column-gap:0.5rem; font-size:0.84rem;">
+                        <span style="color:var(--text-secondary);">Desired:</span>
+                        <strong>${data.version_info.desired_version}</strong>
+                        <span style="color:var(--text-secondary);">Cluster ID:</span>
+                        <span style="font-family:monospace; font-size:0.78rem; word-break:break-all;">${data.version_info.cluster_id}</span>
+                        <span style="color:var(--text-secondary);">History:</span>
+                        <div style="max-height:76px; overflow-y:auto; color:var(--text-secondary); line-height:1.45;">
                             ${data.version_info.history.slice(0, 3).map(h => `<div>${h.version} (${h.state})</div>`).join('')}
-
                         </div>
-
                     </div>
-
                 </div>
-
             </div>
 
-
-
             ${(window.isAdmin || window.isOperator) ? `
-
-            <div class="card" style="margin:0;">
-
-                <div style="padding:1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
-
-                    <h4 style="color:var(--accent-color);"><i class="fas fa-cog"></i> Cluster Operators</h4>
-
-                    <span class="badge ${unhealthy === 0 ? 'badge-green' : 'badge-red'}">
-
+            <div class="card" style="margin:0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                <div style="padding:0.7rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+                    <h4 style="margin:0; font-size:0.9rem; color:var(--accent-color);"><i class="fas fa-cog" style="margin-right:6px;"></i> Cluster Operators</h4>
+                    <span class="badge ${unhealthy === 0 ? 'badge-green' : 'badge-red'}" style="font-size:0.74rem;">
                         ${data.operators.length - unhealthy} / ${data.operators.length} Healthy
-
                     </span>
-
                 </div>
-
-                <div style="max-height:300px; overflow-y:auto;">
-
+                <div style="max-height:280px; overflow-y:auto;">
                     <table class="data-table" style="margin:0;">
-
                         <thead>
-
                             <tr>
-
                                 <th>Operator</th>
-
                                 <th>Available</th>
-
                                 <th>Progressing</th>
-
                                 <th>Degraded</th>
-
                                 <th>Message</th>
-
                             </tr>
-
                         </thead>
-
                         <tbody>
-
                             ${data.operators.map(o => `
-
                                 <tr>
-
                                     <td style="font-weight:600;">${o.name}</td>
-
                                     <td><i class="fas ${o.status.available ? 'fa-check-circle' : 'fa-times-circle'}" style="color:${o.status.available ? 'var(--success-color)' : 'var(--danger-color)'}"></i></td>
-
-                                    <td><i class="fas ${o.status.progressing ? 'fa-spinner fa-spin' : 'fa-minus'}" style="color:${o.status.progressing ? 'var(--warning-color)' : 'inherit'}"></i></td>
-
+                                    <td><i class="fas ${o.status.progressing ? 'fa-spinner fa-spin' : 'fa-minus'}" style="color:${o.status.progressing ? 'var(--warning-color)' : 'var(--text-secondary)'}; opacity:${o.status.progressing ? '1' : '0.5'};"></i></td>
                                     <td><i class="fas ${o.status.degraded ? 'fa-exclamation-triangle' : 'fa-check'}" style="color:${o.status.degraded ? 'var(--danger-color)' : 'var(--success-color)'}"></i></td>
-
-                                    <td><small style="opacity:0.75; font-size:0.8rem; word-break:break-word;">${o.message || '-'}</small></td>
+                                    <td style="color:var(--text-secondary); font-size:0.8rem; word-break:break-word;">${o.message || '-'}</td>
 
                                 </tr>
 

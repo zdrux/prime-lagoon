@@ -92,16 +92,19 @@
 
 <!-- Cluster Details Modal -->
 <div id="details-modal" class="modal">
-    <div class="modal-content">
-        <div class="modal-header">
-            <h3>Cluster Technical Details</h3>
+    <div class="modal-content" style="max-width: 960px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom: 0.85rem; border-bottom: 1px solid var(--border-color);">
+            <h3 id="details-modal-title" style="margin:0; font-size:1.05rem;">Cluster Technical Details</h3>
             <span class="close-btn" onclick="closeDetailsModal()">&times;</span>
         </div>
-        <div class="modal-body" id="details-modal-body">
+        <div class="modal-body" id="details-modal-body" style="padding: 0;">
             <!-- Content injected here -->
         </div>
-        <div class="modal-footer">
+        <div class="modal-footer" style="padding: 1rem 0 0; margin-top: 1rem; border-top: 1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
             <button class="btn btn-secondary" onclick="closeDetailsModal()">Close</button>
+            <button class="btn btn-primary" id="details-explore-btn" style="display:none;">
+                <i class="fas fa-sitemap"></i> Explore Nodes &amp; Resources
+            </button>
         </div>
     </div>
 </div>

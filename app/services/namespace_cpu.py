@@ -153,7 +153,18 @@ def query_range(
                 yield series["metric"], int(seconds // 3600) - 1, value
 
 
-def fetch_day(cluster: Cluster, day: date, *, progress=None, attempts=1) -> list[NamespaceCPUDaily]:
+def get_effective_queries(session: Session) -> dict[str, str]:
+    u = session.get(AppConfig, "NAMESPACE_CPU_USAGE_QUERY")
+    q = session.get(AppConfig, "NAMESPACE_CPU_QUOTA_QUERY")
+    m = session.get(AppConfig, "NAMESPACE_CPU_MEMORY_QUERY")
+    return {
+        "usage_query": (u.value.strip() if u and u.value and u.value.strip() else USAGE_QUERY),
+        "quota_query": (q.value.strip() if q and q.value and q.value.strip() else QUOTA_QUERY),
+        "memory_usage_query": (m.value.strip() if m and m.value and m.value.strip() else MEMORY_QUERIES["hourly_memory_usage"][1]),
+    }
+
+
+def fetch_day(cluster: Cluster, day: date, *, progress=None, attempts=1, query_overrides: dict[str, str] | None = None) -> list[NamespaceCPUDaily]:
     start, end = day_bounds(day)
     hours = (end - start) // timedelta(hours=1)
     usage, quota, request_quota, ambiguous, mapids = {}, {}, {}, {}, {}
@@ -162,8 +173,15 @@ def fetch_day(cluster: Cluster, day: date, *, progress=None, attempts=1) -> list
         raise ThanosQueryError("Configure an HTTPS Thanos base URL")
     with requests.Session() as client:
         client.headers["Authorization"] = f"Bearer {cluster.token}"
+        usage_q = (query_overrides or {}).get("usage_query") or USAGE_QUERY
+        quota_q = (query_overrides or {}).get("quota_query") or QUOTA_QUERY
+        mem_usage_q = (query_overrides or {}).get("memory_usage_query") or MEMORY_QUERIES["hourly_memory_usage"][1]
+        mem_queries = {
+            **MEMORY_QUERIES,
+            "hourly_memory_usage": ("memory working set", mem_usage_q),
+        }
         for label, query, data in (
-            ("CPU usage", USAGE_QUERY, usage), ("CPU limits quota", QUOTA_QUERY, quota),
+            ("CPU usage", usage_q, usage), ("CPU limits quota", quota_q, quota),
             ("CPU requests quota", REQUEST_QUOTA_QUERY, request_quota),
             ("quota conflicts", AMBIGUOUS_QUERY, ambiguous),
         ):
@@ -174,7 +192,7 @@ def fetch_day(cluster: Cluster, day: date, *, progress=None, attempts=1) -> list
                                            label="MAPIDs", progress=progress, attempts=attempts):
             labels = mapids.setdefault(metric["namespace"], [set() for _ in range(hours)])
             labels[hour].add(metric["label_mapid"])
-        for field, (label, query) in MEMORY_QUERIES.items():
+        for field, (label, query) in mem_queries.items():
             for metric, hour, value in query_range(client, cluster.thanos_url, query, start, end,
                                                   label=label, progress=progress, attempts=attempts):
                 memory[field].setdefault(metric["namespace"], [None] * hours)[hour] = value / 1024**3
@@ -213,8 +231,9 @@ def collect_day(cluster_id: int, day: date, *, manual: bool = False, progress=No
         existing = session.get(NamespaceCPUCollection, (cluster_id, day))
         if not manual and existing and existing.eastern_day and existing.status == "Collected":
             return CollectionResult("Collected")
+        query_overrides = get_effective_queries(session)
     try:
-        rows = fetch_day(cluster, day, progress=progress, attempts=3 if manual else 1)
+        rows = fetch_day(cluster, day, progress=progress, attempts=3 if manual else 1, query_overrides=query_overrides)
     except Exception as error:
         detail = str(error) if isinstance(error, ThanosQueryError) else type(error).__name__
         logger.warning("Namespace CPU collection failed for cluster %s on %s (%s)", cluster.id, day, detail)

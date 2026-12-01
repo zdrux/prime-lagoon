@@ -1687,62 +1687,35 @@ async function loadMapidBreakdown() {
 
                         const row = document.createElement('tr');
 
+                        row.style.cursor = 'pointer';
+                        row.onclick = () => toggleMapidResources(c.cluster_id, item.mapid, row);
                         row.innerHTML = `
-
                             <td style="font-weight:600;">${c.name}</td>
-
                             <td>${c.environment}</td>
-
                             <td>${c.datacenter}</td>
-
                             <td>${c.nodes}</td>
-
                             <td>${c.projects || 0}</td>
-
                             <td style="font-weight:bold;">
-
                                 <div style="display:flex; justify-content:space-between; align-items:center;">
-
-                                    ${c.licenses}
-
-                                    <button class="btn btn-sm btn-secondary" style="font-size:0.7rem; padding: 0.1rem 0.4rem;" 
-
-                                        onclick="toggleMapidResources(${c.cluster_id}, '${item.mapid}', this)">
-
-                                        <i class="fas fa-chevron-right"></i> Resources
-
-                                    </button>
-
+                                    <span>${c.licenses}</span>
+                                    <span class="btn-icon" title="Show Nodes & Namespaces">
+                                        <i class="fas fa-chevron-right" style="transition:transform 0.18s;"></i>
+                                    </span>
                                 </div>
-
                             </td>
-
                         `;
-
                         childBody.appendChild(row);
 
-
-
                         // Child Row (Resources)
-
                         const resRow = document.createElement('tr');
-
                         resRow.style.display = 'none';
-
-                        resRow.style.background = 'rgba(0,0,0,0.1)';
-
+                        resRow.style.background = 'rgba(0,0,0,0.12)';
                         resRow.innerHTML = `
-
                              <td colspan="6" style="padding:0;">
-
-                                <div style="padding:0.5rem 1rem; border-left: 2px solid var(--accent-color); margin: 0.5rem 1rem;">
-
-                                    <div style="text-align:center; padding:1rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading...</div>
-
+                                <div style="padding:0.5rem 0.75rem; border-left: 2px solid var(--accent-color); margin: 0.2rem 0.5rem;">
+                                    <div style="text-align:center; padding:0.75rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading...</div>
                                 </div>
-
                             </td>
-
                         `;
 
                         childBody.appendChild(resRow);
@@ -2477,48 +2450,26 @@ function renderBreakdownTable(data) {
 
             childBody.innerHTML = sortedMapids.map(m => `
 
-                <tr class="mapid-row-parent">
-
+                <tr class="mapid-row-parent" style="cursor:pointer;" onclick="toggleMapidResources(${cluster.cluster_id}, '${m.mapid}', this)">
                     <td style="font-weight:600; color:var(--accent-color);">${m.mapid}</td>
-
                     <td style="opacity:0.8;">${m.lob || '-'}</td>
-
                     <td>${m.node_count}</td>
-
                     <td>${m.vcpu.toFixed(1)}</td>
-
                     <td style="font-weight:bold;">
-
                         <div style="display:flex; justify-content:space-between; align-items:center;">
-
-                            ${m.license_count}
-
-                            <button class="btn btn-sm btn-secondary" style="font-size:0.7rem; padding: 0.1rem 0.4rem;" 
-
-                                onclick="toggleMapidResources(${cluster.cluster_id}, '${m.mapid}', this)">
-
-                                <i class="fas fa-chevron-right"></i> Resources
-
-                            </button>
-
+                            <span>${m.license_count}</span>
+                            <span class="btn-icon" title="Show Nodes & Namespaces">
+                                <i class="fas fa-chevron-right" style="transition:transform 0.18s;"></i>
+                            </span>
                         </div>
-
                     </td>
-
                 </tr>
-
-                <tr class="mapid-resources-row" style="display:none; background:rgba(0,0,0,0.1);">
-
+                <tr class="mapid-resources-row" style="display:none; background:rgba(0,0,0,0.12);">
                     <td colspan="5" style="padding:0;">
-
-                        <div style="padding:0.5rem 1rem; border-left: 2px solid var(--accent-color); margin: 0.5rem 1rem;">
-
-                            <div style="text-align:center; padding:1rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading...</div>
-
+                        <div style="padding:0.5rem 0.75rem; border-left: 2px solid var(--accent-color); margin: 0.2rem 0.5rem;">
+                            <div style="text-align:center; padding:0.75rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading...</div>
                         </div>
-
                     </td>
-
                 </tr>
 
             `).join('');
@@ -2552,123 +2503,69 @@ function renderBreakdownTable(data) {
 
 
 async function toggleMapidResources(clusterId, mapid, btn) {
-
-    const tr = btn.closest('tr');
-
+    const tr = btn.tagName === 'TR' ? btn : btn.closest('tr');
     const childTr = tr.nextElementSibling;
-
     const icon = btn.querySelector('i');
-
     const container = childTr.querySelector('div');
 
-
-
     if (childTr.style.display === 'none') {
-
         childTr.style.display = 'table-row';
-
-        icon.className = 'fas fa-chevron-down';
-
-
+        if (icon) icon.style.transform = 'rotate(90deg)';
 
         try {
-
             let url = `/api/dashboard/${clusterId}/mapid/${mapid}/resources`;
-
             if (window.currentSnapshotTime) {
-
                 url += `?snapshot_time=${window.currentSnapshotTime}`;
-
             }
-
             const res = await fetch(url);
-
             if (!res.ok) throw new Error("Failed");
-
             const data = await res.json();
 
+            const nodes = data.nodes || [];
+            const projects = data.projects || [];
 
-
-            let html = `
-
-                <div style="font-size:0.9rem; padding:1rem;">
-
-                    <h6 style="margin-bottom:0.5rem; color:var(--text-color);">Nodes (${data.nodes.length})</h6>
-
-                    <div style="max-height: 200px; overflow-y: auto; margin-bottom: 1.5rem; background: rgba(0,0,0,0.2); border-radius:4px;">
-
-                        <table class="table table-sm table-borderless" style="margin:0; color:var(--text-color); font-size:0.85rem;">
-
-                            <tbody>
-
-                                ${data.nodes.length ? data.nodes.map(n => `
-
-                                    <tr>
-
-                                        <td style="padding: 0.25rem 0.5rem;"><i class="fas fa-server" style="opacity:0.5; margin-right:5px;"></i> ${n.name}</td>
-
-                                        <td style="padding: 0.25rem 0.5rem; text-align:right; opacity:0.6;">${n.creationTimestamp ? new Date(n.creationTimestamp).toLocaleDateString() : '-'}</td>
-
-                                    </tr>
-
-                                `).join('') : '<tr><td style="padding:0.5rem; opacity:0.5;">No nodes found</td></tr>'}
-
-                            </tbody>
-
-                        </table>
-
+            const html = `
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap:0.75rem;">
+                    <div style="background:rgba(15,23,42,0.55); border:1px solid var(--border-color); border-radius:6px; overflow:hidden;">
+                        <div style="padding:0.35rem 0.65rem; border-bottom:1px solid var(--border-color); font-size:0.75rem; font-weight:600; color:var(--text-secondary); display:flex; justify-content:space-between;">
+                            <span><i class="fas fa-server" style="color:var(--success-color); margin-right:5px;"></i>Nodes</span>
+                            <span class="badge badge-blue" style="font-size:0.65rem;">${nodes.length}</span>
+                        </div>
+                        <div style="max-height:175px; overflow-y:auto;">
+                            ${nodes.length ? nodes.map(n => `
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding:0.28rem 0.65rem; border-bottom:1px solid rgba(255,255,255,0.04); font-size:0.78rem;">
+                                    <span style="font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${n.name}">${n.name}</span>
+                                    <span style="color:var(--text-secondary); font-size:0.72rem; white-space:nowrap;">${n.creationTimestamp ? new Date(n.creationTimestamp).toLocaleDateString() : '-'}</span>
+                                </div>
+                            `).join('') : '<div style="padding:0.55rem 0.65rem; font-size:0.78rem; color:var(--text-secondary); opacity:0.6;">No dedicated nodes</div>'}
+                        </div>
                     </div>
 
-                    
-
-                    <h6 style="margin-bottom:0.5rem; color:var(--text-color);">Namespaces (${data.projects.length})</h6>
-
-                    <div style="max-height: 200px; overflow-y: auto; background: rgba(0,0,0,0.2); border-radius:4px;">
-
-                         <table class="table table-sm table-borderless" style="margin:0; color:var(--text-color); font-size:0.85rem;">
-
-                            <tbody>
-
-                                ${data.projects.length ? data.projects.map(p => `
-
-                                    <tr>
-
-                                        <td style="padding: 0.25rem 0.5rem;"><i class="fas fa-cubes" style="opacity:0.5; margin-right:5px;"></i> ${p.name}</td>
-
-                                        <td style="padding: 0.25rem 0.5rem; text-align:right; opacity:0.6;">${p.requester}</td>
-
-                                    </tr>
-
-                                `).join('') : '<tr><td style="padding:0.5rem; opacity:0.5;">No namespaces found</td></tr>'}
-
-                            </tbody>
-
-                        </table>
-
+                    <div style="background:rgba(15,23,42,0.55); border:1px solid var(--border-color); border-radius:6px; overflow:hidden;">
+                        <div style="padding:0.35rem 0.65rem; border-bottom:1px solid var(--border-color); font-size:0.75rem; font-weight:600; color:var(--text-secondary); display:flex; justify-content:space-between;">
+                            <span><i class="fas fa-cubes" style="color:var(--accent-color); margin-right:5px;"></i>Namespaces</span>
+                            <span class="badge badge-blue" style="font-size:0.65rem;">${projects.length}</span>
+                        </div>
+                        <div style="max-height:175px; overflow-y:auto; display:grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));">
+                            ${projects.length ? projects.map(p => `
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; padding:0.28rem 0.65rem; border-bottom:1px solid rgba(255,255,255,0.04); border-right:1px solid rgba(255,255,255,0.04); font-size:0.78rem;">
+                                    <span style="font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${p.name}">${p.name}</span>
+                                    <span style="color:var(--text-secondary); font-size:0.7rem; white-space:nowrap;">${p.requester || '-'}</span>
+                                </div>
+                            `).join('') : '<div style="padding:0.55rem 0.65rem; font-size:0.78rem; color:var(--text-secondary); opacity:0.6;">No namespaces found</div>'}
+                        </div>
                     </div>
-
                 </div>
-
             `;
 
-
-
             container.innerHTML = html;
-
         } catch (e) {
-
-            container.innerHTML = `<div style="color:red; padding:0.5rem;">Error loading resources</div>`;
-
+            container.innerHTML = `<div style="color:var(--danger-color); padding:0.5rem;">Error loading resources</div>`;
         }
-
     } else {
-
         childTr.style.display = 'none';
-
-        icon.className = 'fas fa-chevron-right';
-
+        if (icon) icon.style.transform = 'rotate(0deg)';
     }
-
 }
 
 

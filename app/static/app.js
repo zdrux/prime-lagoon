@@ -6412,6 +6412,361 @@ function switchSmSubtab(tabId, btn) {
     });
     document.querySelectorAll('.sm-subtab-btn').forEach(b => b.classList.remove('active'));
     if (btn) btn.classList.add('active');
+    if (tabId === 'graph') {
+        setTimeout(() => renderSmTopologyGraph(), 20);
+    }
+}
+
+function openSmNamespaceGraph(nsName, ev) {
+    if (ev) ev.stopPropagation();
+    const sel = document.getElementById('sm-graph-ns-select');
+    if (sel) sel.value = nsName;
+    const graphBtn = document.getElementById('sm-tab-btn-graph');
+    switchSmSubtab('graph', graphBtn);
+}
+
+const _SM_GRAPH_COLORS = {
+    host: { stroke: '#38bdf8', tag: 'HOST' },
+    gateway: { stroke: '#818cf8', tag: 'GATEWAY' },
+    missing_gw: { stroke: '#ef4444', tag: 'MISSING GW' },
+    vs: { stroke: '#a855f7', tag: 'VIRTUALSERVICE' },
+    service: { stroke: '#22c55e', tag: 'BACKEND SERVICE' },
+    egress: { stroke: '#f59e0b', tag: 'EGRESS (SE)' },
+};
+
+window._smGraphState = { scale: 1, x: 20, y: 20, dragging: false, sx: 0, sy: 0, nodes: [], edges: [], totalW: 1320 };
+
+function _smTrunc(str, maxLen = 27) {
+    const s = String(str || '');
+    return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
+}
+
+function buildSmNamespaceGraphData(ns, includeEgress = true) {
+    const meshData = window._currentServiceMeshData || {};
+    const traffic = meshData.traffic || {};
+    const allGws = traffic.gateways || [];
+    const nsGws = allGws.filter(g => g.namespace === ns);
+    const nsVS = (traffic.virtual_services || []).filter(v => v.namespace === ns);
+    const nsSE = (traffic.service_entries || []).filter(se => se.namespace === ns);
+    const destRules = traffic.destination_rules || [];
+
+    const gwFullSet = new Set(allGws.map(g => `${g.namespace}/${g.name}`));
+    const gwShortSet = new Set(allGws.map(g => g.name));
+    const drByHost = new Map();
+    destRules.forEach(dr => {
+        if (dr.host) {
+            drByHost.set(`${dr.namespace}/${dr.host}`, dr);
+            if (!drByHost.has(dr.host)) drByHost.set(dr.host, dr);
+        }
+    });
+
+    const nodeMap = new Map();
+    const edges = [];
+    const edgeSeen = new Set();
+    const addNode = (id, col, type, label, full, meta) => {
+        if (!nodeMap.has(id)) nodeMap.set(id, { id, col, type, label: _smTrunc(label), full, meta });
+    };
+    const addEdge = (from, to, opts = {}) => {
+        const key = `${from}->${to}`;
+        if (edgeSeen.has(key)) return;
+        edgeSeen.add(key);
+        edges.push({ from, to, ...opts });
+    };
+
+    // Gateways in namespace
+    nsGws.forEach(g => {
+        const gwId = `gw:${g.name}`;
+        const servers = (g.servers || []).map(s => `${s.port?.number || ''}/${s.port?.protocol || ''} [${(s.hosts || []).join(', ')}]`).join('; ');
+        addNode(gwId, 1, 'gateway', g.name, `${g.namespace}/${g.name}`, {
+            Selector: Object.entries(g.selector || {}).map(([k, v]) => `${k}=${v}`).join(', ') || '-',
+            Servers: servers || '-',
+        });
+        (g.servers || []).forEach(s => {
+            (s.hosts || []).forEach(h => {
+                const hId = `host:${h}`;
+                addNode(hId, 0, 'host', h, h, {
+                    Port: `${s.port?.number || '-'}/${s.port?.protocol || '-'}`,
+                    Namespace: ns,
+                });
+                addEdge(hId, gwId);
+            });
+        });
+    });
+
+    // VirtualServices + Routes
+    const svcIds = [];
+    nsVS.forEach(v => {
+        const vsId = `vs:${v.name}`;
+        addNode(vsId, 2, 'vs', v.name, `${v.namespace}/${v.name}`, {
+            Hosts: (v.hosts || []).join(', ') || '-',
+            Gateways: (v.gateways || []).join(', ') || 'mesh',
+            Routes: `${(v.routes || []).length} rule(s)`,
+        });
+
+        const vGws = (v.gateways || []).length ? v.gateways : ['mesh'];
+        vGws.forEach(ref => {
+            if (ref === 'mesh') {
+                const mId = 'gw:mesh';
+                addNode(mId, 1, 'gateway', 'mesh (internal)', 'mesh', { Scope: 'Internal East-West traffic' });
+                addEdge(mId, vsId);
+                (v.hosts || []).forEach(h => {
+                    const hId = `host:${h}`;
+                    addNode(hId, 0, 'host', h, h, { Scope: 'Internal mesh host', Namespace: ns });
+                    addEdge(hId, mId);
+                });
+                return;
+            }
+            const shortRef = ref.includes('/') ? ref.split('/').pop() : ref;
+            const exists = ref.includes('/') ? gwFullSet.has(ref) : (gwFullSet.has(`${ns}/${ref}`) || gwShortSet.has(ref));
+            const gwId = `gw:${shortRef}`;
+            if (!nodeMap.has(gwId)) {
+                addNode(gwId, 1, exists ? 'gateway' : 'missing_gw', shortRef, ref, {
+                    Status: exists ? 'Cross-namespace Gateway' : 'Missing Gateway reference!',
+                });
+            }
+            addEdge(gwId, vsId, { missing: !exists });
+            (v.hosts || []).forEach(h => {
+                const hId = `host:${h}`;
+                if (!nodeMap.has(hId)) {
+                    addNode(hId, 0, 'host', h, h, { Namespace: ns });
+                }
+                addEdge(hId, gwId, { missing: !exists });
+            });
+        });
+
+        (v.routes || []).forEach(rt => {
+            if (!rt.destination) return;
+            const destLabel = rt.port ? `${rt.destination.split('.')[0]} :${rt.port}` : rt.destination.split('.')[0];
+            const svcId = `svc:${rt.destination}:${rt.port || ''}`;
+            const dr = drByHost.get(`${ns}/${rt.destination}`) || drByHost.get(rt.destination);
+            addNode(svcId, 3, 'service', destLabel, `${rt.destination}${rt.port ? ':' + rt.port : ''}`, {
+                Match: rt.match || '/*',
+                Weight: `${rt.weight ?? 100}%`,
+                TLS: dr ? dr.tls_mode : 'DEFAULT',
+            });
+            if (!svcIds.includes(svcId)) svcIds.push(svcId);
+            addEdge(vsId, svcId);
+        });
+    });
+
+    // Optional External Egress (ServiceEntries)
+    if (includeEgress && nsSE.length > 0) {
+        const capped = nsSE.slice(0, 12);
+        const anchorIds = svcIds.length ? svcIds : (nsVS.length ? [`vs:${nsVS[0].name}`] : []);
+        capped.forEach((se, idx) => {
+            const firstHost = (se.hosts || [])[0] || se.name;
+            const firstPort = (se.ports || [])[0] || '';
+            const seId = `se:${se.name}`;
+            addNode(seId, 4, 'egress', `${firstHost}${firstPort ? ' ' + firstPort : ''}`, `${se.name} (${(se.hosts || []).join(', ')})`, {
+                Ports: (se.ports || []).join(', ') || '-',
+                Location: se.location || 'MESH_EXTERNAL',
+            });
+            if (anchorIds.length) {
+                addEdge(anchorIds[idx % anchorIds.length], seId, { dashed: true });
+            }
+        });
+        if (nsSE.length > 12) {
+            const moreId = 'se:__more__';
+            addNode(moreId, 4, 'egress', `+${nsSE.length - 12} more ServiceEntries`, `${nsSE.length} total ServiceEntries in ${ns}`, {
+                Note: 'View full list in Connectivity & Security tab',
+            });
+            if (anchorIds.length) addEdge(anchorIds[anchorIds.length - 1], moreId, { dashed: true });
+        }
+    }
+
+    return { nodes: Array.from(nodeMap.values()), edges };
+}
+
+function renderSmTopologyGraph() {
+    const svg = document.getElementById('sm-mesh-svg');
+    const sel = document.getElementById('sm-graph-ns-select');
+    const wrap = document.getElementById('sm-graph-wrap');
+    const insp = document.getElementById('sm-graph-inspector');
+    if (!svg || !sel || !wrap) return;
+    if (insp) insp.style.display = 'none';
+
+    const ns = sel.value;
+    const includeEgress = document.getElementById('sm-graph-include-egress')?.checked ?? true;
+    if (!ns) {
+        svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="#94a3b8" font-size="14">Select a namespace to view its traffic flow graph.</text>';
+        return;
+    }
+
+    const { nodes, edges } = buildSmNamespaceGraphData(ns, includeEgress);
+    if (!nodes.length) {
+        svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="#94a3b8" font-size="14">No Gateways, VirtualServices, or ServiceEntries found in ${_smEsc(ns)}.</text>`;
+        return;
+    }
+
+    const hasEgressCol = nodes.some(n => n.col === 4);
+    const activeCols = hasEgressCol ? [0, 1, 2, 3, 4] : [0, 1, 2, 3];
+    const colTitles = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'EXTERNAL EGRESS'];
+    const nodeW = 220, nodeH = 48, colGap = 64, rowGap = 22;
+    const colX = activeCols.map((_, idx) => 28 + idx * (nodeW + colGap));
+    const totalW = colX[colX.length - 1] + nodeW + 40;
+
+    const cols = [[], [], [], [], []];
+    nodes.forEach(n => cols[n.col].push(n));
+    const maxRows = Math.max(1, ...cols.map(c => c.length));
+    const canvasH = Math.max(480, maxRows * (nodeH + rowGap) + 60);
+
+    const pos = {};
+    activeCols.forEach((cIdx, posIdx) => {
+        const list = cols[cIdx];
+        const totalH = list.length * (nodeH + rowGap) - rowGap;
+        const startY = Math.max(46, (canvasH - totalH) / 2);
+        list.forEach((n, i) => {
+            pos[n.id] = { x: colX[posIdx], y: startY + i * (nodeH + rowGap) };
+        });
+    });
+
+    const headerSvg = activeCols.map((cIdx, posIdx) =>
+        `<text x="${colX[posIdx] + nodeW / 2}" y="24" text-anchor="middle" fill="#64748b" font-size="11" font-weight="700" letter-spacing="0.08em">${colTitles[cIdx]}</text>`
+    ).join('');
+
+    const edgesSvg = edges.map(e => {
+        const a = pos[e.from], b = pos[e.to];
+        if (!a || !b) return '';
+        const x1 = a.x + nodeW, y1 = a.y + nodeH / 2;
+        const x2 = b.x, y2 = b.y + nodeH / 2;
+        const dx = Math.max(36, (x2 - x1) * 0.5);
+        const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+        const stroke = e.missing ? '#ef4444' : (e.dashed ? '#f59e0b' : '#475569');
+        const dash = (e.dashed || e.missing) ? 'stroke-dasharray="5 4"' : '';
+        return `<path class="sm-svg-edge" data-from="${_smEsc(e.from)}" data-to="${_smEsc(e.to)}" data-base-stroke="${stroke}" d="${d}" stroke="${stroke}" stroke-width="1.8" ${dash} />`;
+    }).join('');
+
+    const nodesSvg = nodes.map(n => {
+        const p = pos[n.id];
+        if (!p) return '';
+        const c = _SM_GRAPH_COLORS[n.type] || _SM_GRAPH_COLORS.service;
+        return `
+            <g class="sm-svg-node" data-id="${_smEsc(n.id)}" transform="translate(${p.x}, ${p.y})">
+                <rect width="${nodeW}" height="${nodeH}" rx="8" fill="#1e293b" stroke="${c.stroke}" stroke-width="1.5" />
+                <rect width="5" height="${nodeH}" rx="2" fill="${c.stroke}" />
+                <text x="14" y="17" fill="${c.stroke}" font-size="9.5" font-weight="700" letter-spacing="0.06em">${c.tag}</text>
+                <text x="14" y="34" fill="#f8fafc" font-size="12" font-weight="600">${_smEsc(n.label)}</text>
+            </g>`;
+    }).join('');
+
+    const fitScale = Math.min(1, (wrap.clientWidth - 24) / totalW, (wrap.clientHeight - 24) / canvasH);
+    window._smGraphState = { scale: fitScale, x: 12, y: 12, dragging: false, sx: 0, sy: 0, nodes, edges, totalW, canvasH };
+    svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(12, 12) scale(${fitScale})">${headerSvg}${edgesSvg}${nodesSvg}</g>`;
+
+    svg.querySelectorAll('.sm-svg-node').forEach(g => {
+        const id = g.dataset.id;
+        g.addEventListener('mouseenter', () => highlightSmSvgPath(id));
+        g.addEventListener('mouseleave', clearSmSvgHighlight);
+        g.addEventListener('click', ev => {
+            ev.stopPropagation();
+            const node = window._smGraphState.nodes.find(x => x.id === id);
+            showSmGraphInspector(node);
+        });
+    });
+
+    wrap.onwheel = e => {
+        e.preventDefault();
+        smGraphZoom(e.deltaY < 0 ? 1.12 : 0.88);
+    };
+    wrap.onmousedown = e => {
+        if (e.target.closest('.sm-svg-node') || e.target.closest('.sm-graph-inspector')) return;
+        window._smGraphState.dragging = true;
+        window._smGraphState.sx = e.clientX - window._smGraphState.x;
+        window._smGraphState.sy = e.clientY - window._smGraphState.y;
+        if (insp) insp.style.display = 'none';
+    };
+    if (!window._smGraphMouseBound) {
+        window._smGraphMouseBound = true;
+        window.addEventListener('mousemove', e => {
+            if (!window._smGraphState.dragging) return;
+            window._smGraphState.x = e.clientX - window._smGraphState.sx;
+            window._smGraphState.y = e.clientY - window._smGraphState.sy;
+            applySmSvgTransform();
+        });
+        window.addEventListener('mouseup', () => { window._smGraphState.dragging = false; });
+    }
+}
+
+function getSmConnectedSet(startId) {
+    const edges = window._smGraphState.edges || [];
+    const fwd = new Set([startId]);
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const e of edges) {
+            if (fwd.has(e.from) && !fwd.has(e.to)) { fwd.add(e.to); changed = true; }
+        }
+    }
+    const bwd = new Set([startId]);
+    changed = true;
+    while (changed) {
+        changed = false;
+        for (const e of edges) {
+            if (bwd.has(e.to) && !bwd.has(e.from)) { bwd.add(e.from); changed = true; }
+        }
+    }
+    bwd.forEach(x => fwd.add(x));
+    return fwd;
+}
+
+function highlightSmSvgPath(id) {
+    const connected = getSmConnectedSet(id);
+    document.querySelectorAll('#sm-mesh-svg .sm-svg-node').forEach(el => {
+        const hit = connected.has(el.dataset.id);
+        el.classList.toggle('sm-svg-highlighted', hit);
+        el.classList.toggle('sm-svg-dimmed', !hit);
+    });
+    document.querySelectorAll('#sm-mesh-svg .sm-svg-edge').forEach(el => {
+        const hit = connected.has(el.dataset.from) && connected.has(el.dataset.to);
+        el.classList.toggle('sm-svg-highlighted', hit);
+        el.classList.toggle('sm-svg-dimmed', !hit);
+        if (hit && el.dataset.baseStroke !== '#ef4444') el.setAttribute('stroke', '#38bdf8');
+    });
+}
+
+function clearSmSvgHighlight() {
+    document.querySelectorAll('#sm-mesh-svg .sm-svg-node, #sm-mesh-svg .sm-svg-edge').forEach(el => {
+        el.classList.remove('sm-svg-highlighted', 'sm-svg-dimmed');
+        if (el.classList.contains('sm-svg-edge')) {
+            el.setAttribute('stroke', el.dataset.baseStroke || '#475569');
+        }
+    });
+}
+
+function applySmSvgTransform() {
+    const vp = document.getElementById('sm-svg-viewport');
+    if (vp) vp.setAttribute('transform', `translate(${window._smGraphState.x}, ${window._smGraphState.y}) scale(${window._smGraphState.scale})`);
+}
+
+function smGraphZoom(factor) {
+    window._smGraphState.scale = Math.max(0.35, Math.min(2.2, window._smGraphState.scale * factor));
+    applySmSvgTransform();
+}
+
+function smGraphFit() {
+    const wrap = document.getElementById('sm-graph-wrap');
+    if (!wrap) return;
+    const st = window._smGraphState;
+    st.scale = Math.min(1, (wrap.clientWidth - 24) / (st.totalW || 1320), (wrap.clientHeight - 24) / (st.canvasH || 500));
+    st.x = 12;
+    st.y = 12;
+    applySmSvgTransform();
+}
+
+function showSmGraphInspector(node) {
+    const el = document.getElementById('sm-graph-inspector');
+    if (!el || !node) return;
+    const c = _SM_GRAPH_COLORS[node.type] || _SM_GRAPH_COLORS.service;
+    const rows = Object.entries(node.meta || {}).map(([k, v]) => `<span style="color:var(--text-secondary);">${_smEsc(k)}</span><span style="word-break:break-word;">${_smEsc(v)}</span>`).join('');
+    el.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">
+            <strong style="color:${c.stroke}; font-size:0.74rem; letter-spacing:0.06em;">${c.tag}</strong>
+            <button type="button" style="background:none; border:0; color:var(--text-secondary); cursor:pointer; font-size:0.95rem;" onclick="document.getElementById('sm-graph-inspector').style.display='none'">&times;</button>
+        </div>
+        <div style="margin-bottom:0.5rem;"><code style="font-size:0.78rem; word-break:break-all;">${_smEsc(node.full)}</code></div>
+        <div style="display:grid; grid-template-columns:80px 1fr; gap:0.25rem 0.5rem;">${rows}</div>
+    `;
+    el.style.display = 'block';
 }
 
 window._smFilters = { cp: '', configuredOnly: false, driftedOnly: false, query: '' };
@@ -6448,6 +6803,7 @@ function applySmNamespaceFilters() {
 }
 
 function renderServiceMeshPage(clusterData, meshData) {
+    window._currentServiceMeshData = meshData;
     window._smFilters = { cp: '', configuredOnly: false, driftedOnly: false, query: '' };
     const cps = meshData.control_planes || [];
     const members = meshData.membership || [];
@@ -6554,6 +6910,9 @@ function renderServiceMeshPage(clusterData, meshData) {
             <button type="button" class="ocp-tab-btn sm-subtab-btn active" onclick="switchSmSubtab('namespaces', this)">
                 <i class="fas fa-network-wired"></i> Namespaces &amp; Traffic Flow (${sortedMembers.length})
             </button>
+            <button type="button" class="ocp-tab-btn sm-subtab-btn" id="sm-tab-btn-graph" onclick="switchSmSubtab('graph', this)">
+                <i class="fas fa-diagram-project"></i> Topology Graph
+            </button>
             <button type="button" class="ocp-tab-btn sm-subtab-btn" onclick="switchSmSubtab('security', this)">
                 <i class="fas fa-shield-halved"></i> Connectivity &amp; Security (${authPolicies.length + serviceEntries.length})
             </button>
@@ -6609,11 +6968,12 @@ function renderServiceMeshPage(clusterData, meshData) {
                                     ${mtlsBadge(meta.mtls_mode)}
                                     ${meta.version_drift ? `<span class="badge badge-orange" style="font-size:0.66rem;" title="Running sidecar ${(meta.proxy_versions || []).join(', ')} vs CP ${meta.control_plane_version}"><i class="fas fa-exclamation-triangle"></i> Sidecar Drift</span>` : ''}
                                 </div>
-                                <div style="display:flex; gap:0.75rem; color:var(--text-secondary); font-size:0.78rem; white-space:nowrap;">
+                                <div style="display:flex; align-items:center; gap:0.75rem; color:var(--text-secondary); font-size:0.78rem; white-space:nowrap;">
                                     ${meta.pod_count ? `<span><i class="fas fa-cube"></i> ${meta.pod_count} pods</span>` : ''}
                                     ${nsGateways.length ? `<span><i class="fas fa-door-open"></i> ${nsGateways.length} GW</span>` : ''}
                                     ${nsVS.length ? `<span><i class="fas fa-code-branch"></i> ${nsVS.length} VS</span>` : ''}
                                     ${nsSE.length ? `<span><i class="fas fa-arrow-up-right-from-square"></i> ${nsSE.length} SE</span>` : ''}
+                                    ${hasConfig ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.7rem;" onclick="openSmNamespaceGraph('${_smEsc(ns)}', event)" title="Open interactive topology graph"><i class="fas fa-diagram-project"></i> Graph</button>` : ''}
                                 </div>
                             </div>
                             <div class="accordion-body" style="display:none; padding:0.9rem 1rem; border-top:1px solid var(--border-color);">
@@ -6699,6 +7059,44 @@ function renderServiceMeshPage(clusterData, meshData) {
                             </div>
                         </div>`;
                     }).join('')}
+                </div>
+            </div>
+        </div>
+
+        <div id="sm-panel-graph" class="sm-subtab-panel" style="display:none;">
+            <div class="card" style="padding:0; overflow:hidden;">
+                <div style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.65rem; background:rgba(15,23,42,0.5);">
+                    <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+                        <label for="sm-graph-ns-select" style="font-size:0.78rem; color:var(--text-secondary); font-weight:600;">Namespace:</label>
+                        <select id="sm-graph-ns-select" class="form-input" style="width:auto; min-width:220px; padding:0.32rem 0.6rem; font-size:0.82rem;" onchange="renderSmTopologyGraph()">
+                            ${(() => {
+                                const configuredNs = sortedMembers.filter(n => gateways.some(g => g.namespace === n) || vservices.some(v => v.namespace === n) || serviceEntries.some(se => se.namespace === n));
+                                const list = configuredNs.length ? configuredNs : sortedMembers;
+                                return list.map(n => `<option value="${_smEsc(n)}">${_smEsc(n)}</option>`).join('');
+                            })()}
+                        </select>
+                        <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.78rem; color:var(--text-secondary); cursor:pointer;">
+                            <input type="checkbox" id="sm-graph-include-egress" checked onchange="renderSmTopologyGraph()"> External Egress
+                        </label>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;">
+                        <div style="display:flex; gap:0.65rem; font-size:0.72rem; color:var(--text-secondary); flex-wrap:wrap;">
+                            <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#38bdf8; margin-right:4px;"></span>Host</span>
+                            <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#818cf8; margin-right:4px;"></span>Gateway</span>
+                            <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#a855f7; margin-right:4px;"></span>VirtualService</span>
+                            <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#22c55e; margin-right:4px;"></span>Backend</span>
+                            <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#f59e0b; margin-right:4px;"></span>Egress</span>
+                        </div>
+                        <div style="display:flex; gap:0.3rem;">
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.22rem 0.5rem;" onclick="smGraphZoom(1.15)" title="Zoom in"><i class="fas fa-magnifying-glass-plus"></i></button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.22rem 0.5rem;" onclick="smGraphZoom(0.85)" title="Zoom out"><i class="fas fa-magnifying-glass-minus"></i></button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.22rem 0.55rem;" onclick="smGraphFit()" title="Fit to screen"><i class="fas fa-expand"></i> Fit</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="sm-graph-wrap" id="sm-graph-wrap">
+                    <svg id="sm-mesh-svg" width="100%" height="100%"></svg>
+                    <div class="sm-graph-inspector" id="sm-graph-inspector"></div>
                 </div>
             </div>
         </div>

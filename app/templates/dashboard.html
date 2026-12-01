@@ -123,28 +123,28 @@
 </div>
 
 <!-- Node Details Modal -->
-<div id="node-modal" class="modal">
-    <div class="modal-content">
-        <div class="modal-header">
-            <h3>Node Details</h3>
+<div id="node-modal" class="modal" onclick="if(event.target===this) closeNodeModal()">
+    <div class="modal-content" style="max-width: 960px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom: 0.85rem; border-bottom: 1px solid var(--border-color);">
+            <h3 id="node-modal-title" style="margin:0; font-size:1.05rem;">Node Details</h3>
             <span class="close-btn" onclick="closeNodeModal()">&times;</span>
         </div>
-        <div id="node-modal-body"></div>
-        <div class="modal-footer">
+        <div class="modal-body" id="node-modal-body" style="padding: 0;"></div>
+        <div class="modal-footer" style="padding: 0.85rem 0 0; margin-top: 0.85rem; border-top: 1px solid var(--border-color); display:flex; justify-content:flex-end;">
             <button class="btn btn-secondary" onclick="closeNodeModal()">Close</button>
         </div>
     </div>
 </div>
 
 <!-- Machine Details Modal -->
-<div id="machine-modal" class="modal">
-    <div class="modal-content">
-        <div class="modal-header">
-            <h3>Machine Details</h3>
+<div id="machine-modal" class="modal" onclick="if(event.target===this) closeMachineModal()">
+    <div class="modal-content" style="max-width: 960px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom: 0.85rem; border-bottom: 1px solid var(--border-color);">
+            <h3 id="machine-modal-title" style="margin:0; font-size:1.05rem;">Machine Details</h3>
             <span class="close-btn" onclick="closeMachineModal()">&times;</span>
         </div>
-        <div id="machine-modal-body"></div>
-        <div class="modal-footer">
+        <div class="modal-body" id="machine-modal-body" style="padding: 0;"></div>
+        <div class="modal-footer" style="padding: 0.85rem 0 0; margin-top: 0.85rem; border-top: 1px solid var(--border-color); display:flex; justify-content:flex-end;">
             <button class="btn btn-secondary" onclick="closeMachineModal()">Close</button>
         </div>
     </div>

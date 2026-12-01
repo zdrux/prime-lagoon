@@ -2741,21 +2741,7 @@ function renderTable(resourceType, data) {
 
             },
 
-            { header: 'Created', path: 'metadata.creationTimestamp' },
-
-            {
-
-                header: 'Actions', path: item => (window.isAdmin || window.isOperator) ? `
-
-                <button class="btn btn-secondary btn-sm" onclick="showNodeDetails(${window.currentClusterId}, '${item.metadata.name}')">
-
-                    <i class="fas fa-microchip"></i> Details
-
-                </button>
-
-            ` : '-'
-
-            }
+            { header: 'Created', path: 'metadata.creationTimestamp' }
 
         ];
 
@@ -2787,21 +2773,7 @@ function renderTable(resourceType, data) {
 
             },
 
-            { header: 'Created', path: 'metadata.creationTimestamp' },
-
-            {
-
-                header: 'Actions', path: item => (window.isAdmin || window.isOperator) ? `
-
-                <button class="btn btn-secondary btn-sm" onclick="showMachineDetails(${window.currentClusterId}, '${item.metadata.name}')">
-
-                    <i class="fas fa-info-circle"></i> Details
-
-                </button>
-
-            ` : '-'
-
-            }
+            { header: 'Created', path: 'metadata.creationTimestamp' }
 
         ];
 
@@ -2942,15 +2914,18 @@ function renderTable(resourceType, data) {
 
                     <tbody>
 
-                        ${data.map(item => `
-
-                            <tr>
-
-                                ${columns.map(col => `<td>${getValue(item, col.path)}</td>`).join('')}
-
-                            </tr>
-
-                        `).join('')}
+                        ${data.map(item => {
+                            const safeItemName = String(item?.metadata?.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                            let rowAttr = '';
+                            if ((window.isAdmin || window.isOperator) && safeItemName) {
+                                if (resourceType === 'nodes') {
+                                    rowAttr = ` style="cursor:pointer;" title="Click to view node details" onclick="showNodeDetails(${window.currentClusterId}, '${safeItemName}')"`;
+                                } else if (resourceType === 'machines') {
+                                    rowAttr = ` style="cursor:pointer;" title="Click to view machine details" onclick="showMachineDetails(${window.currentClusterId}, '${safeItemName}')"`;
+                                }
+                            }
+                            return `<tr${rowAttr}>${columns.map(col => `<td>${getValue(item, col.path)}</td>`).join('')}</tr>`;
+                        }).join('')}
 
                     </tbody>
 
@@ -4030,502 +4005,304 @@ function closeIngressModal() {
 
 
 
-async function showNodeDetails(clusterId, name) {
-
-    const modal = document.getElementById('node-modal');
-
-    const body = document.getElementById('node-modal-body');
-
-
-
-    modal.classList.add('open');
-
-    body.innerHTML = '<div style="text-align:center; padding:3rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Fetching node details...</div>';
-
-
-
-    try {
-
-        let url = `/api/dashboard/${clusterId}/nodes/${name}/details`;
-
-        if (window.currentSnapshotTime) {
-
-            url += `?snapshot_time=${window.currentSnapshotTime}`;
-
-        }
-
-        const response = await fetch(url);
-
-        if (!response.ok) throw new Error("Failed to fetch node details");
-
-        const data = await response.json();
-
-
-
-        body.innerHTML = `
-
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.5rem; margin-bottom:1.5rem;">
-
-                <div class="card" style="margin:0; padding:1.2rem;">
-
-                    <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-microchip"></i> Resource Usage</h4>
-
-                    <div style="display:grid; grid-template-columns:100px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">CPU (Cores):</span> <strong>${data.usage.cpu.toFixed(2)} / ${data.capacity.cpu}</strong>
-
-                        <div style="grid-column: 1 / -1;">
-
-                            <div class="progress-bar-container" style="height:12px;">
-
-                                <div class="progress-bar" style="width: ${data.usage.cpu_percent}%"></div>
-
-                            </div>
-
-                        </div>
-
-                        <span style="opacity:0.6;">Memory (GB):</span> <strong>${data.usage.memory.toFixed(2)} / ${data.capacity.memory.toFixed(0)}</strong>
-
-                        <div style="grid-column: 1 / -1;">
-
-                            <div class="progress-bar-container" style="height:12px;">
-
-                                <div class="progress-bar" style="width: ${data.usage.mem_percent}%"></div>
-
-                            </div>
-
-                        </div>
-
-                    </div>
-
+function renderCompactLabelsCard(labelsObj, containerId) {
+    const entries = Object.entries(labelsObj || {}).sort(([a], [b]) => {
+        const aFeat = a.startsWith('feature.node.kubernetes.io/') ? 1 : 0;
+        const bFeat = b.startsWith('feature.node.kubernetes.io/') ? 1 : 0;
+        if (aFeat !== bFeat) return aFeat - bFeat;
+        return a.localeCompare(b);
+    });
+    const esc = v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+    return `
+        <div class="card" style="margin:0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+            <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-tags" style="margin-right:6px;"></i> Labels</h4>
+                    <span class="badge badge-blue" style="font-size:0.68rem;">${entries.length}</span>
                 </div>
-
-                <div class="card" style="margin:0; padding:1.2rem;">
-
-                    <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-chart-pie"></i> Requests & Limits</h4>
-
-                    <div style="display:grid; grid-template-columns:100px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">CPU Req:</span> <strong>${data.requests_limits.cpu_req.toFixed(2)} (${data.requests_limits.cpu_req_percent.toFixed(1)}%)</strong>
-
-                        <span style="opacity:0.6;">CPU Limit:</span> <strong>${data.requests_limits.cpu_lim.toFixed(2)}</strong>
-
-                        <span style="opacity:0.6;">Mem Req:</span> <strong>${data.requests_limits.mem_req.toFixed(2)} GB (${data.requests_limits.mem_req_percent.toFixed(1)}%)</strong>
-
-                        <span style="opacity:0.6;">Mem Limit:</span> <strong>${data.requests_limits.mem_lim.toFixed(2)} GB</strong>
-
-                    </div>
-
-                </div>
-
+                ${entries.length > 0 ? `<input type="search" class="form-input" style="width:210px; padding:0.25rem 0.55rem; font-size:0.76rem;" placeholder="Filter labels..." oninput="filterModalLabels('${containerId}', this.value)">` : ''}
             </div>
-
-
-
-            <div class="card" style="margin:0; padding:1.2rem; border-left: 4px solid var(--accent-color); margin-bottom:1.5rem;">
-
-                <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-history"></i> Recent Node Events</h4>
-
-                <div class="table-container" style="max-height: 250px; overflow-y: auto;">
-
-                    <table class="data-table" style="font-size: 0.8rem;">
-
-                        <thead>
-
-                            <tr>
-
-                                <th>Type</th>
-
-                                <th>Reason</th>
-
-                                <th>Message</th>
-
-                                <th>Count</th>
-
-                                <th>Last Seen</th>
-
+            ${entries.length > 0 ? `
+            <div id="${containerId}" style="max-height:175px; overflow-y:auto;">
+                <table class="data-table" style="margin:0; font-size:0.76rem;">
+                    <tbody>
+                        ${entries.map(([k, v]) => `
+                            <tr data-label="${esc((k + ' ' + v).toLowerCase())}">
+                                <td style="font-family:monospace; color:var(--text-secondary); padding:0.3rem 0.75rem; word-break:break-all; width:58%;">${esc(k)}</td>
+                                <td style="font-family:monospace; font-weight:600; color:var(--text-primary); padding:0.3rem 0.75rem; word-break:break-all;">${esc(v)}</td>
                             </tr>
-
-                        </thead>
-
-                        <tbody>
-
-                            ${data.events.length > 0
-
-                ? data.events.map(e => `
-
-                                    <tr>
-
-                                        <td><span class="badge ${e.type === 'Normal' ? 'badge-blue' : 'badge-orange'}">${e.type}</span></td>
-
-                                        <td style="font-weight:600;">${e.reason}</td>
-
-                                        <td style="font-size: 0.75rem;">${e.message}</td>
-
-                                        <td style="text-align:center;">${e.count}</td>
-
-                                        <td style="white-space:nowrap;">${e.lastTimestamp ? formatEST(e.lastTimestamp) : '-'}</td>
-
-                                    </tr>
-
-                                `).join('')
-
-                : '<tr><td colspan="5" style="text-align:center; opacity:0.5;">No recent events found.</td></tr>'
-
-            }
-
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-
-
-            <div class="card" style="margin:0; padding:1.2rem; border-left: 4px solid #10b981; margin-bottom:1.5rem;">
-
-                <h4 style="margin-bottom:1rem; color:#10b981;"><i class="fas fa-stethoscope"></i> Node Conditions</h4>
-
-                <div class="table-container" style="max-height: 250px; overflow-y: auto;">
-
-                    <table class="data-table" style="font-size: 0.8rem;">
-
-                        <thead>
-
-                            <tr>
-
-                                <th>Type</th>
-
-                                <th>Status</th>
-
-                                <th>Last Heartbeat</th>
-
-                                <th>Last Transition</th>
-
-                                <th>Reason</th>
-
-                                <th>Message</th>
-
-                            </tr>
-
-                        </thead>
-
-                        <tbody>
-
-                            ${data.conditions && data.conditions.length > 0
-
-                ? data.conditions.map(c => `
-
-                                    <tr>
-
-                                        <td style="font-weight:600;">${c.type}</td>
-
-                                        <td>
-
-                                            <span class="badge ${c.status === 'Unknown' ? 'badge-gray' : (c.status === 'True' ? (['Ready', 'Available'].includes(c.type) ? 'badge-green' : 'badge-red') : (['Ready', 'Available'].includes(c.type) ? 'badge-red' : 'badge-green'))}">
-
-                                                ${c.status}
-
-                                            </span>
-
-                                        </td>
-
-                                        <td style="white-space:nowrap; font-size:0.75rem;">${c.lastHeartbeatTime ? formatEST(c.lastHeartbeatTime) : '-'}</td>
-
-                                        <td style="white-space:nowrap; font-size:0.75rem;">${c.lastTransitionTime ? formatEST(c.lastTransitionTime) : '-'}</td>
-
-                                        <td>${c.reason || '-'}</td>
-
-                                        <td style="font-size:0.75rem;">${c.message || '-'}</td>
-
-                                    </tr>
-
-                                `).join('')
-
-                : '<tr><td colspan="6" style="text-align:center; opacity:0.5;">No conditions found.</td></tr>'
-
-            }
-
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-
-
-            <div style="margin-top:1rem;">
-
-                <h5 style="margin-bottom:0.5rem; opacity:0.7;">Labels</h5>
-
-                <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
-
-                    ${Object.entries(data.labels).map(([k, v]) => `
-
-                        <span style="font-size:0.7rem; background:rgba(255,255,255,0.05); padding:2px 6px; border-radius:4px; border:1px solid var(--border-color);">
-
-                            ${k}: ${v}
-
-                        </span>
-
-                    `).join('')}
-
-                </div>
-
-            </div>
-
-        `;
-
-    } catch (error) {
-
-        body.innerHTML = `<div style="color:var(--danger-color); text-align:center; padding:2rem;"><i class="fas fa-exclamation-triangle fa-2x"></i><br><br>${error.message}</div>`;
-
-    }
-
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>` : `<div style="padding:0.65rem 0.9rem; font-size:0.8rem; color:var(--text-secondary);">No labels found.</div>`}
+        </div>
+    `;
 }
 
+function filterModalLabels(containerId, query) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const q = (query || '').trim().toLowerCase();
+    container.querySelectorAll('tr[data-label]').forEach(tr => {
+        tr.style.display = (!q || tr.dataset.label.includes(q)) ? '' : 'none';
+    });
+}
 
+async function showNodeDetails(clusterId, name) {
+    const modal = document.getElementById('node-modal');
+    const body = document.getElementById('node-modal-body');
+    const titleEl = document.getElementById('node-modal-title');
+    if (titleEl) titleEl.textContent = name ? `Node Details — ${name}` : 'Node Details';
+
+    modal.classList.add('open');
+    body.innerHTML = '<div style="text-align:center; padding:2.5rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Fetching node details...</div>';
+
+    try {
+        let url = `/api/dashboard/${clusterId}/nodes/${name}/details`;
+        if (window.currentSnapshotTime) {
+            url += `?snapshot_time=${window.currentSnapshotTime}`;
+        }
+        const response = await fetch(url);
+        if (!response.ok) throw new Error("Failed to fetch node details");
+        const data = await response.json();
+
+        const conditions = data.conditions || [];
+        const unhealthyConds = conditions.filter(c => {
+            if (c.status === 'Unknown') return true;
+            return ['Ready', 'Available'].includes(c.type) ? c.status !== 'True' : c.status === 'True';
+        }).length;
+        const events = data.events || [];
+        const cpuPct = Number(data.usage?.cpu_percent || 0);
+        const memPct = Number(data.usage?.mem_percent || 0);
+
+        body.innerHTML = `
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:0.85rem; margin-bottom:0.85rem;">
+                <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-microchip" style="margin-right:6px;"></i> Resource Usage</h4>
+                    <div style="display:flex; flex-direction:column; gap:0.65rem; font-size:0.82rem;">
+                        <div>
+                            <div style="display:flex; justify-content:space-between; margin-bottom:0.25rem;">
+                                <span style="color:var(--text-secondary);">CPU (Cores)</span>
+                                <span><strong>${data.usage.cpu.toFixed(2)} / ${data.capacity.cpu}</strong> <span style="color:var(--text-secondary);">(${cpuPct.toFixed(1)}%)</span></span>
+                            </div>
+                            <div class="progress-bar-container" style="height:6px; margin:0;">
+                                <div class="progress-bar" style="width: ${Math.min(100, cpuPct)}%"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div style="display:flex; justify-content:space-between; margin-bottom:0.25rem;">
+                                <span style="color:var(--text-secondary);">Memory (GB)</span>
+                                <span><strong>${data.usage.memory.toFixed(2)} / ${data.capacity.memory.toFixed(0)}</strong> <span style="color:var(--text-secondary);">(${memPct.toFixed(1)}%)</span></span>
+                            </div>
+                            <div class="progress-bar-container" style="height:6px; margin:0;">
+                                <div class="progress-bar" style="width: ${Math.min(100, memPct)}%"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-chart-pie" style="margin-right:6px;"></i> Requests &amp; Limits</h4>
+                    <div style="display:grid; grid-template-columns:95px 1fr; row-gap:0.4rem; column-gap:0.5rem; font-size:0.82rem;">
+                        <span style="color:var(--text-secondary);">CPU Req:</span> <strong>${data.requests_limits.cpu_req.toFixed(2)} <span style="color:var(--text-secondary); font-weight:500;">(${data.requests_limits.cpu_req_percent.toFixed(1)}%)</span></strong>
+                        <span style="color:var(--text-secondary);">CPU Limit:</span> <strong>${data.requests_limits.cpu_lim.toFixed(2)}</strong>
+                        <span style="color:var(--text-secondary);">Mem Req:</span> <strong>${data.requests_limits.mem_req.toFixed(2)} GB <span style="color:var(--text-secondary); font-weight:500;">(${data.requests_limits.mem_req_percent.toFixed(1)}%)</span></strong>
+                        <span style="color:var(--text-secondary);">Mem Limit:</span> <strong>${data.requests_limits.mem_lim.toFixed(2)} GB</strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" style="margin:0 0 0.85rem 0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+                    <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-stethoscope" style="margin-right:6px;"></i> Node Conditions</h4>
+                    <span class="badge ${unhealthyConds === 0 ? 'badge-green' : 'badge-red'}" style="font-size:0.7rem;">
+                        ${conditions.length - unhealthyConds} / ${conditions.length} Healthy
+                    </span>
+                </div>
+                <div style="max-height:185px; overflow-y:auto;">
+                    <table class="data-table" style="margin:0; font-size:0.78rem;">
+                        <thead>
+                            <tr>
+                                <th>Type</th>
+                                <th>Status</th>
+                                <th>Last Heartbeat</th>
+                                <th>Last Transition</th>
+                                <th>Reason</th>
+                                <th>Message</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${conditions.length > 0
+                                ? conditions.map(c => `
+                                    <tr>
+                                        <td style="font-weight:600;">${c.type}</td>
+                                        <td>
+                                            <span class="badge ${c.status === 'Unknown' ? 'badge-gray' : (c.status === 'True' ? (['Ready', 'Available'].includes(c.type) ? 'badge-green' : 'badge-red') : (['Ready', 'Available'].includes(c.type) ? 'badge-red' : 'badge-green'))}" style="font-size:0.68rem;">
+                                                ${c.status}
+                                            </span>
+                                        </td>
+                                        <td style="white-space:nowrap; font-size:0.74rem; color:var(--text-secondary);">${c.lastHeartbeatTime ? formatEST(c.lastHeartbeatTime) : '-'}</td>
+                                        <td style="white-space:nowrap; font-size:0.74rem; color:var(--text-secondary);">${c.lastTransitionTime ? formatEST(c.lastTransitionTime) : '-'}</td>
+                                        <td style="font-size:0.76rem;">${c.reason || '-'}</td>
+                                        <td style="font-size:0.75rem; color:var(--text-secondary);">${c.message || '-'}</td>
+                                    </tr>
+                                `).join('')
+                                : '<tr><td colspan="6" style="text-align:center; padding:0.75rem; color:var(--text-secondary);">No conditions found.</td></tr>'
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card" style="margin:0 0 0.85rem 0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                <div style="padding:0.55rem 0.9rem; ${events.length > 0 ? 'border-bottom:1px solid var(--border-color);' : ''} display:flex; justify-content:space-between; align-items:center;">
+                    <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-history" style="margin-right:6px;"></i> Recent Node Events</h4>
+                    <span class="badge ${events.length > 0 ? 'badge-blue' : 'badge-gray'}" style="font-size:0.7rem;">${events.length} ${events.length === 1 ? 'Event' : 'Events'}</span>
+                </div>
+                ${events.length > 0 ? `
+                <div style="max-height:175px; overflow-y:auto;">
+                    <table class="data-table" style="margin:0; font-size:0.78rem;">
+                        <thead>
+                            <tr>
+                                <th>Type</th>
+                                <th>Reason</th>
+                                <th>Message</th>
+                                <th>Count</th>
+                                <th>Last Seen</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${events.map(e => `
+                                <tr>
+                                    <td><span class="badge ${e.type === 'Normal' ? 'badge-blue' : 'badge-orange'}" style="font-size:0.68rem;">${e.type}</span></td>
+                                    <td style="font-weight:600;">${e.reason}</td>
+                                    <td style="font-size:0.75rem; color:var(--text-secondary);">${e.message}</td>
+                                    <td style="text-align:center;">${e.count}</td>
+                                    <td style="white-space:nowrap; font-size:0.74rem; color:var(--text-secondary);">${e.lastTimestamp ? formatEST(e.lastTimestamp) : '-'}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>` : ''}
+            </div>
+
+            ${renderCompactLabelsCard(data.labels, 'node-labels-table')}
+        `;
+    } catch (error) {
+        body.innerHTML = `<div style="color:var(--danger-color); text-align:center; padding:2rem;"><i class="fas fa-exclamation-triangle fa-2x"></i><br><br>${error.message}</div>`;
+    }
+}
 
 function closeNodeModal() {
-
     document.getElementById('node-modal').classList.remove('open');
-
 }
-
-
 
 async function showMachineDetails(clusterId, name) {
-
     const modal = document.getElementById('machine-modal');
-
     const body = document.getElementById('machine-modal-body');
-
-
+    const titleEl = document.getElementById('machine-modal-title');
+    if (titleEl) titleEl.textContent = name ? `Machine Details — ${name}` : 'Machine Details';
 
     modal.classList.add('open');
-
-    body.innerHTML = '<div style="text-align:center; padding:3rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Fetching machine details...</div>';
-
-
+    body.innerHTML = '<div style="text-align:center; padding:2.5rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Fetching machine details...</div>';
 
     try {
-
         let url = `/api/dashboard/${clusterId}/machines/${name}/details`;
-
         if (window.currentSnapshotTime) {
-
             url += `?snapshot_time=${window.currentSnapshotTime}`;
-
         }
-
         const response = await fetch(url);
-
         if (!response.ok) throw new Error("Failed to fetch machine details");
-
         const data = await response.json();
-
         if (data.error) throw new Error(data.error);
 
-
-
         let platformHtml = '';
-
         if (data.platform === 'AzureMachineProviderSpec') {
-
             platformHtml = `
-
-                <div class="card" style="margin:0; padding:1.2rem; border-left: 4px solid #008AD7;">
-
-                    <h4 style="margin-bottom:1rem; color:#008AD7;"><i class="fab fa-microsoft"></i> Azure Metadata</h4>
-
-                    <div style="display:grid; grid-template-columns:140px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">Resource Group:</span> <strong>${data.resource_group}</strong>
-
-                        <span style="opacity:0.6;">VNET:</span> <strong>${data.vnet}</strong>
-
-                        <span style="opacity:0.6;">VNET RG:</span> <strong>${data.vnet_resource_group}</strong>
-
-                        <span style="opacity:0.6;">Subnet:</span> <strong>${data.subnet}</strong>
-
-                        <span style="opacity:0.6;">Zone:</span> <strong>${data.zone}</strong>
-
-                        <span style="opacity:0.6;">Location:</span> <strong>${data.location}</strong>
-
-                        <span style="opacity:0.6;">VM Size:</span> <strong>${data.vm_size}</strong>
-
+                <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fab fa-microsoft" style="margin-right:6px;"></i> Azure Metadata</h4>
+                    <div style="display:grid; grid-template-columns:115px 1fr; row-gap:0.35rem; column-gap:0.5rem; font-size:0.82rem;">
+                        <span style="color:var(--text-secondary);">Resource Group:</span> <strong>${data.resource_group || '-'}</strong>
+                        <span style="color:var(--text-secondary);">VNET:</span> <strong>${data.vnet || '-'}</strong>
+                        <span style="color:var(--text-secondary);">VNET RG:</span> <strong>${data.vnet_resource_group || '-'}</strong>
+                        <span style="color:var(--text-secondary);">Subnet:</span> <strong>${data.subnet || '-'}</strong>
+                        <span style="color:var(--text-secondary);">Zone / Loc:</span> <strong>${data.zone || '-'} / ${data.location || '-'}</strong>
+                        <span style="color:var(--text-secondary);">VM Size:</span> <strong>${data.vm_size || '-'}</strong>
                     </div>
-
                 </div>
-
             `;
-
         } else if (data.platform === 'VSphereMachineProviderSpec') {
-
             platformHtml = `
-
-                <div class="card" style="margin:0; padding:1.2rem; border-left: 4px solid #607080;">
-
-                    <h4 style="margin-bottom:1rem; color:#607080;"><i class="fas fa-layer-group"></i> vSphere Metadata</h4>
-
-                    <div style="display:grid; grid-template-columns:140px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">Datacenter:</span> <strong>${data.datacenter}</strong>
-
-                        <span style="opacity:0.6;">Datastore:</span> <strong>${data.datastore}</strong>
-
-                        <span style="opacity:0.6;">Resource Pool:</span> <strong>${data.resource_pool}</strong>
-
-                        <span style="opacity:0.6;">Folder:</span> <strong>${data.folder}</strong>
-
-                        <span style="opacity:0.6;">vCenter Server:</span> <strong>${data.vsphere_server}</strong>
-
-                        <span style="opacity:0.6;">CPUs:</span> <strong>${data.cpus}</strong>
-
-                        <span style="opacity:0.6;">Memory:</span> <strong>${data.memory_mb} MiB</strong>
-
-                        <span style="opacity:0.6;">Disk:</span> <strong>${data.disk_gb} GiB</strong>
-
+                <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-layer-group" style="margin-right:6px;"></i> vSphere Metadata</h4>
+                    <div style="display:grid; grid-template-columns:115px 1fr; row-gap:0.35rem; column-gap:0.5rem; font-size:0.82rem;">
+                        <span style="color:var(--text-secondary);">Datacenter:</span> <strong>${data.datacenter || '-'}</strong>
+                        <span style="color:var(--text-secondary);">Datastore:</span> <strong>${data.datastore || '-'}</strong>
+                        <span style="color:var(--text-secondary);">Resource Pool:</span> <strong>${data.resource_pool || '-'}</strong>
+                        <span style="color:var(--text-secondary);">Folder:</span> <strong style="word-break:break-all;">${data.folder || '-'}</strong>
+                        <span style="color:var(--text-secondary);">vCenter:</span> <strong>${data.vsphere_server || '-'}</strong>
+                        <span style="color:var(--text-secondary);">Resources:</span> <strong>${data.cpus} vCPU · ${data.memory_mb} MiB · ${data.disk_gb} GiB</strong>
                     </div>
-
                 </div>
-
             `;
-
         }
 
-
-
+        const events = data.events || [];
         body.innerHTML = `
-
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.5rem; margin-bottom:1.5rem;">
-
-                <div class="card" style="margin:0; padding:1.2rem;">
-
-                    <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-info-circle"></i> Machine Info</h4>
-
-                    <div style="display:grid; grid-template-columns:100px 1fr; gap:0.5rem; font-size:0.9rem;">
-
-                        <span style="opacity:0.6;">Name:</span> <strong>${data.name}</strong>
-
-                        <span style="opacity:0.6;">Namespace:</span> <strong>${data.namespace}</strong>
-
-                        <span style="opacity:0.6;">Phase:</span> <span class="badge badge-blue">${data.phase}</span>
-
-                        <span style="opacity:0.6;">Provider ID:</span> <small style="word-break:break-all;"><code>${data.provider_id}</code></small>
-
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:0.85rem; margin-bottom:0.85rem;">
+                <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                    <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-info-circle" style="margin-right:6px;"></i> Machine Info</h4>
+                    <div style="display:grid; grid-template-columns:95px 1fr; row-gap:0.4rem; column-gap:0.5rem; font-size:0.82rem;">
+                        <span style="color:var(--text-secondary);">Name:</span> <strong style="word-break:break-all;">${data.name}</strong>
+                        <span style="color:var(--text-secondary);">Namespace:</span> <strong>${data.namespace}</strong>
+                        <span style="color:var(--text-secondary);">Phase:</span> <span><span class="badge badge-blue" style="font-size:0.7rem;">${data.phase || '-'}</span></span>
+                        <span style="color:var(--text-secondary);">Provider ID:</span> <code style="font-size:0.74rem; word-break:break-all;">${data.provider_id || '-'}</code>
                     </div>
-
                 </div>
-
                 ${platformHtml}
-
             </div>
 
-
-
-            <div class="card" style="margin:0; padding:1.2rem; border-left: 4px solid var(--accent-color); margin-bottom:1.5rem;">
-
-                <h4 style="margin-bottom:1rem; color:var(--accent-color);"><i class="fas fa-history"></i> Recent Machine Events</h4>
-
-                <div class="table-container" style="max-height: 250px; overflow-y: auto;">
-
-                    <table class="data-table" style="font-size: 0.8rem;">
-
+            <div class="card" style="margin:0 0 0.85rem 0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                <div style="padding:0.55rem 0.9rem; ${events.length > 0 ? 'border-bottom:1px solid var(--border-color);' : ''} display:flex; justify-content:space-between; align-items:center;">
+                    <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-history" style="margin-right:6px;"></i> Recent Machine Events</h4>
+                    <span class="badge ${events.length > 0 ? 'badge-blue' : 'badge-gray'}" style="font-size:0.7rem;">${events.length} ${events.length === 1 ? 'Event' : 'Events'}</span>
+                </div>
+                ${events.length > 0 ? `
+                <div style="max-height:175px; overflow-y:auto;">
+                    <table class="data-table" style="margin:0; font-size:0.78rem;">
                         <thead>
-
                             <tr>
-
                                 <th>Type</th>
-
                                 <th>Reason</th>
-
                                 <th>Message</th>
-
                                 <th>Count</th>
-
                                 <th>Last Seen</th>
-
                             </tr>
-
                         </thead>
-
                         <tbody>
-
-                            ${data.events && data.events.length > 0
-
-                ? data.events.map(e => `
-
-                                    <tr>
-
-                                        <td><span class="badge ${e.type === 'Normal' ? 'badge-green' : 'badge-red'}">${e.type}</span></td>
-
-                                        <td style="font-weight:600;">${e.reason}</td>
-
-                                        <td style="font-size: 0.75rem;">${e.message}</td>
-
-                                        <td style="text-align:center;">${e.count}</td>
-
-                                        <td style="white-space:nowrap;">${e.lastTimestamp ? formatEST(e.lastTimestamp) : '-'}</td>
-
-                                    </tr>
-
-                                `).join('')
-
-                : '<tr><td colspan="5" style="text-align:center; opacity:0.5;">No recent events found.</td></tr>'
-
-            }
-
+                            ${events.map(e => `
+                                <tr>
+                                    <td><span class="badge ${e.type === 'Normal' ? 'badge-green' : 'badge-red'}" style="font-size:0.68rem;">${e.type}</span></td>
+                                    <td style="font-weight:600;">${e.reason}</td>
+                                    <td style="font-size:0.75rem; color:var(--text-secondary);">${e.message}</td>
+                                    <td style="text-align:center;">${e.count}</td>
+                                    <td style="white-space:nowrap; font-size:0.74rem; color:var(--text-secondary);">${e.lastTimestamp ? formatEST(e.lastTimestamp) : '-'}</td>
+                                </tr>
+                            `).join('')}
                         </tbody>
-
                     </table>
-
-                </div>
-
+                </div>` : ''}
             </div>
 
-
-
-            <div style="margin-top:1rem;">
-
-                <h5 style="margin-bottom:0.5rem; opacity:0.7;">Labels</h5>
-
-                <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
-
-                    ${Object.entries(data.labels || {}).map(([k, v]) => `
-
-                        <span style="font-size:0.7rem; background:rgba(255,255,255,0.05); padding:2px 6px; border-radius:4px; border:1px solid var(--border-color);">
-
-                            ${k}: ${v}
-
-                        </span>
-
-                    `).join('')}
-
-                </div>
-
-            </div>
-
+            ${renderCompactLabelsCard(data.labels, 'machine-labels-table')}
         `;
-
     } catch (error) {
-
         body.innerHTML = `<div style="color:var(--danger-color); text-align:center; padding:2rem;"><i class="fas fa-exclamation-triangle fa-2x"></i><br><br>${error.message}</div>`;
-
     }
-
 }
 
-
-
 function closeMachineModal() {
-
     document.getElementById('machine-modal').classList.remove('open');
-
 }
 
 
@@ -6718,20 +6495,14 @@ function renderArgoCDPage(clusterData, clusterId) {
                                 <th>Name</th>
                                 <th>Namespace</th>
                                 <th>Generators</th>
-                                <th style="width:80px; text-align:center;">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
                             ${cd.application_sets.map(aset => `
-                                <tr>
+                                <tr style="cursor:pointer;" title="Click to view details" onclick="loadArgoCDAppSetDetails(${clusterId}, '${aset.namespace}', '${aset.name}')">
                                     <td style="font-weight:600; color:var(--text-primary);">${aset.name}</td>
                                     <td>${aset.namespace}</td>
                                     <td><span style="opacity:0.8; font-family:monospace; font-size:0.85rem;">${(aset.generators || []).join(', ')}</span></td>
-                                    <td style="text-align:center;">
-                                        <button class="btn-icon" onclick="loadArgoCDAppSetDetails(${clusterId}, '${aset.namespace}', '${aset.name}')" title="View Details">
-                                            <i class="fas fa-info-circle"></i>
-                                        </button>
-                                    </td>
                                 </tr>
                             `).join('')}
                         </tbody>
@@ -6794,15 +6565,16 @@ function renderArgoCDPage(clusterData, clusterId) {
                                     <th>Sync Status</th>
                                     <th>Health</th>
                                     <th>Repo / Path</th>
-                                    <th style="width:80px; text-align:center;">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 ${appsByProject[proj].map(app => `
-                                    <tr class="argocd-app-row" 
-                                        data-name="${app.name.toLowerCase()}" 
-                                        data-namespace="${app.namespace.toLowerCase()}" 
-                                        style="transition:background 0.2s;">
+                                    <tr class="argocd-app-row"
+                                        data-name="${app.name.toLowerCase()}"
+                                        data-namespace="${app.namespace.toLowerCase()}"
+                                        style="cursor:pointer; transition:background 0.2s;"
+                                        title="Click to view details"
+                                        onclick="loadArgoCDAppDetails(${clusterId}, '${app.namespace}', '${app.name}')">
                                         <td style="font-weight:600; color:var(--text-primary);">
                                             ${app.name}
                                             <div style="font-size:0.75rem; opacity:0.6; font-weight:400;">${app.namespace}</div>
@@ -6818,15 +6590,10 @@ function renderArgoCDPage(clusterData, clusterId) {
             : (app.health_status === 'Degraded' ? '<span style="color:#ef4444;"><i class="fas fa-heart-broken"></i> Degraded</span>' : `<span style="opacity:0.7;">${app.health_status}</span>`)}
                                         </td>
                                         <td style="font-family:monospace; font-size:0.85rem; opacity:0.8;">
-                                            <div style="max-width:300px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${app.repo_url}">
-                                                <a href="${app.repo_url}" target="_blank" style="color:var(--accent-color); text-decoration:none; border-bottom:1px dotted var(--accent-color);">${app.repo_url}</a>
+                                            <div style="max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${app.repo_url}">
+                                                <a href="${app.repo_url}" target="_blank" onclick="event.stopPropagation()" style="color:var(--accent-color); text-decoration:none; border-bottom:1px dotted var(--accent-color);">${app.repo_url}</a>
                                             </div>
                                             <div style="color:var(--text-secondary); opacity:0.8;">${app.path}</div>
-                                        </td>
-                                        <td style="text-align:center;">
-                                             <button class="btn-icon" onclick="loadArgoCDAppDetails(${clusterId}, '${app.namespace}', '${app.name}')" title="View Details">
-                                                <i class="fas fa-info-circle"></i>
-                                            </button>
                                         </td>
                                     </tr>
                                 `).join('')}

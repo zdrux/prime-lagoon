@@ -112,9 +112,9 @@
             <!-- Pinned User Profile Footer -->
             {% if user %}
             <div class="sidebar-footer">
-                <div class="user-avatar">{{ user.username[0]|upper }}</div>
+                <div class="user-avatar">{{ (user.display_name or user.username)[0]|upper }}</div>
                 <div class="user-meta">
-                    <div class="user-name">{{ user.username }}</div>
+                    <div class="user-name" title="{{ user.username }}">{{ user.display_name or user.username }}</div>
                     <div class="user-role">
                         <i class="fas fa-circle" style="font-size: 0.4rem; color: var(--success-color);"></i>
                         {% if user.is_admin %}

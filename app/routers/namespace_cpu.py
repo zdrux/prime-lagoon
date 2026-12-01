@@ -497,11 +497,12 @@ def upsert_mapid_mapping(
         select(MapIdAppMapping).where(func.lower(MapIdAppMapping.mapid) == mapid.lower())
     ).first()
     now = utc_now()
+    actor_label = (user.display_name or user.username).strip()
     if existing:
         existing.app_name = app_name
         existing.lob = lob
         existing.updated_at = now
-        existing.updated_by = user.username
+        existing.updated_by = actor_label
         session.add(existing)
         record = existing
     else:
@@ -510,7 +511,7 @@ def upsert_mapid_mapping(
             app_name=app_name,
             lob=lob,
             updated_at=now,
-            updated_by=user.username,
+            updated_by=actor_label,
         )
         session.add(record)
     session.commit()
@@ -553,6 +554,7 @@ def bulk_upsert_mapid_mappings(
     }
     created = updated = unchanged = 0
     now = utc_now()
+    actor_label = (user.display_name or user.username).strip()
     for key, (mapid, app_name, lob) in deduped.items():
         record = existing.get(key)
         if record:
@@ -563,7 +565,7 @@ def bulk_upsert_mapid_mappings(
             record.app_name = app_name
             record.lob = next_lob
             record.updated_at = now
-            record.updated_by = user.username
+            record.updated_by = actor_label
             session.add(record)
             updated += 1
         else:
@@ -572,7 +574,7 @@ def bulk_upsert_mapid_mappings(
                 app_name=app_name,
                 lob=lob,
                 updated_at=now,
-                updated_by=user.username,
+                updated_by=actor_label,
             ))
             created += 1
     session.commit()

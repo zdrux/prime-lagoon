@@ -106,6 +106,12 @@ def create_db_and_tables():
                 conn.commit()
                 print("MIGRATION: Success.")
 
+            if columns and "display_name" not in columns:
+                print("MIGRATION: Adding 'display_name' column to user table...")
+                conn.execute(text('ALTER TABLE user ADD COLUMN "display_name" TEXT'))
+                conn.commit()
+                print("MIGRATION: Success.")
+
     except Exception as e:
         print(f"MIGRATION ERROR: {e}")
 

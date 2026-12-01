@@ -4,7 +4,7 @@ from fastapi.templating import Jinja2Templates
 from sqlmodel import Session, select
 from app.database import get_session
 from app.models import User, AppConfig
-from app.services.auth import authenticate_ldap
+from app.services.auth import authenticate_ldap, authenticate_ldap_with_profile
 from app.dependencies import serializer, is_ldap_enabled
 import os
 
@@ -29,16 +29,21 @@ def login(
     if not is_ldap_enabled(session):
         return RedirectResponse(url="/", status_code=303)
         
-    if authenticate_ldap(username, password, session):
+    authenticated, display_name = authenticate_ldap_with_profile(username, password, session)
+    if authenticated:
         # Successful login
         db_user = session.exec(select(User).where(User.username == username)).first()
         if not db_user:
             # First user to login should be made admin
             has_admins = session.exec(select(User).where(User.is_admin == True)).first()
-            db_user = User(username=username, is_admin=not bool(has_admins))
+            db_user = User(username=username, display_name=display_name, is_admin=not bool(has_admins))
             session.add(db_user)
             session.commit()
             session.refresh(db_user)
+        elif display_name and db_user.display_name != display_name:
+            db_user.display_name = display_name
+            session.add(db_user)
+            session.commit()
             
         token = serializer.dumps(username)
         response = RedirectResponse(url="/", status_code=303)

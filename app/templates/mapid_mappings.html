@@ -123,7 +123,7 @@ function fmtMapidDate(v) {
 }
 
 async function loadMapidRegistry() {
-    const res = await fetch('/api/reports/namespace-cpu/mapid-mappings');
+    const res = await fetch('/api/reporting/namespace-cpu/mapid-mappings');
     if (!res.ok) {
         document.getElementById('mapid-registry-tbody').innerHTML =
             `<tr><td colspan="${CAN_MANAGE_MAPIDS ? 6 : 5}" style="text-align:center; color:var(--danger-color); padding:1.5rem;">Failed to load MAPID mappings.</td></tr>`;
@@ -213,7 +213,7 @@ async function saveMapidMapping(e) {
         if (!confirm(`MAPID "${mapid}" already exists. Overwrite its App Name / LOB?`)) return;
     }
 
-    const res = await fetch('/api/reports/namespace-cpu/mapid-mappings', {
+    const res = await fetch('/api/reporting/namespace-cpu/mapid-mappings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mapid, app_name, lob: lob || null })
@@ -227,7 +227,7 @@ async function saveMapidMapping(e) {
 
 async function deleteMapidMapping(mapid) {
     if (!confirm(`Delete MAPID mapping "${mapid}"?`)) return;
-    const res = await fetch(`/api/reports/namespace-cpu/mapid-mappings/${encodeURIComponent(mapid)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/reporting/namespace-cpu/mapid-mappings/${encodeURIComponent(mapid)}`, { method: 'DELETE' });
     if (!res.ok) { alert('Unable to delete mapping.'); return; }
     await loadMapidRegistry();
     if (typeof showGlobalToast === 'function') showGlobalToast(`Deleted MAPID ${mapid}`);
@@ -266,7 +266,7 @@ if (uploadBtn && uploadFile) {
                 return;
             }
             statusEl.textContent = `Uploading ${items.length} mappings...`;
-            const res = await fetch('/api/reports/namespace-cpu/mapid-mappings/bulk', {
+            const res = await fetch('/api/reporting/namespace-cpu/mapid-mappings/bulk', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ items })

@@ -581,6 +581,23 @@ def get_detailed_stats(cluster: Cluster, snapshot_data: Optional[dict] = None):
         print(f"Error fetching detailed stats for {cluster.name}: {e}")
         raise e
 
+def _as_dict(obj: Any) -> dict:
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "to_dict"):
+        try:
+            d = obj.to_dict()
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            pass
+    try:
+        return dict(obj)
+    except Exception:
+        return {}
+
+
 def _extract_proxy_version(image: str) -> str:
     if not image:
         return ""
@@ -779,33 +796,46 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 spec = vs.spec or {}
                 routes = []
                 for http_rule in (spec.get('http') or []):
+                    http_d = _as_dict(http_rule)
                     matches = []
-                    for m in (http_rule.get('match') or []):
+                    for m_raw in (http_d.get('match') or []):
+                        m = _as_dict(m_raw)
                         parts = []
-                        uri = m.get('uri') or {}
-                        if isinstance(uri, dict):
-                            for k, v in uri.items():
-                                parts.append(f"{k}:{v}")
-                        method = m.get('method') or {}
-                        if isinstance(method, dict):
-                            for k, v in method.items():
-                                parts.append(f"method:{v}")
-                        headers = m.get('headers') or {}
-                        if isinstance(headers, dict):
-                            for hk, hv in list(headers.items())[:2]:
-                                val = next(iter(hv.values()), '') if isinstance(hv, dict) else hv
-                                parts.append(f"hdr:{hk}={val}")
+                        uri = _as_dict(m.get('uri'))
+                        for k, v in uri.items():
+                            parts.append(f"uri {k}:{v}")
+                        method = _as_dict(m.get('method'))
+                        for k, v in method.items():
+                            parts.append(f"method:{v}")
+                        authority = _as_dict(m.get('authority'))
+                        for k, v in authority.items():
+                            parts.append(f"host {k}:{v}")
+                        headers = _as_dict(m.get('headers'))
+                        for hk, hv_raw in list(headers.items())[:3]:
+                            hv = _as_dict(hv_raw)
+                            val = next(iter(hv.values()), '') if hv else hv_raw
+                            parts.append(f"hdr {hk}={val}")
+                        qparams = _as_dict(m.get('queryParams'))
+                        for qk, qv_raw in list(qparams.items())[:2]:
+                            qv = _as_dict(qv_raw)
+                            val = next(iter(qv.values()), '') if qv else qv_raw
+                            parts.append(f"query {qk}={val}")
                         if m.get('port'):
                             parts.append(f"port:{m.get('port')}")
                         if parts:
                             matches.append(" & ".join(parts))
-                    match_str = ", ".join(matches) if matches else (http_rule.get('name') or "/*")
-                    for rt in (http_rule.get('route') or []):
-                        dest = rt.get('destination') or {}
-                        port_obj = dest.get('port') or {}
+                    rewrite = _as_dict(http_d.get('rewrite'))
+                    rewrite_uri = rewrite.get('uri') or ''
+                    match_str = " | ".join(matches) if matches else (http_d.get('name') or "/*")
+                    for rt_raw in (http_d.get('route') or []):
+                        rt = _as_dict(rt_raw)
+                        dest = _as_dict(rt.get('destination'))
+                        port_obj = _as_dict(dest.get('port'))
                         routes.append({
                             "protocol": "HTTP",
+                            "name": http_d.get('name') or '',
                             "match": match_str,
+                            "rewrite": rewrite_uri,
                             "destination": dest.get('host') or '',
                             "subset": dest.get('subset') or '',
                             "port": str(port_obj.get('number') or ''),

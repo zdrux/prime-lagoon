@@ -6497,10 +6497,16 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     const svcIds = [];
     nsVS.forEach(v => {
         const vsId = `vs:${v.name}`;
+        const routeSummaries = (v.routes || []).slice(0, 6).map(rt => {
+            const p = rt.port ? `:${rt.port}` : '';
+            const rw = rt.rewrite ? ` [rewrite→${rt.rewrite}]` : '';
+            return `${rt.match || '/*'} → ${(rt.destination || '').split('.')[0]}${p}${rw}`;
+        });
+        if ((v.routes || []).length > 6) routeSummaries.push(`+${v.routes.length - 6} more`);
         addNode(vsId, 2, 'vs', v.name, `${v.namespace}/${v.name}`, {
             Hosts: (v.hosts || []).join(', ') || '-',
             Gateways: (v.gateways || []).join(', ') || 'mesh',
-            Routes: `${(v.routes || []).length} rule(s)`,
+            Rules: routeSummaries.length ? routeSummaries.join(' ; ') : '0 rules',
         });
 
         const vGws = (v.gateways || []).length ? v.gateways : ['mesh'];
@@ -6539,11 +6545,19 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
             const destLabel = rt.port ? `${rt.destination.split('.')[0]} :${rt.port}` : rt.destination.split('.')[0];
             const svcId = `svc:${rt.destination}:${rt.port || ''}`;
             const dr = drByHost.get(`${ns}/${rt.destination}`) || drByHost.get(rt.destination);
-            addNode(svcId, 3, 'service', destLabel, `${rt.destination}${rt.port ? ':' + rt.port : ''}`, {
-                Match: rt.match || '/*',
-                Weight: `${rt.weight ?? 100}%`,
-                TLS: dr ? dr.tls_mode : 'DEFAULT',
-            });
+            const matchEntry = `${rt.match || '/*'}${rt.rewrite ? ` (rewrite→${rt.rewrite})` : ''}`;
+            if (nodeMap.has(svcId)) {
+                const existing = nodeMap.get(svcId);
+                if (existing.meta.Matches && !existing.meta.Matches.includes(matchEntry)) {
+                    existing.meta.Matches += ` ; ${matchEntry}`;
+                }
+            } else {
+                addNode(svcId, 3, 'service', destLabel, `${rt.destination}${rt.port ? ':' + rt.port : ''}`, {
+                    Matches: matchEntry,
+                    Weight: `${rt.weight ?? 100}%`,
+                    TLS: dr ? dr.tls_mode : 'DEFAULT',
+                });
+            }
             if (!svcIds.includes(svcId)) svcIds.push(svcId);
             addEdge(vsId, svcId);
         });
@@ -7003,7 +7017,8 @@ function renderServiceMeshPage(clusterData, meshData) {
                                                         const tlsTag = dr && dr.tls_mode !== 'DEFAULT' ? ` <span class="badge badge-blue" style="font-size:0.62rem;">${_smEsc(dr.tls_mode)}</span>` : '';
                                                         const portPart = rt.port ? `:${rt.port}` : '';
                                                         const wPart = (rt.weight !== undefined && rt.weight !== 100) ? ` (${rt.weight}%)` : '';
-                                                        return `<div style="margin-bottom:2px;"><span style="color:var(--text-secondary);">${_smEsc(rt.match)}</span> → <strong>${_smEsc(rt.destination)}${_smEsc(portPart)}</strong>${_smEsc(wPart)}${tlsTag}</div>`;
+                                                        const rwPart = rt.rewrite ? ` <span class="badge badge-gray" style="font-size:0.62rem;" title="URI Rewrite">rewrite→${_smEsc(rt.rewrite)}</span>` : '';
+                                                        return `<div style="margin-bottom:3px;"><code style="font-size:0.71rem; color:#7dd3fc; background:rgba(56,189,248,0.1); padding:1px 5px; border-radius:4px;">${_smEsc(rt.match || '/*')}</code> → <strong>${_smEsc(rt.destination)}${_smEsc(portPart)}</strong>${_smEsc(wPart)}${rwPart}${tlsTag}</div>`;
                                                     }).join('') : '<span style="color:var(--text-secondary);">-</span>';
 
                                                     return `

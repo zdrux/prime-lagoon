@@ -1880,12 +1880,17 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 /* Expanded View Trends Modal */
 #trends-modal .modal-content {
-    width: 94vw !important;
-    max-width: 1480px !important;
-    height: 88vh;
-    max-height: 92vh;
+    width: 96vw !important;
+    max-width: 1680px !important;
+    height: 90vh;
+    max-height: 94vh;
     display: flex;
     flex-direction: column;
+}
+
+#trends-diff-table th,
+#trends-diff-table td {
+    padding: 0.45rem 0.5rem;
 }
 
 #trends-modal .modal-body {

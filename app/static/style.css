@@ -1754,6 +1754,77 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     stroke-width: 2.8 !important;
 }
 
+.sm-graph-issues-wrap {
+    position: relative;
+    display: none;
+}
+
+.sm-graph-issues-btn {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+    padding: 0.25rem 0.65rem;
+    border-radius: 6px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.sm-graph-issues-btn:hover {
+    background: rgba(245, 158, 11, 0.22);
+}
+
+.sm-graph-issues-btn.has-critical {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fca5a5;
+}
+
+.sm-graph-issues-btn.has-critical:hover {
+    background: rgba(239, 68, 68, 0.22);
+}
+
+.sm-graph-issues-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 360px;
+    max-width: calc(100vw - 40px);
+    max-height: 320px;
+    overflow-y: auto;
+    background: rgba(15, 23, 42, 0.97);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    z-index: 20;
+    display: none;
+}
+
+.sm-graph-issues-popover.open {
+    display: block;
+}
+
+.sm-graph-issue-row {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 0.76rem;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    cursor: pointer;
+}
+
+.sm-graph-issue-row:hover {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.sm-graph-issue-row:last-child {
+    border-bottom: 0;
+}
+
 .sidebar-v2 .sidebar-nav {
     flex: 1;
     overflow-y: auto;

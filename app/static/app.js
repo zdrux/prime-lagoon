@@ -6674,8 +6674,9 @@ function renderSmTopologyGraph() {
     const fitH = (wrap.clientHeight - 28) / canvasH;
     const initialScale = Math.min(1, Math.max(0.72, Math.min(fitW, fitH)));
     const startX = Math.max(14, Math.round((wrap.clientWidth - totalW * initialScale) / 2));
-    window._smGraphState = { scale: initialScale, x: startX, y: 14, dragging: false, sx: 0, sy: 0, nodes, edges, totalW, canvasH };
+    window._smGraphState = { scale: initialScale, x: startX, y: 14, dragging: false, sx: 0, sy: 0, nodes, edges, pos, nodeW, nodeH, totalW, canvasH };
     svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(${startX}, 14) scale(${initialScale})">${headerSvg}${edgesSvg}${nodesSvg}</g>`;
+    updateSmGraphIssuesDropdown(ns, nodes);
 
     svg.querySelectorAll('.sm-svg-node').forEach(g => {
         const id = g.dataset.id;
@@ -6698,6 +6699,7 @@ function renderSmTopologyGraph() {
         window._smGraphState.sx = e.clientX - window._smGraphState.x;
         window._smGraphState.sy = e.clientY - window._smGraphState.y;
         if (insp) insp.style.display = 'none';
+        document.getElementById('sm-graph-issues-popover')?.classList.remove('open');
     };
     if (!window._smGraphMouseBound) {
         window._smGraphMouseBound = true;
@@ -6775,6 +6777,113 @@ function smGraphFit() {
     st.x = 12;
     st.y = 12;
     applySmSvgTransform();
+}
+
+function toggleSmGraphIssues(ev) {
+    if (ev) ev.stopPropagation();
+    const pop = document.getElementById('sm-graph-issues-popover');
+    if (pop) pop.classList.toggle('open');
+}
+
+function focusSmGraphNode(nodeId) {
+    const pop = document.getElementById('sm-graph-issues-popover');
+    if (pop) pop.classList.remove('open');
+    const st = window._smGraphState;
+    const wrap = document.getElementById('sm-graph-wrap');
+    if (!st || !st.pos || !st.pos[nodeId] || !wrap) return;
+    const p = st.pos[nodeId];
+    const scale = Math.max(0.85, st.scale || 0.85);
+    st.scale = scale;
+    st.x = Math.round(wrap.clientWidth / 2 - (p.x + (st.nodeW || 220) / 2) * scale);
+    st.y = Math.round(wrap.clientHeight / 2 - (p.y + (st.nodeH || 48) / 2) * scale);
+    applySmSvgTransform();
+    highlightSmSvgPath(nodeId);
+    const node = (st.nodes || []).find(n => n.id === nodeId);
+    if (node) showSmGraphInspector(node);
+}
+
+function updateSmGraphIssuesDropdown(ns, nodes) {
+    const wrap = document.getElementById('sm-graph-issues-wrap');
+    const btn = document.getElementById('sm-graph-issues-btn');
+    const pop = document.getElementById('sm-graph-issues-popover');
+    if (!wrap || !btn || !pop) return;
+    pop.classList.remove('open');
+
+    const meshData = window._currentServiceMeshData || {};
+    const issues = meshData.issues || {};
+    const nsMeta = (meshData.namespace_meta || {})[ns] || {};
+    const items = [];
+
+    // 1. Missing Gateways in this namespace
+    (issues.missing_gateways || []).forEach(m => {
+        if ((m.virtual_service || '').startsWith(ns + '/')) {
+            const shortGw = m.gateway.includes('/') ? m.gateway.split('/').pop() : m.gateway;
+            items.push({
+                severity: 'critical',
+                badge: 'MISSING GW',
+                badgeClass: 'badge-red',
+                title: m.gateway,
+                detail: `Referenced by ${m.virtual_service.split('/').pop()}`,
+                nodeId: `gw:${shortGw}`,
+            });
+        }
+    });
+
+    // 2. Unused Gateways in this namespace
+    (issues.unused_gateways || []).forEach(u => {
+        if (u.startsWith(ns + '/')) {
+            const shortGw = u.split('/').pop();
+            items.push({
+                severity: 'warn',
+                badge: 'UNUSED GW',
+                badgeClass: 'badge-orange',
+                title: shortGw,
+                detail: 'No VirtualService bound to this gateway',
+                nodeId: `gw:${shortGw}`,
+            });
+        }
+    });
+
+    // 3. Sidecar Version Drift in this namespace
+    if (nsMeta.version_drift) {
+        items.push({
+            severity: 'warn',
+            badge: 'SIDECAR DRIFT',
+            badgeClass: 'badge-orange',
+            title: `Running ${(nsMeta.proxy_versions || []).join(', ')}`,
+            detail: `Control Plane expects ${nsMeta.control_plane_version || '-'}`,
+            nodeId: null,
+        });
+    }
+
+    if (!items.length) {
+        wrap.style.display = 'none';
+        return;
+    }
+
+    const hasCritical = items.some(i => i.severity === 'critical');
+    wrap.style.display = 'inline-block';
+    btn.classList.toggle('has-critical', hasCritical);
+    btn.innerHTML = `<i class="fas fa-triangle-exclamation"></i> ${items.length} ${items.length === 1 ? 'Issue' : 'Issues'} <i class="fas fa-chevron-down" style="font-size:0.65rem;"></i>`;
+
+    pop.innerHTML = `
+        <div style="padding:0.5rem 0.75rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; color:var(--text-secondary);">
+            <strong>Detected Issues in ${_smEsc(ns)}</strong>
+            <span>Click to locate</span>
+        </div>
+        ${items.map(it => {
+            const safeNode = it.nodeId ? it.nodeId.replace(/\\/g, '\\\\').replace(/'/g, "\\'") : '';
+            const onClick = it.nodeId ? `onclick="focusSmGraphNode('${safeNode}')"` : '';
+            return `
+            <div class="sm-graph-issue-row" ${onClick}>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem;">
+                    <code style="font-weight:600; color:var(--text-primary);">${_smEsc(it.title)}</code>
+                    <span class="badge ${it.badgeClass}" style="font-size:0.62rem;">${it.badge}</span>
+                </div>
+                <div style="color:var(--text-secondary); font-size:0.72rem;">${_smEsc(it.detail)}</div>
+            </div>`;
+        }).join('')}
+    `;
 }
 
 function showSmGraphInspector(node) {
@@ -7110,6 +7219,10 @@ function renderServiceMeshPage(clusterData, meshData) {
                         </label>
                     </div>
                     <div style="display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;">
+                        <div class="sm-graph-issues-wrap" id="sm-graph-issues-wrap">
+                            <button type="button" class="sm-graph-issues-btn" id="sm-graph-issues-btn" onclick="toggleSmGraphIssues(event)"></button>
+                            <div class="sm-graph-issues-popover" id="sm-graph-issues-popover"></div>
+                        </div>
                         <div style="display:flex; gap:0.65rem; font-size:0.72rem; color:var(--text-secondary); flex-wrap:wrap;">
                             <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#38bdf8; margin-right:4px;"></span>Host</span>
                             <span><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#818cf8; margin-right:4px;"></span>Gateway</span>

@@ -4196,8 +4196,87 @@ async function showNodeDetails(clusterId, name) {
                 </div>` : ''}
             </div>
 
+            <div class="card" style="margin:0 0 0.85rem 0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:0.5rem;">
+                        <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-folder-open" style="margin-right:6px;"></i> Projects (via nodeSelector)</h4>
+                        <span class="badge badge-blue" id="node-matching-projects-badge" style="font-size:0.68rem;">Loading...</span>
+                    </div>
+                    <input type="search" id="node-projects-filter" class="form-input" style="display:none; width:200px; padding:0.25rem 0.55rem; font-size:0.76rem;" placeholder="Filter projects or MAPID..." oninput="filterModalLabels('node-matching-projects-table', this.value)">
+                </div>
+                <div id="node-matching-projects-body" style="max-height:185px; overflow-y:auto;">
+                    <div style="padding:0.75rem; text-align:center; color:var(--text-secondary); font-size:0.8rem;">
+                        <i class="fas fa-circle-notch fa-spin" style="margin-right:6px;"></i> Checking project nodeSelectors...
+                    </div>
+                </div>
+            </div>
+
             ${renderCompactLabelsCard(data.labels, 'node-labels-table')}
         `;
+
+        // Reverse-lookup projects whose openshift.io/node-selector matches this node's labels
+        (async () => {
+            const badgeEl = document.getElementById('node-matching-projects-badge');
+            const bodyEl = document.getElementById('node-matching-projects-body');
+            const filterEl = document.getElementById('node-projects-filter');
+            if (!badgeEl || !bodyEl) return;
+            const esc = v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+            try {
+                const projects = await fetchClusterProjectsCached(clusterId);
+                const fakeNode = { metadata: { labels: data.labels || {} } };
+                const matched = [];
+                for (const proj of projects) {
+                    const rawSel = proj?.metadata?.annotations?.['openshift.io/node-selector'];
+                    const parsed = parseOpenShiftNodeSelector(rawSel);
+                    if (parsed.state === 'active' && nodeMatchesSelector(fakeNode, parsed)) {
+                        matched.push({ proj, rawSel });
+                    }
+                }
+                matched.sort((a, b) => (a.proj.metadata?.name || '').localeCompare(b.proj.metadata?.name || ''));
+                if (!matched.length) {
+                    badgeEl.textContent = 'undefined';
+                    badgeEl.className = 'badge badge-gray';
+                    bodyEl.innerHTML = '<div style="padding:0.65rem 0.9rem; font-size:0.8rem; color:var(--text-secondary); font-family:monospace;">undefined</div>';
+                    return;
+                }
+                badgeEl.textContent = `${matched.length} ${matched.length === 1 ? 'Project' : 'Projects'}`;
+                badgeEl.className = 'badge badge-green';
+                if (filterEl && matched.length > 3) filterEl.style.display = 'block';
+                bodyEl.innerHTML = `
+                    <div id="node-matching-projects-table">
+                        <table class="data-table" style="margin:0; font-size:0.78rem;">
+                            <thead>
+                                <tr>
+                                    <th>Project</th>
+                                    <th>MAPID</th>
+                                    <th>LOB</th>
+                                    <th>Node Selector</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${matched.map(({ proj, rawSel }) => {
+                                    const pName = proj.metadata?.name || '-';
+                                    const safeProj = String(pName).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                                    const mapid = proj.metadata?.labels?.mapid || '';
+                                    const lob = proj.metadata?.labels?.lob || '';
+                                    return `
+                                        <tr data-label="${esc((pName + ' ' + mapid + ' ' + lob + ' ' + rawSel).toLowerCase())}" style="cursor:pointer;" title="Open project details" onclick="closeNodeModal(); showProjectDetails(${clusterId}, '${safeProj}')">
+                                            <td style="font-weight:600; color:var(--accent-color);">${esc(pName)}</td>
+                                            <td>${mapid ? `<code>${esc(mapid)}</code>` : '<span style="color:var(--text-secondary);">-</span>'}</td>
+                                            <td style="color:var(--text-secondary);">${esc(lob || '-')}</td>
+                                            <td style="font-family:monospace; font-size:0.73rem; color:var(--text-secondary);">${esc(rawSel)}</td>
+                                        </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `;
+            } catch (err) {
+                badgeEl.textContent = 'Error';
+                badgeEl.className = 'badge badge-red';
+                bodyEl.innerHTML = `<div style="padding:0.65rem 0.9rem; font-size:0.8rem; color:var(--danger-color);">${esc(err.message)}</div>`;
+            }
+        })();
     } catch (error) {
         body.innerHTML = `<div style="color:var(--danger-color); text-align:center; padding:2rem;"><i class="fas fa-exclamation-triangle fa-2x"></i><br><br>${error.message}</div>`;
     }
@@ -4372,13 +4451,35 @@ async function fetchClusterNodesCached(clusterId) {
     return window._projectModalNodesCache[clusterId].nodes;
 }
 
+async function fetchClusterProjectsCached(clusterId) {
+    window._clusterProjectsCache = window._clusterProjectsCache || {};
+    const entry = window._clusterProjectsCache[clusterId];
+    if (entry && (Date.now() - entry.ts) < 60000) return entry.projects;
+    let url = `/api/dashboard/${clusterId}/resources/projects`;
+    if (window.currentSnapshotTime) url += `?snapshot_time=${window.currentSnapshotTime}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Unable to load cluster projects');
+    const projects = await res.json();
+    window._clusterProjectsCache[clusterId] = { ts: Date.now(), projects: Array.isArray(projects) ? projects : [] };
+    return window._clusterProjectsCache[clusterId].projects;
+}
+
 async function showProjectDetails(clusterId, name) {
     const modal = document.getElementById('project-modal');
     const body = document.getElementById('project-modal-body');
     const titleEl = document.getElementById('project-modal-title');
     if (!modal || !body) return;
 
-    const project = (window._currentResourceItems || []).find(p => p?.metadata?.name === name);
+    let project = (window._currentResourceItems || []).find(p => p?.metadata?.name === name && p?.kind === 'Project');
+    if (!project) {
+        project = (window._currentResourceItems || []).find(p => p?.metadata?.name === name && p?.metadata?.annotations?.['openshift.io/requester'] !== undefined);
+    }
+    if (!project && window._clusterProjectsCache && window._clusterProjectsCache[clusterId]) {
+        project = window._clusterProjectsCache[clusterId].projects.find(p => p?.metadata?.name === name);
+    }
+    if (!project) {
+        project = (window._currentResourceItems || []).find(p => p?.metadata?.name === name);
+    }
     if (!project) return;
 
     if (titleEl) titleEl.textContent = `Project Details — ${name}`;

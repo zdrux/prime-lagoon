@@ -1807,6 +1807,69 @@ def get_resource_trends_diffs(
                     
                     prev_nodes = prev_data.get("nodes", [])
                     curr_nodes = curr_data.get("nodes", [])
+                    timestamp = curr.timestamp.strftime("%Y-%m-%d %H:%M:%S")
+
+                    # If either snapshot was previously compacted to '{}' (no node list stored),
+                    # fall back to MapidLicenseUsage diffs so we never report bogus '+all nodes' or '-' MAPIDs.
+                    missing_nodes = (not prev_nodes and prev.license_count > 0) or (not curr_nodes and curr.license_count > 0)
+                    if missing_nodes:
+                        prev_ts = prev.timestamp.strftime("%Y-%m-%d %H:%M:%S")
+                        prev_mapids = {
+                            m.mapid: m for m in session.exec(
+                                select(MapidLicenseUsage).where(
+                                    MapidLicenseUsage.cluster_id == cid,
+                                    MapidLicenseUsage.timestamp == prev_ts,
+                                )
+                            ).all()
+                        }
+                        curr_mapids = {
+                            m.mapid: m for m in session.exec(
+                                select(MapidLicenseUsage).where(
+                                    MapidLicenseUsage.cluster_id == cid,
+                                    MapidLicenseUsage.timestamp == timestamp,
+                                )
+                            ).all()
+                        }
+                        all_mids = sorted(set(prev_mapids.keys()) | set(curr_mapids.keys()))
+                        for mid in all_mids:
+                            pm = prev_mapids.get(mid)
+                            cm = curr_mapids.get(mid)
+                            p_lic = pm.license_count if pm else 0
+                            c_lic = cm.license_count if cm else 0
+                            lic_delta = c_lic - p_lic
+                            if lic_delta == 0:
+                                continue
+                            p_nodes_cnt = pm.node_count if pm else 0
+                            c_nodes_cnt = cm.node_count if cm else 0
+                            node_delta = c_nodes_cnt - p_nodes_cnt
+                            p_vcpu = pm.total_vcpu if pm else 0.0
+                            c_vcpu = cm.total_vcpu if cm else 0.0
+                            vcpu_delta = int(round(c_vcpu - p_vcpu))
+                            change_type = "ADDED" if lic_delta > 0 else "REMOVED"
+                            node_part = f"{node_delta:+d} node(s)" if node_delta != 0 else "vCPU adjustment"
+                            local_changes.append({
+                                "timestamp": timestamp,
+                                "cluster": c_name,
+                                "type": change_type,
+                                "detail": f"MAPID {mid}: {node_part} ({lic_delta:+d} Lic)",
+                                "vcpu": abs(vcpu_delta) if vcpu_delta != 0 else "-",
+                                "mapid": mid,
+                                "diff": lic_delta,
+                            })
+                        if not local_changes:
+                            net = curr.license_count - prev.license_count
+                            local_changes.append({
+                                "timestamp": timestamp,
+                                "cluster": c_name,
+                                "type": "ADDED" if net > 0 else "REMOVED",
+                                "detail": f"Historical snapshot compacted (net {net:+d} Lic)",
+                                "vcpu": "-",
+                                "mapid": "-",
+                                "diff": net,
+                            })
+                        DIFF_CACHE[cache_key] = local_changes
+                        changes.extend(local_changes)
+                        continue
                     
                     # Calculate licenses to know WHICH nodes are licensed
                     prev_lic = calculate_licenses(prev_nodes, rules, default_include)
@@ -1817,8 +1880,6 @@ def get_resource_trends_diffs(
                     
                     added = curr_licensed_names - prev_licensed_names
                     removed = prev_licensed_names - curr_licensed_names
-                    
-                    timestamp = curr.timestamp.strftime("%Y-%m-%d %H:%M:%S")
 
                     for node_name in added:
                         vcpu = get_vcpu(node_name, curr_nodes)

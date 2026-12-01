@@ -76,6 +76,41 @@ def poll_all_clusters(progress_callback=None):
     except Exception as e:
         logger.error(f"Failed to cleanup old snapshots: {e}")
 
+def _compact_snapshot_data_json(raw_json: str) -> str:
+    """Strip heavy resource blobs while keeping minimal node metadata needed for License Trend diffs."""
+    if not raw_json or len(raw_json) <= 2:
+        return "{}"
+    try:
+        data = json.loads(raw_json)
+    except Exception:
+        return "{}"
+    if not isinstance(data, dict) or data.get("compacted"):
+        return raw_json
+    compact_nodes = []
+    for n in data.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        meta = n.get("metadata") or {}
+        raw_labels = meta.get("labels") or {}
+        kept_labels = {
+            k: v for k, v in raw_labels.items()
+            if not k.startswith("feature.node.kubernetes.io/")
+        }
+        cap = (n.get("status") or {}).get("capacity") or {}
+        compact_nodes.append({
+            "metadata": {
+                "name": meta.get("name"),
+                "labels": kept_labels,
+            },
+            "status": {
+                "capacity": {
+                    "cpu": cap.get("cpu"),
+                }
+            },
+        })
+    return json.dumps({"compacted": True, "nodes": compact_nodes})
+
+
 def cleanup_old_snapshots(session: Session):
     """Deletes snapshots older than the configured retention period."""
     from app.models import AppConfig
@@ -362,21 +397,31 @@ def poll_cluster(
         session.refresh(snapshot)
         logger.info(f"Snapshot saved for {cluster.name}")
 
-        # 4b. Compact older snapshots for this cluster (keep only latest resource blobs;
-        # scalar metrics + LicenseUsage + MapidLicenseUsage remain intact for trends)
+        # 4b. Compact older snapshots for this cluster (strip heavy blobs while keeping minimal
+        # node metadata for License Trends Detailed Change Log)
         if status == "Success" and snapshot.id is not None:
             try:
-                from sqlalchemy import text
-                session.execute(
-                    text(
-                        "UPDATE clustersnapshot "
-                        "SET data_json = '{}', service_mesh_json = NULL, argocd_json = NULL "
-                        "WHERE cluster_id = :cid AND id != :latest_id "
-                        "AND (length(data_json) > 2 OR service_mesh_json IS NOT NULL OR argocd_json IS NOT NULL)"
-                    ),
-                    {"cid": cluster.id, "latest_id": snapshot.id},
-                )
-                session.commit()
+                old_snaps = session.exec(
+                    select(ClusterSnapshot).where(
+                        ClusterSnapshot.cluster_id == cluster.id,
+                        ClusterSnapshot.id != snapshot.id,
+                    )
+                ).all()
+                compacted_any = False
+                for old in old_snaps:
+                    needs_compact = False
+                    if old.service_mesh_json is not None or old.argocd_json is not None:
+                        old.service_mesh_json = None
+                        old.argocd_json = None
+                        needs_compact = True
+                    if old.data_json and len(old.data_json) > 2 and '"compacted": true' not in old.data_json[:40]:
+                        old.data_json = _compact_snapshot_data_json(old.data_json)
+                        needs_compact = True
+                    if needs_compact:
+                        session.add(old)
+                        compacted_any = True
+                if compacted_any:
+                    session.commit()
             except Exception as compact_err:
                 logger.warning(f"Failed to compact prior snapshot blobs for {cluster.name}: {compact_err}")
 

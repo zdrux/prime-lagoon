@@ -13,51 +13,64 @@
 {% if cpu_tab %}
 {% include "namespace_cpu_report.html" %}
 {% else %}
-<div class="page-header">
-    <div>
-        <h1 class="page-title">Reports &amp; Custom Queries</h1>
-        <p style="opacity:0.65; margin:0.25rem 0 0;">Run reusable K8s API, RBAC, and Thanos/PromQL queries against selected clusters.</p>
-    </div>
-    <div class="report-header-actions">
-        <div class="report-menu">
-            <button class="btn btn-secondary report-menu-toggle" type="button" aria-expanded="false" aria-controls="template-menu" onclick="toggleReportMenu('template-menu', this, event)">
-                <i class="fas fa-layer-group"></i> Saved Templates
-                <span id="template-count" class="badge badge-blue">0</span>
-                <i class="fas fa-chevron-down report-menu-chevron"></i>
-            </button>
-            <div id="template-menu" class="report-menu-panel" onclick="event.stopPropagation()">
-                <div class="report-menu-heading">Saved Templates</div>
-                <div id="template-list" class="report-card-list"><div class="report-empty">Loading templates…</div></div>
-            </div>
+<div id="reports-hub-view">
+    <div class="page-header" style="margin-bottom: 1.25rem;">
+        <div>
+            <h1 class="page-title">Reports</h1>
+            <p style="opacity:0.65; margin:0.25rem 0 0;">Run reusable K8s API, RBAC, and Thanos/PromQL queries against selected clusters.</p>
         </div>
-        <div class="report-menu">
-            <button class="btn btn-secondary report-menu-toggle" type="button" aria-expanded="false" aria-controls="run-menu" onclick="toggleReportMenu('run-menu', this, event)">
-                <i class="fas fa-clock-rotate-left"></i> Recent Runs
-                <i class="fas fa-chevron-down report-menu-chevron"></i>
+        <div class="report-header-actions">
+            {% if user and user.is_admin %}
+            <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()">
+                <i class="fas fa-plus"></i> New Report
             </button>
-            <div id="run-menu" class="report-menu-panel" onclick="event.stopPropagation()">
-                <div class="report-menu-heading">
-                    <span>Recent Runs</span>
-                    <button class="report-menu-refresh" type="button" onclick="loadReportData()" title="Refresh recent runs" aria-label="Refresh recent runs"><i class="fas fa-rotate"></i></button>
-                </div>
-                <div id="run-list" class="report-card-list"><div class="report-empty">Loading runs…</div></div>
-            </div>
+            {% endif %}
         </div>
-        {% if user and user.is_admin %}
-        <button class="btn btn-secondary report-header-button" onclick="openReportWizard()"><i class="fas fa-user-shield"></i> New RBAC Report</button>
-        <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()"><i class="fas fa-plus"></i> New Custom Query</button>
-        {% endif %}
     </div>
+
+    <!-- Reports Catalog Grid -->
+    <section id="report-catalog-section" class="report-catalog-grid"></section>
+
+    <!-- Global Recent Runs Table -->
+    <section class="card" style="padding:0; overflow:hidden; margin-top:1.25rem;">
+        <div class="resource-header" style="padding:0.75rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+            <div style="font-weight:700; font-size:0.95rem;">
+                <i class="fas fa-clock-rotate-left" style="color:var(--accent-color); margin-right:6px;"></i> Recent Runs
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadReportData()" title="Refresh recent runs">
+                <i class="fas fa-rotate"></i> Refresh
+            </button>
+        </div>
+        <div class="table-container">
+            <table class="data-table" id="recent-runs-table">
+                <thead>
+                    <tr>
+                        <th>Report</th>
+                        <th>Engine</th>
+                        <th>Requested By</th>
+                        <th>Run Time</th>
+                        <th>Clusters</th>
+                        <th>Rows</th>
+                        <th>Status</th>
+                        <th style="text-align:right;">Results</th>
+                    </tr>
+                </thead>
+                <tbody id="recent-runs-tbody">
+                    <tr><td colspan="8" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">Loading recent runs…</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
 </div>
 
-<!-- Reports Catalog Grid (Visible landing cards) -->
-<section id="report-catalog-section" class="report-catalog-grid"></section>
-
 <section id="report-results-card" class="card" style="display:none; margin-top:0;">
-    <div class="reports-panel-header" style="gap:1rem; flex-wrap:wrap;">
-        <div style="flex:1; min-width:260px;">
+    <div class="reports-panel-header" style="gap:0.85rem; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeReportResults()">
+            <i class="fas fa-arrow-left"></i> Back to Reports
+        </button>
+        <div style="flex:1; min-width:220px;">
             <div id="result-title" style="font-weight:700;">Report Results</div>
-            <div id="result-meta" style="font-size:0.78rem; opacity:0.65; margin-top:0.2rem;"></div>
+            <div id="result-meta" style="font-size:0.78rem; opacity:0.65; margin-top:0.15rem;"></div>
         </div>
         <input id="result-search" class="form-input" style="width:250px; padding:0.4rem;" placeholder="Filter results…" oninput="resultPage = 1; renderResultRows()">
         <label class="report-clear-toggle" title="Exclude rows whose finding is CLEAR">
@@ -297,7 +310,13 @@
         return String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
     }
     function lines(value) { return value.split(/\r?\n/).map(v => v.trim()).filter(Boolean); }
-    function formatDate(value) { return value ? new Date(value.endsWith?.('Z') ? value : value + 'Z').toLocaleString() : '-'; }
+    function formatDate(value) {
+        if (!value) return '-';
+        const s = String(value).trim();
+        const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s);
+        const dt = new Date(hasTz ? s : s + 'Z');
+        return Number.isNaN(dt.getTime()) ? s : dt.toLocaleString();
+    }
     function findingClass(finding) {
         if (finding === 'CLEAR') return 'finding-clear';
         if (finding === 'NONMATCHING_USER') return 'finding-fail';
@@ -352,24 +371,7 @@
     }
 
     function renderTemplates() {
-        document.getElementById('template-count').innerText = reportTemplates.length;
-        const list = document.getElementById('template-list');
         const isAdmin = Boolean(window.isAdmin);
-        if (!reportTemplates.length) {
-            list.innerHTML = '<div class="report-empty">No saved templates yet.</div>';
-        } else {
-            list.innerHTML = reportTemplates.map(t => `
-                <div class="report-card">
-                    <div class="report-card-main">
-                        <div class="report-card-title">${escapeHtml(t.name)}</div>
-                        <div class="report-card-meta">${templateSummary(t)}</div>
-                    </div>
-                    <button class="btn btn-primary btn-sm" onclick="runOrOpenTemplate(${t.id})"><i class="fas fa-play"></i> Run</button>
-                    ${isAdmin ? `<button class="btn btn-secondary btn-sm" onclick="editTemplate(${t.id})" title="Edit"><i class="fas fa-edit"></i></button><button class="btn btn-danger btn-sm" onclick="archiveTemplate(${t.id})" title="Delete"><i class="fas fa-trash"></i></button>` : ''}
-                </div>`).join('');
-        }
-
-        // Render visible Reports Catalog Grid
         const catalog = document.getElementById('report-catalog-section');
         if (!catalog) return;
         const builtInCpuCard = `
@@ -435,15 +437,31 @@
     }
 
     function renderRuns() {
-        const list = document.getElementById('run-list');
-        if (!reportRuns.length) { list.innerHTML = '<div class="report-empty">No reports have been run.</div>'; return; }
-        list.innerHTML = reportRuns.map(run => `
-            <div class="report-card" style="cursor:pointer;" onclick="showReportRun(${run.id})">
-                <div class="report-card-main">
-                    <div class="report-card-title">${escapeHtml(run.template_name)}</div>
-                    <div class="report-card-meta">${escapeHtml(run.requested_by)} · ${formatDate(run.created_at)}${run.summary ? ` · ${run.summary.row_count || 0} row(s)` : ''}</div>
-                </div>${statusBadge(run.status)}
-            </div>`).join('');
+        const tbody = document.getElementById('recent-runs-tbody');
+        if (!tbody) return;
+        if (!reportRuns.length) {
+            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">No reports have been run yet.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = reportRuns.map(run => `
+            <tr style="cursor:pointer;" onclick="showReportRun(${run.id})">
+                <td style="font-weight:600; color:var(--accent-color);">${escapeHtml(run.template_name)}</td>
+                <td>${reportTypeBadge(run.report_type)}</td>
+                <td style="color:var(--text-secondary);">${escapeHtml(run.requested_by)}</td>
+                <td style="font-family:monospace; font-size:0.78rem; color:var(--text-secondary); white-space:nowrap;">${formatDate(run.created_at)}</td>
+                <td style="font-family:monospace;">${run.summary ? `${run.summary.completed_clusters ?? '-'}/${run.summary.cluster_count ?? '-'}` : '-'}</td>
+                <td style="font-family:monospace;">${run.summary ? (run.summary.row_count ?? 0) : '-'}</td>
+                <td>${statusBadge(run.status)}</td>
+                <td style="text-align:right;"><span class="btn-icon" title="Open results"><i class="fas fa-chevron-right"></i></span></td>
+            </tr>`).join('');
+    }
+
+    function closeReportResults() {
+        if (runPollTimer) clearTimeout(runPollTimer);
+        activeRunId = null;
+        document.getElementById('report-results-card').style.display = 'none';
+        const hub = document.getElementById('reports-hub-view');
+        if (hub) hub.style.display = 'block';
     }
 
     function defaultConfig() {
@@ -606,6 +624,8 @@
         if (!runRes.ok || !resultRes.ok) { alert('Unable to load report run.'); return; }
         activeRun = await runRes.json(); activeResultRows = await resultRes.json();
         resultPage = 1;
+        const hub = document.getElementById('reports-hub-view');
+        if (hub) hub.style.display = 'none';
         document.getElementById('report-results-card').style.display = 'block';
         document.getElementById('result-title').innerText = activeRun.template_name;
         document.getElementById('result-meta').innerText = `${activeRun.status} · requested by ${activeRun.requested_by} · ${formatDate(activeRun.created_at)}`;
@@ -672,8 +692,8 @@
     }
 
     loadReportData().catch(error => {
-        document.getElementById('template-list').innerHTML = `<div class="report-empty" style="color:var(--danger-color);">${escapeHtml(error.message)}</div>`;
-        document.getElementById('run-list').innerHTML = `<div class="report-empty" style="color:var(--danger-color);">${escapeHtml(error.message)}</div>`;
+        const tbody = document.getElementById('recent-runs-tbody');
+        if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--danger-color); padding:1.5rem;">${escapeHtml(error.message)}</td></tr>`;
     });
     document.addEventListener('click', closeReportMenus);
     document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); } });
@@ -760,7 +780,7 @@
         </div>
         <div class="modal-body" style="padding:1.25rem 1.5rem;">
             <input type="hidden" id="cq-id">
-            <div class="engine-selector-grid" style="grid-template-columns:1fr 1fr;">
+            <div class="engine-selector-grid">
                 <button type="button" class="engine-option active" data-engine="k8s_resource_query" onclick="setCustomQueryEngine('k8s_resource_query')">
                     <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-cubes" style="color:var(--accent-color); margin-right:6px;"></i> K8s API Query</div>
                     <div style="font-size:0.78rem; color:var(--text-secondary);">Fetch live OpenShift resources, filter by field path, and extract columns.</div>
@@ -768,6 +788,10 @@
                 <button type="button" class="engine-option" data-engine="thanos_promql_query" onclick="setCustomQueryEngine('thanos_promql_query')">
                     <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-fire-flame-curved" style="color:#a855f7; margin-right:6px;"></i> Thanos / PromQL</div>
                     <div style="font-size:0.78rem; color:var(--text-secondary);">Execute an instant PromQL query against each cluster's Thanos API.</div>
+                </button>
+                <button type="button" class="engine-option" data-engine="rbac_access_membership" onclick="closeCustomQueryBuilder(); openReportWizard();">
+                    <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-user-shield" style="color:var(--warning-color); margin-right:6px;"></i> RBAC Access</div>
+                    <div style="font-size:0.78rem; color:var(--text-secondary);">Join RoleBindings, ClusterRoleBindings &amp; Groups for access audits.</div>
                 </button>
             </div>
 

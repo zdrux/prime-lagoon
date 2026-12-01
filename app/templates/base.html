@@ -95,9 +95,15 @@
                 {% endif %}
 
                 <!-- SYSTEM -->
-                {% if access.get('admin', user.is_operator if user else false) or (user and user.is_admin) %}
+                {% if access.get('admin', user.is_operator if user else false) or (user and (user.is_admin or user.is_operator)) %}
                 <div class="nav-section">
                     <div class="nav-section-label">System</div>
+                    {% if user and (user.is_admin or user.is_operator) %}
+                    <a href="/tools" class="nav-rail-link {% if page == 'tools' %}active{% endif %}">
+                        <i class="fas fa-wrench"></i>
+                        <span class="nav-label">Tools</span>
+                    </a>
+                    {% endif %}
                     {% if access.get('admin', user.is_operator if user else false) %}
                     <a href="/admin?tab=clusters" class="nav-rail-link {% if page == 'admin' or page == 'settings_db_stats' %}active{% endif %}">
                         <i class="fas fa-sliders"></i>
@@ -156,6 +162,8 @@
                     <span>Governance</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Reports</span>
                     {% elif page == 'mapid_mappings' %}
                     <span>Governance</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">MAPID Mappings</span>
+                    {% elif page == 'tools' %}
+                    <span>System</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Tools</span>
                     {% elif page == 'admin' or page == 'settings_db_stats' %}
                     <span>System</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Cluster Config</span>
                     {% elif page and page.startswith('settings_') %}

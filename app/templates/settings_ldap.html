@@ -83,6 +83,33 @@
     </div>
 </div>
 
+<!-- Additional LDAP Search Domains (Tools) -->
+<div class="card fade-in" style="max-width: 800px; margin-top: 1.5rem;">
+    <div class="resource-header"
+        style="padding:1rem; border-bottom:1px solid var(--border-color); font-weight:700; display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+        <div>
+            <i class="fas fa-sitemap" style="margin-right:0.5rem; color:var(--accent-color);"></i> Additional Search Domains <span class="badge badge-blue" style="font-size:0.7rem; margin-left:6px;">Tools</span>
+            <div style="font-size:0.78rem; font-weight:400; color:var(--text-secondary); margin-top:0.2rem;">
+                Configure secondary LDAP/AD directories available on the <strong>System → Tools → LDAP Lookup</strong> page (the Primary LDAP above is included automatically).
+            </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="addExtraLdapDomainRow()">
+            <i class="fas fa-plus"></i> Add Domain
+        </button>
+    </div>
+    <div style="padding:1.25rem 1.5rem;">
+        <div id="extra-ldap-domains-list" style="display:flex; flex-direction:column; gap:0.85rem;">
+            <div style="text-align:center; color:var(--text-secondary); font-size:0.85rem;">Loading domains...</div>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1.1rem; padding-top:0.9rem; border-top:1px solid var(--border-color);">
+            <span id="extra-domains-status" style="font-size:0.84rem;"></span>
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveExtraLdapDomains()">
+                <i class="fas fa-save"></i> Save Search Domains
+            </button>
+        </div>
+    </div>
+</div>
+
 <!-- LDAP Test Modal -->
 <div id="test-modal" class="modal">
     <div class="modal-content" style="max-width:400px;">
@@ -284,5 +311,126 @@
             btn.innerHTML = 'Verify Auth';
         }
     }
+
+    let _extraDomains = [];
+
+    function escapeLdapAttr(v) {
+        return String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+    }
+
+    function renderExtraLdapDomains() {
+        const container = document.getElementById('extra-ldap-domains-list');
+        if (!container) return;
+        if (!_extraDomains.length) {
+            container.innerHTML = '<div style="text-align:center; padding:1rem; color:var(--text-secondary); font-size:0.84rem; border:1px dashed var(--border-color); border-radius:8px;">No additional search domains configured. Click <strong>+ Add Domain</strong> to add one.</div>';
+            return;
+        }
+        container.innerHTML = _extraDomains.map((d, idx) => `
+            <div class="card" style="margin:0; padding:0.9rem 1rem; background:rgba(15,23,42,0.55); border-radius:8px;" data-domain-idx="${idx}">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                    <strong style="font-size:0.86rem; color:var(--accent-color);">Domain #${idx + 1}</strong>
+                    <button type="button" class="btn btn-danger btn-sm" style="padding:0.2rem 0.5rem;" onclick="removeExtraLdapDomain(${idx})" title="Remove domain">
+                        <i class="fas fa-trash"></i>
+                    </button>
+                </div>
+                <div style="display:grid; grid-template-columns: 1.2fr 1.5fr 0.6fr; gap:0.65rem; margin-bottom:0.65rem;">
+                    <div>
+                        <label class="form-label" style="font-size:0.75rem;">Display Name</label>
+                        <input type="text" class="form-input extra-dom-name" style="padding:0.38rem 0.6rem; font-size:0.82rem;" value="${escapeLdapAttr(d.name)}" placeholder="e.g. Admin Forest">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:0.75rem;">LDAP Hostname</label>
+                        <input type="text" class="form-input extra-dom-host" style="padding:0.38rem 0.6rem; font-size:0.82rem;" value="${escapeLdapAttr(d.host)}" placeholder="ldap2.example.corp">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:0.75rem;">Port</label>
+                        <input type="number" class="form-input extra-dom-port" style="padding:0.38rem 0.6rem; font-size:0.82rem;" value="${escapeLdapAttr(d.port || 636)}">
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns: 1fr 1fr 1.5fr auto; gap:0.65rem; align-items:end;">
+                    <div>
+                        <label class="form-label" style="font-size:0.75rem;">Auth Type</label>
+                        <select class="form-input extra-dom-auth" style="padding:0.38rem 0.6rem; font-size:0.82rem;">
+                            <option value="SIMPLE" ${(d.auth_type || 'SIMPLE') === 'SIMPLE' ? 'selected' : ''}>Simple Bind</option>
+                            <option value="NTLM" ${d.auth_type === 'NTLM' ? 'selected' : ''}>NTLM</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:0.75rem;">Domain Prefix</label>
+                        <input type="text" class="form-input extra-dom-prefix" style="padding:0.38rem 0.6rem; font-size:0.82rem;" value="${escapeLdapAttr(d.domain_prefix || '')}" placeholder="e.g. ADM">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:0.75rem;">Search Base DN (Optional)</label>
+                        <input type="text" class="form-input extra-dom-base" style="padding:0.38rem 0.6rem; font-size:0.82rem;" value="${escapeLdapAttr(d.search_base || '')}" placeholder="Auto-detected if blank">
+                    </div>
+                    <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.8rem; cursor:pointer; padding-bottom:0.45rem;">
+                        <input type="checkbox" class="extra-dom-ssl" ${d.use_ssl ? 'checked' : ''}> LDAPS
+                    </label>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function syncExtraDomainsFromDom() {
+        const rows = document.querySelectorAll('#extra-ldap-domains-list [data-domain-idx]');
+        rows.forEach((row, idx) => {
+            if (!_extraDomains[idx]) return;
+            _extraDomains[idx] = {
+                id: _extraDomains[idx].id || null,
+                name: row.querySelector('.extra-dom-name').value.trim(),
+                host: row.querySelector('.extra-dom-host').value.trim(),
+                port: parseInt(row.querySelector('.extra-dom-port').value, 10) || 389,
+                auth_type: row.querySelector('.extra-dom-auth').value,
+                domain_prefix: row.querySelector('.extra-dom-prefix').value.trim(),
+                search_base: row.querySelector('.extra-dom-base').value.trim(),
+                use_ssl: row.querySelector('.extra-dom-ssl').checked,
+            };
+        });
+    }
+
+    function addExtraLdapDomainRow() {
+        syncExtraDomainsFromDom();
+        _extraDomains.push({ id: null, name: '', host: '', port: 636, use_ssl: true, auth_type: 'SIMPLE', domain_prefix: '', search_base: '' });
+        renderExtraLdapDomains();
+    }
+
+    function removeExtraLdapDomain(idx) {
+        syncExtraDomainsFromDom();
+        _extraDomains.splice(idx, 1);
+        renderExtraLdapDomains();
+    }
+
+    async function loadExtraLdapDomains() {
+        try {
+            const res = await fetch('/api/tools/ldap/domains');
+            if (!res.ok) return;
+            const all = await res.json();
+            _extraDomains = all.filter(d => !d.is_primary);
+            renderExtraLdapDomains();
+        } catch (_) {}
+    }
+
+    async function saveExtraLdapDomains() {
+        syncExtraDomainsFromDom();
+        const statusEl = document.getElementById('extra-domains-status');
+        statusEl.textContent = 'Saving...';
+        statusEl.style.color = 'var(--text-secondary)';
+        try {
+            const res = await fetch('/api/tools/ldap/domains', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ domains: _extraDomains.filter(d => d.host) })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Failed to save');
+            _extraDomains = data.domains || [];
+            renderExtraLdapDomains();
+            statusEl.innerHTML = '<span style="color:var(--success-color);"><i class="fas fa-check"></i> Saved!</span>';
+        } catch (e) {
+            statusEl.innerHTML = `<span style="color:var(--danger-color);"><i class="fas fa-times"></i> ${escapeLdapAttr(e.message)}</span>`;
+        }
+    }
+
+    loadExtraLdapDomains();
 </script>
 {% endblock %}

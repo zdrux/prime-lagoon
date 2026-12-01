@@ -1,0 +1,514 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="ocp-tab-bar" role="navigation" aria-label="Tools sections">
+    <a href="/tools" class="ocp-tab-btn active" aria-current="page">
+        <i class="fas fa-address-book"></i> LDAP Lookup
+    </a>
+</div>
+
+<div class="page-header" style="margin-bottom: 1rem;">
+    <div>
+        <h1 class="page-title">LDAP Lookup</h1>
+        <p style="opacity:0.65; margin:0.25rem 0 0; font-size:0.88rem;">
+            Search directory users, groups, and group memberships across configured LDAP domains.
+        </p>
+    </div>
+    {% if user and user.is_admin %}
+    <a href="/settings/ldap" class="btn btn-secondary btn-sm">
+        <i class="fas fa-cog"></i> Manage Domains
+    </a>
+    {% endif %}
+</div>
+
+<!-- Connection & Search Toolbar -->
+<div class="card fade-in" style="padding: 1rem 1.15rem; margin-bottom: 1rem;">
+    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.75rem; padding-bottom:0.85rem; margin-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+        <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
+            <label for="ldap-domain-select" style="font-size:0.8rem; color:var(--text-secondary); font-weight:600;">Domain:</label>
+            <select id="ldap-domain-select" class="form-input" style="width:auto; min-width:220px; padding:0.38rem 0.65rem; font-size:0.84rem;" onchange="onLdapDomainChange()"></select>
+            <span id="ldap-conn-badge" class="badge badge-gray" style="font-size:0.74rem;">Not Connected</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+            <button type="button" id="ldap-connect-btn" class="btn btn-primary btn-sm" onclick="openLdapConnectModal()">
+                <i class="fas fa-plug"></i> Connect
+            </button>
+            <button type="button" id="ldap-disconnect-btn" class="btn btn-secondary btn-sm" style="display:none;" onclick="disconnectActiveLdap()">
+                <i class="fas fa-unlink"></i> Disconnect
+            </button>
+        </div>
+    </div>
+
+    <form id="ldap-search-form" onsubmit="event.preventDefault(); runLdapSearch();" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.65rem;">
+        <div style="position:relative; flex:1; min-width:260px;">
+            <i class="fas fa-search" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:var(--text-secondary); font-size:0.85rem;"></i>
+            <input type="search" id="ldap-search-input" class="form-input" style="padding-left:2.1rem;" placeholder="Search by username, full name, email, or group name (min 2 chars)..." disabled>
+        </div>
+        <div style="display:flex; gap:0.25rem;" role="group" aria-label="Search scope">
+            <button type="button" class="filter-btn ldap-mode-btn active" data-mode="all" onclick="setLdapSearchMode('all', this)">All</button>
+            <button type="button" class="filter-btn ldap-mode-btn" data-mode="users" onclick="setLdapSearchMode('users', this)">Users</button>
+            <button type="button" class="filter-btn ldap-mode-btn" data-mode="groups" onclick="setLdapSearchMode('groups', this)">Groups</button>
+        </div>
+        <button type="submit" id="ldap-search-btn" class="btn btn-primary" disabled>
+            <i class="fas fa-search"></i> Search
+        </button>
+    </form>
+    <div id="ldap-search-status" style="margin-top:0.6rem; font-size:0.8rem; color:var(--text-secondary); min-height:1rem;"></div>
+</div>
+
+<!-- Results Area -->
+<div id="ldap-results-container" style="display:none; flex-direction:column; gap:1rem;">
+    <!-- Groups Results -->
+    <div id="ldap-groups-card" class="card" style="padding:0; overflow:hidden; margin:0;">
+        <div style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:0.9rem;"><i class="fas fa-users" style="color:var(--accent-color); margin-right:6px;"></i> Groups</strong>
+            <span class="badge badge-blue" id="ldap-groups-count" style="font-size:0.72rem;">0</span>
+        </div>
+        <div class="table-container">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Group Name</th>
+                        <th>Description</th>
+                        <th>Email</th>
+                        <th style="text-align:right;">Members</th>
+                    </tr>
+                </thead>
+                <tbody id="ldap-groups-tbody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Users Results -->
+    <div id="ldap-users-card" class="card" style="padding:0; overflow:hidden; margin:0;">
+        <div style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:0.9rem;"><i class="fas fa-user" style="color:var(--accent-color); margin-right:6px;"></i> Users</strong>
+            <span class="badge badge-blue" id="ldap-users-count" style="font-size:0.72rem;">0</span>
+        </div>
+        <div class="table-container">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Login ID</th>
+                        <th>Full Name</th>
+                        <th>Email</th>
+                        <th>Title</th>
+                        <th>Department</th>
+                    </tr>
+                </thead>
+                <tbody id="ldap-users-tbody"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Connect to LDAP Modal -->
+<div id="ldap-connect-modal" class="modal" onclick="if(event.target===this) closeLdapConnectModal()">
+    <div class="modal-content" style="max-width:440px; width:92vw;">
+        <div class="modal-header" style="padding-bottom:0.8rem; border-bottom:1px solid var(--border-color);">
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-plug" style="color:var(--accent-color); margin-right:8px;"></i> Connect to LDAP</h3>
+            <span class="close-btn" onclick="closeLdapConnectModal()">&times;</span>
+        </div>
+        <form onsubmit="event.preventDefault(); submitLdapConnect();">
+            <div class="modal-body" style="padding:0;">
+                <p id="ldap-connect-domain-info" style="font-size:0.82rem; color:var(--text-secondary); margin:0 0 0.85rem;"></p>
+                <div class="form-group">
+                    <label class="form-label">Username</label>
+                    <input type="text" id="ldap-bind-user" class="form-input" placeholder="e.g. jdoe" autocomplete="username" required>
+                </div>
+                <div class="form-group" style="margin-bottom:0.65rem;">
+                    <label class="form-label">Password</label>
+                    <input type="password" id="ldap-bind-pass" class="form-input" placeholder="••••••••" autocomplete="current-password" required>
+                </div>
+                <div style="font-size:0.75rem; color:var(--text-secondary); background:rgba(15,23,42,0.55); border:1px solid var(--border-color); border-radius:6px; padding:0.55rem 0.7rem;">
+                    <i class="fas fa-shield-halved" style="color:var(--accent-color); margin-right:5px;"></i>
+                    Credentials are encrypted in server RAM only and automatically expire after <strong>30 minutes</strong> (or immediately on Disconnect / Logout).
+                </div>
+                <div id="ldap-connect-error" style="display:none; margin-top:0.65rem; font-size:0.82rem; color:var(--danger-color);"></div>
+            </div>
+            <div class="modal-footer" style="padding:0.85rem 0 0; margin-top:0.85rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.5rem;">
+                <button type="button" class="btn btn-secondary" onclick="closeLdapConnectModal()">Cancel</button>
+                <button type="submit" id="ldap-connect-submit" class="btn btn-primary"><i class="fas fa-plug"></i> Connect</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Group Members / User Details Modal -->
+<div id="ldap-detail-modal" class="modal" onclick="if(event.target===this) closeLdapDetailModal()">
+    <div class="modal-content" style="max-width:920px; width:94vw;">
+        <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+            <h3 id="ldap-detail-title" style="margin:0; font-size:1.02rem;">Directory Details</h3>
+            <span class="close-btn" onclick="closeLdapDetailModal()">&times;</span>
+        </div>
+        <div class="modal-body" id="ldap-detail-body" style="padding:0;"></div>
+        <div class="modal-footer" style="padding:0.85rem 0 0; margin-top:0.85rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.5rem;">
+            <button type="button" class="btn btn-secondary" onclick="closeLdapDetailModal()">Close</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    let _ldapDomains = [];
+    let _ldapSearchMode = 'all';
+    let _ldapCountdownTimer = null;
+
+    function escLdap(v) {
+        return String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+    }
+
+    function activeDomain() {
+        const sel = document.getElementById('ldap-domain-select');
+        if (!sel) return null;
+        return _ldapDomains.find(d => d.id === sel.value) || null;
+    }
+
+    function formatMinsLeft(seconds) {
+        if (!seconds || seconds <= 0) return 'expired';
+        const mins = Math.ceil(seconds / 60);
+        return `${mins}m left`;
+    }
+
+    function updateConnectionUI() {
+        const dom = activeDomain();
+        const badge = document.getElementById('ldap-conn-badge');
+        const connectBtn = document.getElementById('ldap-connect-btn');
+        const disconnectBtn = document.getElementById('ldap-disconnect-btn');
+        const searchInput = document.getElementById('ldap-search-input');
+        const searchBtn = document.getElementById('ldap-search-btn');
+
+        if (!dom) {
+            badge.className = 'badge badge-gray';
+            badge.textContent = 'No Domains Configured';
+            connectBtn.disabled = true;
+            disconnectBtn.style.display = 'none';
+            searchInput.disabled = true;
+            searchBtn.disabled = true;
+            return;
+        }
+        connectBtn.disabled = false;
+        const st = dom.session || {};
+        if (st.connected && st.expires_in_seconds > 0) {
+            badge.className = 'badge badge-green';
+            badge.innerHTML = `<i class="fas fa-circle" style="font-size:0.45rem; margin-right:5px;"></i> Connected as ${escLdap(st.bind_user)} · ${formatMinsLeft(st.expires_in_seconds)}`;
+            connectBtn.innerHTML = '<i class="fas fa-sync"></i> Reconnect';
+            connectBtn.className = 'btn btn-secondary btn-sm';
+            disconnectBtn.style.display = 'inline-flex';
+            searchInput.disabled = false;
+            searchBtn.disabled = false;
+        } else {
+            badge.className = 'badge badge-gray';
+            badge.textContent = 'Not Connected';
+            connectBtn.innerHTML = '<i class="fas fa-plug"></i> Connect';
+            connectBtn.className = 'btn btn-primary btn-sm';
+            disconnectBtn.style.display = 'none';
+            searchInput.disabled = true;
+            searchBtn.disabled = true;
+        }
+    }
+
+    async function loadLdapDomains(preserveId = null) {
+        const sel = document.getElementById('ldap-domain-select');
+        const currentId = preserveId || (sel ? sel.value : null);
+        try {
+            const res = await fetch('/api/tools/ldap/domains');
+            if (!res.ok) throw new Error('Unable to load LDAP domains');
+            _ldapDomains = await res.json();
+            if (!_ldapDomains.length) {
+                sel.innerHTML = '<option value="">No LDAP domains configured</option>';
+            } else {
+                sel.innerHTML = _ldapDomains.map(d => `<option value="${escLdap(d.id)}">${escLdap(d.name)} (${escLdap(d.host)})</option>`).join('');
+                if (currentId && _ldapDomains.some(d => d.id === currentId)) sel.value = currentId;
+            }
+            updateConnectionUI();
+            if (_ldapCountdownTimer) clearInterval(_ldapCountdownTimer);
+            _ldapCountdownTimer = setInterval(() => {
+                _ldapDomains.forEach(d => {
+                    if (d.session && d.session.connected && d.session.expires_in_seconds > 0) {
+                        d.session.expires_in_seconds = Math.max(0, d.session.expires_in_seconds - 15);
+                        if (d.session.expires_in_seconds === 0) d.session.connected = false;
+                    }
+                });
+                updateConnectionUI();
+            }, 15000);
+        } catch (e) {
+            document.getElementById('ldap-search-status').innerHTML = `<span style="color:var(--danger-color);">${escLdap(e.message)}</span>`;
+        }
+    }
+
+    function onLdapDomainChange() {
+        updateConnectionUI();
+        document.getElementById('ldap-results-container').style.display = 'none';
+        document.getElementById('ldap-search-status').textContent = '';
+    }
+
+    function openLdapConnectModal() {
+        const dom = activeDomain();
+        if (!dom) return;
+        document.getElementById('ldap-connect-domain-info').innerHTML = `Target: <strong>${escLdap(dom.name)}</strong> (<code>${escLdap(dom.host)}:${dom.port}</code>${dom.use_ssl ? ' · LDAPS' : ''})`;
+        const userEl = document.getElementById('ldap-bind-user');
+        if (!userEl.value) userEl.value = dom.session?.bind_user || {{ (user.username if user else '') | tojson }};
+        document.getElementById('ldap-bind-pass').value = '';
+        document.getElementById('ldap-connect-error').style.display = 'none';
+        document.getElementById('ldap-connect-modal').classList.add('open');
+        setTimeout(() => document.getElementById('ldap-bind-pass').focus(), 60);
+    }
+
+    function closeLdapConnectModal() {
+        document.getElementById('ldap-connect-modal').classList.remove('open');
+    }
+
+    async function submitLdapConnect() {
+        const dom = activeDomain();
+        if (!dom) return;
+        const btn = document.getElementById('ldap-connect-submit');
+        const errEl = document.getElementById('ldap-connect-error');
+        errEl.style.display = 'none';
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Connecting...';
+        try {
+            const res = await fetch('/api/tools/ldap/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    domain_id: dom.id,
+                    username: document.getElementById('ldap-bind-user').value.trim(),
+                    password: document.getElementById('ldap-bind-pass').value,
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Authentication failed');
+            dom.session = data;
+            closeLdapConnectModal();
+            updateConnectionUI();
+            if (typeof showGlobalToast === 'function') showGlobalToast(`Connected to ${dom.name} for 30 minutes`);
+            setTimeout(() => document.getElementById('ldap-search-input').focus(), 80);
+        } catch (e) {
+            errEl.textContent = e.message;
+            errEl.style.display = 'block';
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-plug"></i> Connect';
+            document.getElementById('ldap-bind-pass').value = '';
+        }
+    }
+
+    async function disconnectActiveLdap() {
+        const dom = activeDomain();
+        if (!dom) return;
+        await fetch('/api/tools/ldap/disconnect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ domain_id: dom.id })
+        });
+        dom.session = { connected: false, domain_id: dom.id, bind_user: null, expires_in_seconds: 0 };
+        updateConnectionUI();
+        document.getElementById('ldap-results-container').style.display = 'none';
+        document.getElementById('ldap-search-status').textContent = 'Disconnected. Credentials cleared from server memory.';
+    }
+
+    function setLdapSearchMode(mode, btn) {
+        _ldapSearchMode = mode;
+        document.querySelectorAll('.ldap-mode-btn').forEach(b => b.classList.remove('active'));
+        if (btn) btn.classList.add('active');
+        if (document.getElementById('ldap-search-input').value.trim().length >= 2) runLdapSearch();
+    }
+
+    async function runLdapSearch() {
+        const dom = activeDomain();
+        const q = document.getElementById('ldap-search-input').value.trim();
+        const statusEl = document.getElementById('ldap-search-status');
+        if (!dom || !dom.session?.connected) { openLdapConnectModal(); return; }
+        if (q.length < 2) { statusEl.textContent = 'Enter at least 2 characters to search.'; return; }
+
+        statusEl.innerHTML = '<i class="fas fa-circle-notch fa-spin" style="margin-right:6px; color:var(--accent-color);"></i> Searching directory...';
+        try {
+            const res = await fetch(`/api/tools/ldap/search?domain_id=${encodeURIComponent(dom.id)}&q=${encodeURIComponent(q)}&mode=${encodeURIComponent(_ldapSearchMode)}`);
+            const data = await res.json();
+            if (res.status === 401) {
+                dom.session.connected = false;
+                updateConnectionUI();
+                openLdapConnectModal();
+                return;
+            }
+            if (!res.ok) throw new Error(data.detail || 'Search failed');
+
+            const groups = data.groups || [];
+            const users = data.users || [];
+            statusEl.innerHTML = `Found <strong>${groups.length}</strong> group(s) and <strong>${users.length}</strong> user(s) in <code>${escLdap(data.search_base)}</code>. Click any row for details.`;
+
+            document.getElementById('ldap-results-container').style.display = 'flex';
+            const gCard = document.getElementById('ldap-groups-card');
+            const uCard = document.getElementById('ldap-users-card');
+            gCard.style.display = (_ldapSearchMode === 'all' || _ldapSearchMode === 'groups') ? 'block' : 'none';
+            uCard.style.display = (_ldapSearchMode === 'all' || _ldapSearchMode === 'users') ? 'block' : 'none';
+
+            document.getElementById('ldap-groups-count').textContent = String(groups.length);
+            document.getElementById('ldap-users-count').textContent = String(users.length);
+
+            document.getElementById('ldap-groups-tbody').innerHTML = groups.length ? groups.map(g => {
+                const safeDn = g.dn.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return `
+                    <tr style="cursor:pointer;" onclick="openLdapGroupMembers('${safeDn}')">
+                        <td style="font-weight:600; color:var(--accent-color);">${escLdap(g.name)}</td>
+                        <td style="color:var(--text-secondary); font-size:0.82rem;">${escLdap(g.description || '-')}</td>
+                        <td style="color:var(--text-secondary); font-size:0.82rem;">${escLdap(g.mail || '-')}</td>
+                        <td style="text-align:right;"><span class="badge badge-blue" style="font-size:0.72rem;">${g.member_count}</span></td>
+                    </tr>`;
+            }).join('') : '<tr><td colspan="4" style="text-align:center; padding:1rem; color:var(--text-secondary);">No matching groups.</td></tr>';
+
+            document.getElementById('ldap-users-tbody').innerHTML = users.length ? users.map(u => {
+                const safeDn = u.dn.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return `
+                    <tr style="cursor:pointer;" onclick="openLdapUserDetails('${safeDn}')">
+                        <td style="font-weight:600; color:var(--accent-color);"><code>${escLdap(u.username)}</code></td>
+                        <td style="font-weight:600;">${escLdap(u.display_name || '-')}</td>
+                        <td style="color:var(--text-secondary); font-size:0.82rem;">${escLdap(u.mail || '-')}</td>
+                        <td style="color:var(--text-secondary); font-size:0.82rem;">${escLdap(u.title || '-')}</td>
+                        <td style="color:var(--text-secondary); font-size:0.82rem;">${escLdap(u.department || '-')}</td>
+                    </tr>`;
+            }).join('') : '<tr><td colspan="5" style="text-align:center; padding:1rem; color:var(--text-secondary);">No matching users.</td></tr>';
+        } catch (e) {
+            statusEl.innerHTML = `<span style="color:var(--danger-color);">${escLdap(e.message)}</span>`;
+        }
+    }
+
+    function closeLdapDetailModal() {
+        document.getElementById('ldap-detail-modal').classList.remove('open');
+    }
+
+    async function openLdapGroupMembers(dn) {
+        const dom = activeDomain();
+        if (!dom) return;
+        const modal = document.getElementById('ldap-detail-modal');
+        const title = document.getElementById('ldap-detail-title');
+        const body = document.getElementById('ldap-detail-body');
+        title.innerHTML = '<i class="fas fa-users" style="color:var(--accent-color); margin-right:8px;"></i> Group Members';
+        body.innerHTML = '<div style="text-align:center; padding:2.5rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Resolving group members...</div>';
+        modal.classList.add('open');
+
+        try {
+            const res = await fetch(`/api/tools/ldap/group-members?domain_id=${encodeURIComponent(dom.id)}&dn=${encodeURIComponent(dn)}`);
+            const data = await res.json();
+            if (res.status === 401) { closeLdapDetailModal(); dom.session.connected = false; updateConnectionUI(); openLdapConnectModal(); return; }
+            if (!res.ok) throw new Error(data.detail || 'Unable to load group members');
+
+            title.innerHTML = `<i class="fas fa-users" style="color:var(--accent-color); margin-right:8px;"></i> Group — ${escLdap(data.name)}`;
+            body.innerHTML = `
+                <div class="card" style="margin:0 0 0.85rem 0; padding:0.85rem 1rem; background:rgba(15,23,42,0.55); border-radius:10px; font-size:0.82rem;">
+                    <div style="display:grid; grid-template-columns:95px 1fr; row-gap:0.35rem; column-gap:0.5rem;">
+                        <span style="color:var(--text-secondary);">DN:</span> <code style="font-size:0.75rem; word-break:break-all;">${escLdap(data.dn)}</code>
+                        ${data.description ? `<span style="color:var(--text-secondary);">Description:</span> <span>${escLdap(data.description)}</span>` : ''}
+                        ${data.mail ? `<span style="color:var(--text-secondary);">Email:</span> <span>${escLdap(data.mail)}</span>` : ''}
+                    </div>
+                </div>
+                <div class="card" style="margin:0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                    <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+                        <div style="display:flex; align-items:center; gap:0.5rem;">
+                            <strong style="font-size:0.86rem;">Members</strong>
+                            <span class="badge badge-blue" style="font-size:0.7rem;">${data.total_members}${data.truncated ? ' (showing first 250)' : ''}</span>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:0.45rem;">
+                            <input type="search" class="form-input" style="width:200px; padding:0.25rem 0.55rem; font-size:0.76rem;" placeholder="Filter members..." oninput="filterModalLabels('ldap-group-members-table', this.value)">
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.22rem 0.55rem; font-size:0.74rem;" onclick="exportTable('LDAP_Group_${escLdap(data.name)}', 'excel', 'ldap-members-export-table')"><i class="fas fa-file-excel"></i> Excel</button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.22rem 0.55rem; font-size:0.74rem;" onclick="exportTable('LDAP_Group_${escLdap(data.name)}', 'csv', 'ldap-members-export-table')"><i class="fas fa-file-csv"></i> CSV</button>
+                        </div>
+                    </div>
+                    <div id="ldap-group-members-table" style="max-height:360px; overflow-y:auto;">
+                        <table class="data-table" id="ldap-members-export-table" style="margin:0; font-size:0.8rem;">
+                            <thead>
+                                <tr><th>Type</th><th>Login ID</th><th>Full Name</th><th>Email</th><th>Title</th></tr>
+                            </thead>
+                            <tbody>
+                                ${data.members.length ? data.members.map(m => {
+                                    const safeDn = (m.dn || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                                    const rowClick = m.dn ? (m.type === 'group' ? `style="cursor:pointer;" onclick="openLdapGroupMembers('${safeDn}')"` : `style="cursor:pointer;" onclick="openLdapUserDetails('${safeDn}')"`) : '';
+                                    const typeBadge = m.type === 'group' ? '<span class="badge badge-purple" style="font-size:0.66rem;">Group</span>' : '<span class="badge badge-green" style="font-size:0.66rem;">User</span>';
+                                    return `
+                                        <tr data-label="${escLdap((m.username + ' ' + m.display_name + ' ' + m.mail + ' ' + m.title).toLowerCase())}" ${rowClick}>
+                                            <td>${typeBadge}</td>
+                                            <td style="font-weight:600; color:var(--accent-color);"><code>${escLdap(m.username)}</code></td>
+                                            <td>${escLdap(m.display_name || '-')}</td>
+                                            <td style="color:var(--text-secondary);">${escLdap(m.mail || '-')}</td>
+                                            <td style="color:var(--text-secondary);">${escLdap(m.title || '-')}</td>
+                                        </tr>`;
+                                }).join('') : '<tr><td colspan="5" style="text-align:center; padding:1rem; color:var(--text-secondary);">No members found.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        } catch (e) {
+            body.innerHTML = `<div style="color:var(--danger-color); padding:1.5rem; text-align:center;">${escLdap(e.message)}</div>`;
+        }
+    }
+
+    async function openLdapUserDetails(dn) {
+        const dom = activeDomain();
+        if (!dom) return;
+        const modal = document.getElementById('ldap-detail-modal');
+        const title = document.getElementById('ldap-detail-title');
+        const body = document.getElementById('ldap-detail-body');
+        title.innerHTML = '<i class="fas fa-user" style="color:var(--accent-color); margin-right:8px;"></i> User Details';
+        body.innerHTML = '<div style="text-align:center; padding:2.5rem;"><i class="fas fa-circle-notch fa-spin fa-2x"></i><br><br>Loading user profile...</div>';
+        modal.classList.add('open');
+
+        try {
+            const res = await fetch(`/api/tools/ldap/user-details?domain_id=${encodeURIComponent(dom.id)}&dn=${encodeURIComponent(dn)}`);
+            const data = await res.json();
+            if (res.status === 401) { closeLdapDetailModal(); dom.session.connected = false; updateConnectionUI(); openLdapConnectModal(); return; }
+            if (!res.ok) throw new Error(data.detail || 'Unable to load user details');
+
+            title.innerHTML = `<i class="fas fa-user" style="color:var(--accent-color); margin-right:8px;"></i> User — ${escLdap(data.display_name || data.username)}`;
+            body.innerHTML = `
+                <div class="card" style="margin:0 0 0.85rem 0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px; font-size:0.82rem;">
+                    <div style="display:grid; grid-template-columns:100px 1fr 100px 1fr; row-gap:0.4rem; column-gap:0.65rem;">
+                        <span style="color:var(--text-secondary);">Login ID:</span> <strong><code>${escLdap(data.username)}</code></strong>
+                        <span style="color:var(--text-secondary);">Full Name:</span> <strong>${escLdap(data.display_name || '-')}</strong>
+                        <span style="color:var(--text-secondary);">Email:</span> <span>${escLdap(data.mail || '-')}</span>
+                        <span style="color:var(--text-secondary);">Title:</span> <span>${escLdap(data.title || '-')}</span>
+                        <span style="color:var(--text-secondary);">Department:</span> <span>${escLdap(data.department || '-')}</span>
+                        <span style="color:var(--text-secondary);">Manager:</span> <span>${escLdap(data.manager || '-')}</span>
+                        <span style="color:var(--text-secondary);">DN:</span> <code style="grid-column:2 / -1; font-size:0.74rem; word-break:break-all;">${escLdap(data.dn)}</code>
+                    </div>
+                </div>
+                <div class="card" style="margin:0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+                    <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+                        <div style="display:flex; align-items:center; gap:0.5rem;">
+                            <strong style="font-size:0.86rem;">Group Memberships (memberOf)</strong>
+                            <span class="badge badge-blue" style="font-size:0.7rem;">${data.groups.length}</span>
+                        </div>
+                        <input type="search" class="form-input" style="width:210px; padding:0.25rem 0.55rem; font-size:0.76rem;" placeholder="Filter groups..." oninput="filterModalLabels('ldap-user-groups-table', this.value)">
+                    </div>
+                    <div id="ldap-user-groups-table" style="max-height:320px; overflow-y:auto;">
+                        <table class="data-table" style="margin:0; font-size:0.8rem;">
+                            <thead><tr><th>Group Name</th><th>Distinguished Name</th></tr></thead>
+                            <tbody>
+                                ${data.groups.length ? data.groups.map(g => {
+                                    const safeDn = g.dn.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                                    return `
+                                        <tr data-label="${escLdap((g.name + ' ' + g.dn).toLowerCase())}" style="cursor:pointer;" onclick="openLdapGroupMembers('${safeDn}')">
+                                            <td style="font-weight:600; color:var(--accent-color);">${escLdap(g.name)}</td>
+                                            <td style="font-family:monospace; font-size:0.74rem; color:var(--text-secondary); word-break:break-all;">${escLdap(g.dn)}</td>
+                                        </tr>`;
+                                }).join('') : '<tr><td colspan="2" style="text-align:center; padding:1rem; color:var(--text-secondary);">No group memberships found.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        } catch (e) {
+            body.innerHTML = `<div style="color:var(--danger-color); padding:1.5rem; text-align:center;">${escLdap(e.message)}</div>`;
+        }
+    }
+
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+            closeLdapConnectModal();
+            closeLdapDetailModal();
+        }
+    });
+
+    loadLdapDomains();
+</script>
+{% endblock %}

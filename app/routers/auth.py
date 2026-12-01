@@ -58,7 +58,16 @@ def login(
         return RedirectResponse(url="/login?error=invalid", status_code=303)
 
 @router.get("/logout")
-def logout():
+def logout(request: Request):
+    token = request.cookies.get("session_id")
+    if token:
+        try:
+            username = serializer.loads(token)
+            if username:
+                from app.services.ldap_tools import disconnect_ldap_session
+                disconnect_ldap_session(str(username))
+        except Exception:
+            pass
     response = RedirectResponse(url="/login")
     response.delete_cookie("session_id")
     return response

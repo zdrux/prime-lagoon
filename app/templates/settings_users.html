@@ -92,10 +92,12 @@
                 {% for u in users %}
                 <tr class="user-row" data-username="{{ (u.username ~ ' ' ~ (u.display_name or '')) | lower }}">
                     <td style="font-weight:600; font-family:monospace;">{{ u.username }}</td>
-                    <td>
-                        <input type="text" class="form-input" style="padding:0.28rem 0.55rem; font-size:0.84rem; max-width:260px;"
-                            value="{{ u.display_name or '' }}" placeholder="Auto-filled from LDAP or enter name..."
-                            onchange="updateDisplayName({{ u.id }}, this.value)">
+                    <td style="color:var(--text-primary);">
+                        {% if u.display_name %}
+                        {{ u.display_name }}
+                        {% else %}
+                        <span style="color:var(--text-secondary); opacity:0.55; font-style:italic;">Pending LDAP sync</span>
+                        {% endif %}
                     </td>
                     <td>
                         <select class="form-input" style="padding:0.3rem;" onchange="updateRole({{ u.id }}, this.value)"
@@ -357,21 +359,6 @@
             const data = await res.json();
             if (!res.ok || data.error) throw new Error(data.detail || data.error || 'Failed to save page access');
             window.location.reload();
-        } catch (e) {
-            alert(e.message);
-        }
-    }
-
-    async function updateDisplayName(userId, displayName) {
-        try {
-            const res = await fetch(`/settings/api/users/${userId}/display-name`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ display_name: displayName })
-            });
-            const data = await res.json();
-            if (!res.ok || data.error) throw new Error(data.detail || data.error || 'Failed to update name');
-            if (typeof showGlobalToast === 'function') showGlobalToast('Updated full name');
         } catch (e) {
             alert(e.message);
         }

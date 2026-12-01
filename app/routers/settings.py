@@ -24,9 +24,6 @@ class UserUpdate(BaseModel):
 class UserRoleUpdate(BaseModel):
     role: str # admin, operator, user
 
-class UserDisplayNameUpdate(BaseModel):
-    display_name: Optional[str] = None
-
 class PageAccessUpdate(BaseModel):
     access: dict[str, str]
 
@@ -178,22 +175,6 @@ def update_user_role(user_id: int, req: UserRoleUpdate, session: Session = Depen
     session.refresh(target_user)
     
     return {"ok": True, "user": target_user.model_dump()}
-
-@router.post("/api/users/{user_id}/display-name")
-def update_user_display_name(
-    user_id: int,
-    req: UserDisplayNameUpdate,
-    session: Session = Depends(get_session),
-    user: User = Depends(admin_required),
-):
-    target_user = session.get(User, user_id)
-    if not target_user:
-        return {"error": "User not found"}
-    target_user.display_name = (req.display_name or "").strip() or None
-    session.add(target_user)
-    session.commit()
-    session.refresh(target_user)
-    return {"ok": True, "display_name": target_user.display_name}
 
 @router.post("/api/page-access")
 def update_page_access(req: PageAccessUpdate, session: Session = Depends(get_session), user: User = Depends(admin_required)):

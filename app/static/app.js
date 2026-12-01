@@ -7177,7 +7177,7 @@ function renderClusterWorkspaceBar(clusterId, activeTab, clusterName) {
         { id: 'machines', label: 'Machines', icon: 'fa-server', action: `openClusterWorkspace(${clusterId}, 'machines', '${safeName}')` },
         { id: 'machinesets', label: 'MachineSets', icon: 'fa-layer-group', action: `openClusterWorkspace(${clusterId}, 'machinesets', '${safeName}')` },
         { id: 'projects', label: 'Projects', icon: 'fa-folder', action: `openClusterWorkspace(${clusterId}, 'projects', '${safeName}')` },
-        { id: 'storage', label: 'PV/PVC Storage', icon: 'fa-hard-drive', href: `/storage-analytics/${clusterId}` },
+        { id: 'storage', label: 'PV/PVC Storage', icon: 'fa-hard-drive', action: `openClusterWorkspace(${clusterId}, 'storage', '${safeName}')` },
         { id: 'machineautoscalers', label: 'Autoscalers', icon: 'fa-sliders', action: `openClusterWorkspace(${clusterId}, 'machineautoscalers', '${safeName}')` }
     ];
     if (window.isAdmin && meta.has_service_mesh) {
@@ -7242,9 +7242,127 @@ function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = n
         loadServiceMesh(clusterId);
     } else if (resourceType === 'argocd' && typeof loadArgoCD === 'function') {
         loadArgoCD(clusterId);
+    } else if (resourceType === 'storage') {
+        loadClusterStorageInline(clusterId, name);
     } else if (typeof loadResource === 'function') {
         loadResource(clusterId, resourceType, name);
     }
+}
+
+async function loadClusterStorageInline(clusterId, clusterName) {
+    const contentDiv = document.getElementById('dashboard-content');
+    if (!contentDiv) return;
+    contentDiv.innerHTML = '<div class="card" style="text-align:center; padding: 2rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading PV/PVC Storage...</div>';
+
+    try {
+        const res = await fetch(`/api/dashboard/storage?cluster_id=${encodeURIComponent(clusterId)}`);
+        if (!res.ok) throw new Error('Failed to load storage inventory');
+        const data = await res.json();
+        const rows = data.rows || [];
+
+        const pvs = new Set(rows.map(r => r.pv_name).filter(Boolean)).size;
+        const pvcs = new Set(rows.map(r => r.pvc_name ? `${r.namespace}/${r.pvc_name}` : '').filter(Boolean)).size;
+        const totalGib = rows.reduce((s, r) => s + (Number(r.capacity_gib) || 0), 0);
+        const capStr = totalGib >= 1024 ? `${(totalGib / 1024).toFixed(2)} TiB` : `${totalGib.toFixed(1)} GiB`;
+        const azureRows = rows.filter(r => r.azure_file);
+        const azureGib = azureRows.reduce((s, r) => s + (Number(r.capacity_gib) || 0), 0);
+
+        window._inlineStorageRows = rows;
+        window._inlineStorageAzureOnly = false;
+
+        contentDiv.innerHTML = `
+            <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:0.75rem; margin-bottom:1rem;">
+                <div class="card" style="margin:0; padding:0.7rem 1rem; border-top:2px solid var(--accent-color);">
+                    <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">PVs</div>
+                    <div style="font-size:1.45rem; font-weight:700;">${pvs}</div>
+                </div>
+                <div class="card" style="margin:0; padding:0.7rem 1rem; border-top:2px solid var(--success-color);">
+                    <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">PVCs</div>
+                    <div style="font-size:1.45rem; font-weight:700;">${pvcs}</div>
+                </div>
+                <div class="card" style="margin:0; padding:0.7rem 1rem; border-top:2px solid #a855f7;">
+                    <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">Capacity</div>
+                    <div style="font-size:1.45rem; font-weight:700;">${capStr}</div>
+                </div>
+                <div class="card" style="margin:0; padding:0.7rem 1rem; border-top:2px solid #38bdf8;">
+                    <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">Azure Files</div>
+                    <div style="font-size:1.45rem; font-weight:700; color:var(--accent-color);">${azureRows.length} <span style="font-size:0.85rem; font-weight:500; opacity:0.8;">(${azureGib.toFixed(1)} GiB)</span></div>
+                </div>
+            </div>
+
+            <div class="card fade-in" style="padding:0; overflow:hidden;">
+                <div class="resource-header" style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+                    <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                        <div class="inventory-search">
+                            <i class="fas fa-search"></i>
+                            <input type="text" id="inline-storage-search" placeholder="Filter PV/PVC, namespace, MAPID..." oninput="renderInlineStorageRows()">
+                        </div>
+                        <button type="button" class="filter-btn" id="inline-storage-azure-btn" onclick="window._inlineStorageAzureOnly=!window._inlineStorageAzureOnly; this.classList.toggle('active', window._inlineStorageAzureOnly); renderInlineStorageRows();">
+                            <i class="fas fa-folder-open"></i> Azure Files
+                        </button>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.5rem;">
+                        <span id="inline-storage-count" class="badge badge-blue" style="font-size:0.72rem;">${rows.length} items</span>
+                        <button class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="exportTable('Storage_${(clusterName || 'Cluster').replace(/\s+/g,'_')}', 'excel', 'inline-storage-table')"><i class="fas fa-file-excel"></i> Excel</button>
+                        <button class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="exportTable('Storage_${(clusterName || 'Cluster').replace(/\s+/g,'_')}', 'csv', 'inline-storage-table')"><i class="fas fa-file-csv"></i> CSV</button>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table class="data-table" id="inline-storage-table">
+                        <thead>
+                            <tr>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 0)">Namespace</th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 1)">MAPID</th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 2)">PVC</th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 3)">PV</th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 4)">Capacity GB</th>
+                                <th>Access Modes</th>
+                                <th>StorageClass</th>
+                                <th>PV/PVC Phase</th>
+                                <th>Reclaim</th>
+                                <th>Share Name</th>
+                                <th>Storage Account</th>
+                            </tr>
+                        </thead>
+                        <tbody id="inline-storage-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+        renderInlineStorageRows();
+    } catch (e) {
+        contentDiv.innerHTML = `<div class="card" style="color:var(--danger-color);"><i class="fas fa-exclamation-triangle"></i> ${e.message}</div>`;
+    }
+}
+
+function renderInlineStorageRows() {
+    const tbody = document.getElementById('inline-storage-tbody');
+    if (!tbody) return;
+    const q = (document.getElementById('inline-storage-search')?.value || '').trim().toLowerCase();
+    const azureOnly = Boolean(window._inlineStorageAzureOnly);
+    const rows = (window._inlineStorageRows || []).filter(r => {
+        if (azureOnly && !r.azure_file) return false;
+        if (!q) return true;
+        return [r.namespace, r.namespace_mapid, r.pvc_name, r.pv_name, r.storage_class, r.azure_share_name, r.azure_storage_account_name]
+            .some(v => String(v || '').toLowerCase().includes(q));
+    });
+    const cnt = document.getElementById('inline-storage-count');
+    if (cnt) cnt.textContent = `${rows.length} items`;
+    tbody.innerHTML = rows.length ? rows.map(r => `
+        <tr>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.namespace || '-'}</td>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.namespace_mapid || '-'}</td>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.pvc_name || '-'}</td>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.pv_name || '-'}</td>
+            <td style="font-family:monospace;">${r.capacity_gib != null ? Number(r.capacity_gib).toFixed(r.capacity_gib % 1 === 0 ? 0 : 2) : '-'}</td>
+            <td>${r.access_modes || '-'}</td>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.storage_class || '-'}</td>
+            <td>${r.pv_phase || '-'} / ${r.pvc_phase || '-'}</td>
+            <td>${r.reclaim_policy || '-'}</td>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.azure_file ? (r.azure_share_name || '-') : '-'}</td>
+            <td style="font-family:monospace; font-size:0.82rem;">${r.azure_file ? (r.azure_storage_account_name || r.azure_secret_name || '-') : '-'}</td>
+        </tr>
+    `).join('') : '<tr><td colspan="11" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">No matching storage volumes found.</td></tr>';
 }
 
 // Universal Search (Ctrl+K)

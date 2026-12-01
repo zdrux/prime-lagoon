@@ -1707,7 +1707,8 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 /* Service Mesh Native SVG Topology Canvas */
 .sm-graph-wrap {
     position: relative;
-    height: 560px;
+    height: calc(100vh - 215px);
+    min-height: 520px;
     width: 100%;
     overflow: hidden;
     background: radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);

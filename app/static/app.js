@@ -6412,9 +6412,16 @@ function switchSmSubtab(tabId, btn) {
     });
     document.querySelectorAll('.sm-subtab-btn').forEach(b => b.classList.remove('active'));
     if (btn) btn.classList.add('active');
+    const chrome = document.getElementById('sm-overview-chrome');
+    if (chrome) chrome.style.display = (tabId === 'graph') ? 'none' : 'block';
     if (tabId === 'graph') {
         setTimeout(() => renderSmTopologyGraph(), 20);
     }
+}
+
+function closeSmTopologyGraph() {
+    const nsBtn = document.getElementById('sm-tab-btn-namespaces');
+    switchSmSubtab('namespaces', nsBtn);
 }
 
 function openSmNamespaceGraph(nsName, ev) {
@@ -6663,9 +6670,12 @@ function renderSmTopologyGraph() {
             </g>`;
     }).join('');
 
-    const fitScale = Math.min(1, (wrap.clientWidth - 24) / totalW, (wrap.clientHeight - 24) / canvasH);
-    window._smGraphState = { scale: fitScale, x: 12, y: 12, dragging: false, sx: 0, sy: 0, nodes, edges, totalW, canvasH };
-    svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(12, 12) scale(${fitScale})">${headerSvg}${edgesSvg}${nodesSvg}</g>`;
+    const fitW = (wrap.clientWidth - 28) / totalW;
+    const fitH = (wrap.clientHeight - 28) / canvasH;
+    const initialScale = Math.min(1, Math.max(0.72, Math.min(fitW, fitH)));
+    const startX = Math.max(14, Math.round((wrap.clientWidth - totalW * initialScale) / 2));
+    window._smGraphState = { scale: initialScale, x: startX, y: 14, dragging: false, sx: 0, sy: 0, nodes, edges, totalW, canvasH };
+    svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(${startX}, 14) scale(${initialScale})">${headerSvg}${edgesSvg}${nodesSvg}</g>`;
 
     svg.querySelectorAll('.sm-svg-node').forEach(g => {
         const id = g.dataset.id;
@@ -6869,6 +6879,7 @@ function renderServiceMeshPage(clusterData, meshData) {
     };
 
     const html = `
+        <div id="sm-overview-chrome">
         <div style="display:grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap:0.75rem; margin-bottom:1rem;">
             <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid var(--accent-color);">
                 <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Namespaces</div>
@@ -6921,7 +6932,7 @@ function renderServiceMeshPage(clusterData, meshData) {
         </div>
 
         <div class="ocp-tab-bar" style="margin-bottom:0.85rem;">
-            <button type="button" class="ocp-tab-btn sm-subtab-btn active" onclick="switchSmSubtab('namespaces', this)">
+            <button type="button" class="ocp-tab-btn sm-subtab-btn active" id="sm-tab-btn-namespaces" onclick="switchSmSubtab('namespaces', this)">
                 <i class="fas fa-network-wired"></i> Namespaces &amp; Traffic Flow (${sortedMembers.length})
             </button>
             <button type="button" class="ocp-tab-btn sm-subtab-btn" id="sm-tab-btn-graph" onclick="switchSmSubtab('graph', this)">
@@ -6933,6 +6944,7 @@ function renderServiceMeshPage(clusterData, meshData) {
             <button type="button" class="ocp-tab-btn sm-subtab-btn" onclick="switchSmSubtab('issues', this)">
                 <i class="fas fa-triangle-exclamation"></i> Health &amp; Drift (${driftedNs.length + missingGws.length + unusedGws.length})
             </button>
+        </div>
         </div>
 
         <div id="sm-panel-namespaces" class="sm-subtab-panel">
@@ -7079,9 +7091,12 @@ function renderServiceMeshPage(clusterData, meshData) {
         </div>
 
         <div id="sm-panel-graph" class="sm-subtab-panel" style="display:none;">
-            <div class="card" style="padding:0; overflow:hidden;">
+            <div class="card" style="padding:0; overflow:hidden; margin:0;">
                 <div style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.65rem; background:rgba(15,23,42,0.5);">
                     <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="closeSmTopologyGraph()" title="Back to Service Mesh overview">
+                            <i class="fas fa-arrow-left"></i> Back
+                        </button>
                         <label for="sm-graph-ns-select" style="font-size:0.78rem; color:var(--text-secondary); font-weight:600;">Namespace:</label>
                         <select id="sm-graph-ns-select" class="form-input" style="width:auto; min-width:220px; padding:0.32rem 0.6rem; font-size:0.82rem;" onchange="renderSmTopologyGraph()">
                             ${(() => {

@@ -669,15 +669,43 @@
         renderResultRows();
         document.getElementById('report-results-card').scrollIntoView({behavior:'smooth', block:'start'});
     }
-    function formatNsCpuCell(key, val) {
-        if (val === null || val === undefined || val === '') return '-';
-        if (Array.isArray(val)) {
-            const nonNull = val.filter(v => v !== null && v !== undefined);
-            if (!nonNull.length) return '-';
-            return nonNull.map(v => typeof v === 'number' ? v.toFixed(2) : String(v)).join(', ');
+    const NSCPU_HOURLY_PREFIXES = {
+        hourly_usage: 'avg_vcpu',
+        hourly_quota: 'cpu_quota_vcpu',
+        hourly_memory_usage: 'avg_memory_gib',
+    };
+    function expandNsCpuColumns(fields) {
+        const cols = [];
+        for (const f of fields) {
+            if (NSCPU_HOURLY_PREFIXES[f]) {
+                const prefix = NSCPU_HOURLY_PREFIXES[f];
+                for (let h = 0; h < 24; h++) {
+                    const hh = String(h).padStart(2, '0');
+                    cols.push({ key: `${prefix}_${hh}_et`, label: `${prefix}_${hh}_et`, hourlyField: f, hourKey: hh });
+                }
+            } else {
+                cols.push({ key: f, label: f, hourlyField: null, hourKey: null });
+            }
         }
+        return cols;
+    }
+    function getNsCpuCellValue(row, col) {
+        if (col.hourlyField) {
+            const vals = row[col.hourlyField] || [];
+            const hoursEt = row.hours_et || [];
+            for (let idx = 0; idx < vals.length; idx++) {
+                const hLabel = idx < hoursEt.length ? String(hoursEt[idx]).slice(0, 2) : String(idx).padStart(2, '0');
+                if (hLabel === col.hourKey) {
+                    const v = vals[idx];
+                    return (v === null || v === undefined) ? '' : (typeof v === 'number' ? v.toFixed(2) : String(v));
+                }
+            }
+            return '';
+        }
+        const val = row[col.key];
+        if (val === null || val === undefined || val === '') return '';
         if (typeof val === 'number') {
-            if (key === 'hours_with_data') return String(val);
+            if (col.key === 'hours_with_data') return String(val);
             return val.toFixed(2);
         }
         return String(val);
@@ -698,25 +726,27 @@
             const fields = (activeRun.config && Array.isArray(activeRun.config.fields) && activeRun.config.fields.length)
                 ? activeRun.config.fields
                 : CPU_DEFAULT_FIELDS;
+            const cols = expandNsCpuColumns(fields);
             if (colgroup) colgroup.innerHTML = '';
             if (thead) {
-                thead.innerHTML = `<tr>${fields.map(f => `<th>${escapeHtml(CPU_REPORT_FIELDS[f] || f)}</th>`).join('')}</tr>`;
+                thead.innerHTML = `<tr>${cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join('')}</tr>`;
             }
             const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
             const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
             resultPage = Math.max(1, Math.min(resultPage, totalPages));
             if (!rows.length) {
-                body.innerHTML = `<tr><td colspan="${fields.length}" style="text-align:center;padding:2rem;opacity:0.6;">No namespace CPU records found for this report scope.</td></tr>`;
+                body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">No namespace CPU records found for this report scope.</td></tr>`;
                 pagination.style.display = 'none';
                 return;
             }
             const start = (resultPage - 1) * RESULT_PAGE_SIZE;
             const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
-            body.innerHTML = pageRows.map(row => `<tr>${fields.map(f => {
-                const formatted = formatNsCpuCell(f, row[f]);
-                if (f === 'cluster' || f === 'namespace') return `<td><strong>${escapeHtml(formatted)}</strong></td>`;
-                if (f === 'environment') return `<td><span class="badge badge-green" style="font-size:0.7rem;">${escapeHtml(formatted)}</span></td>`;
-                if (f === 'mapid' && formatted !== '-') return `<td><code>${escapeHtml(formatted)}</code></td>`;
+            body.innerHTML = pageRows.map(row => `<tr>${cols.map(col => {
+                const formatted = getNsCpuCellValue(row, col);
+                if (!formatted) return `<td style="color:var(--text-secondary);"></td>`;
+                if (col.key === 'cluster' || col.key === 'namespace') return `<td><strong>${escapeHtml(formatted)}</strong></td>`;
+                if (col.key === 'environment') return `<td><span class="badge badge-green" style="font-size:0.7rem;">${escapeHtml(formatted)}</span></td>`;
+                if (col.key === 'mapid') return `<td><code>${escapeHtml(formatted)}</code></td>`;
                 return `<td>${escapeHtml(formatted)}</td>`;
             }).join('')}</tr>`).join('');
             pagination.style.display = 'flex';
@@ -774,10 +804,81 @@
             <span>Page ${resultPage} of ${totalPages}</span>
             <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
     }
-    function exportActiveReport(format) {
+    function buildNsCpuExportUrl(includeClusterId = false) {
+        const url = new URL('/api/reporting/namespace-cpu/export', window.location.origin);
+        const cfg = activeRun?.config || {};
+        if (cfg.start) url.searchParams.set('start', cfg.start);
+        if (cfg.end) url.searchParams.set('end', cfg.end);
+        for (const cid of (activeRun?.cluster_ids || [])) {
+            url.searchParams.append('cluster_ids', String(cid));
+        }
+        const fields = (Array.isArray(cfg.fields) && cfg.fields.length) ? cfg.fields : CPU_DEFAULT_FIELDS;
+        for (const f of fields) {
+            url.searchParams.append('fields', f);
+        }
+        if (includeClusterId) {
+            if (!fields.includes('cluster')) url.searchParams.append('fields', 'cluster');
+            url.searchParams.set('include_cluster_id', 'true');
+        }
+        return url;
+    }
+    async function exportActiveReport(format) {
         if (!activeRunId) return;
-        const prefix = (activeRun && activeRun.report_type === 'namespace_cpu') ? 'Namespace_CPU_Report' : 'RBAC_Report';
-        if (format === 'excel') exportTable(`${prefix}_${activeRunId}`, 'excel', 'report-results-table');
+        if (activeRun && activeRun.report_type === 'namespace_cpu') {
+            if (format === 'csv') {
+                window.location.href = buildNsCpuExportUrl(false).toString();
+                return;
+            }
+            if (format === 'excel') {
+                if (!window.XLSX) { alert('Excel export is unavailable. Use CSV.'); return; }
+                try {
+                    const cfg = activeRun.config || {};
+                    const fields = (Array.isArray(cfg.fields) && cfg.fields.length) ? cfg.fields : CPU_DEFAULT_FIELDS;
+                    const includeCluster = fields.includes('cluster');
+                    const response = await fetch(buildNsCpuExportUrl(true));
+                    if (!response.ok) throw new Error('Unable to load data for Excel export.');
+                    const csv = XLSX.read(await response.text(), { type: 'string', raw: true });
+                    const [headers = [], ...rows] = XLSX.utils.sheet_to_json(csv.Sheets[csv.SheetNames[0]], {
+                        header: 1, defval: '', blankrows: false,
+                    });
+                    const clusterColumn = headers.indexOf('cluster');
+                    const idColumn = headers.indexOf('cluster_id');
+                    if (clusterColumn < 0 || idColumn < 0) throw new Error('Unable to identify clusters in the export.');
+                    const groups = new Map();
+                    for (const row of rows) {
+                        const id = row[idColumn];
+                        if (!groups.has(id)) groups.set(id, { cluster: row[clusterColumn], values: [] });
+                        groups.get(id).values.push(row);
+                    }
+                    if (!groups.size) throw new Error('No report rows are available to export.');
+                    const workbook = XLSX.utils.book_new();
+                    const numericColumns = headers.map(header => /^(avg_vcpu(?:_|$)|cpu_quota_vcpu_|cpu_(?:limit|request)_quota_vcpu$|avg_memory_gib_|memory_(?:requests|limits)_gib$|sum_avg_vcpu_hours$|hours_with_data$)/.test(header));
+                    for (const { cluster, values } of groups.values()) {
+                        const base = (String(cluster).replace(/[\\/:?*\[\]]/g, ' ').replace(/^'+|'+$/g, '').trim() || 'Cluster').slice(0, 31);
+                        let name = base;
+                        let suffix = 2;
+                        while (workbook.SheetNames.some(existing => existing.toLowerCase() === name.toLowerCase())) {
+                            const ending = ' (' + suffix++ + ')';
+                            name = base.slice(0, 31 - ending.length) + ending;
+                        }
+                        const visible = row => row.filter((_, index) => index !== idColumn && (includeCluster || index !== clusterColumn));
+                        const sheet = XLSX.utils.aoa_to_sheet([visible(headers), ...values.map(row => visible(
+                            row.map((value, index) => numericColumns[index] && value !== '' ? {
+                                t: 'n', v: Number(value), z: headers[index] === 'hours_with_data' ? '0' : '0.00',
+                            } : value)
+                        ))]);
+                        XLSX.utils.book_append_sheet(workbook, sheet, name);
+                    }
+                    XLSX.writeFile(workbook, 'namespace-cpu.xlsx');
+                } catch (err) {
+                    alert(err.message || 'Excel export failed.');
+                }
+                return;
+            }
+            window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
+            return;
+        }
+        if (format === 'excel') exportTable(`RBAC_Report_${activeRunId}`, 'excel', 'report-results-table');
         else window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
     }
 

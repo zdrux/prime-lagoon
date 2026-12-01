@@ -117,7 +117,8 @@ def create_report_template(
     user: User = Depends(operator_allowed),
 ):
     _require_reports(user, session)
-    require_page_edit_access("reports", user, session)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators can create report templates")
     if payload.report_type not in SUPPORTED_REPORT_TYPES:
         raise HTTPException(status_code=400, detail="Unsupported report type")
     try:
@@ -153,7 +154,8 @@ def update_report_template(
     user: User = Depends(operator_allowed),
 ):
     _require_reports(user, session)
-    require_page_edit_access("reports", user, session)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators can edit report templates")
     template = session.get(ReportTemplate, template_id)
     if not template or not template.is_active:
         raise HTTPException(status_code=404, detail="Report template not found")
@@ -193,7 +195,8 @@ def archive_report_template(
     user: User = Depends(operator_allowed),
 ):
     _require_reports(user, session)
-    require_page_edit_access("reports", user, session)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators can delete report templates")
     template = session.get(ReportTemplate, template_id)
     if not template or not template.is_active:
         raise HTTPException(status_code=404, detail="Report template not found")
@@ -384,15 +387,46 @@ def export_report_results(
         )
 
     if run.report_type == "namespace_cpu":
-        from app.routers.namespace_cpu import DEFAULT_FIELDS, REPORT_FIELDS
+        from app.routers.namespace_cpu import DEFAULT_FIELDS, HOURLY_EXPORT_PREFIXES, REPORT_FIELDS, csv_cell
         cfg = json.loads(run.config_json or "{}")
-        columns = [f for f in (cfg.get("fields") or list(DEFAULT_FIELDS)) if f in REPORT_FIELDS] or list(DEFAULT_FIELDS)
-    else:
-        columns = [
-            "cluster", "environment", "datacenter", "scope", "namespace", "binding_kind",
-            "binding_name", "cluster_role", "subject_kind", "subject_name", "total_users",
-            "matching_users", "nonmatching_users", "finding", "detail",
-        ]
+        selected = [f for f in (cfg.get("fields") or list(DEFAULT_FIELDS)) if f in REPORT_FIELDS] or list(DEFAULT_FIELDS)
+        hour_keys = [f"{h:02d}" for h in range(24)]
+        columns: List[str] = []
+        for field in selected:
+            if field in HOURLY_EXPORT_PREFIXES:
+                prefix = HOURLY_EXPORT_PREFIXES[field]
+                columns.extend(f"{prefix}_{h}_et" for h in hour_keys)
+            else:
+                columns.append(field)
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(columns)
+        for row in rows:
+            hours_et = row.get("hours_et") or []
+            cells = []
+            for field in selected:
+                if field in HOURLY_EXPORT_PREFIXES:
+                    vals = row.get(field) or []
+                    by_hour: Dict[str, Any] = {}
+                    for idx, val in enumerate(vals):
+                        h_label = hours_et[idx][:2] if idx < len(hours_et) else f"{idx:02d}"
+                        if h_label not in by_hour:
+                            by_hour[h_label] = val
+                    cells.extend(csv_cell(by_hour.get(h)) for h in hour_keys)
+                else:
+                    cells.append(csv_cell(row.get(field)))
+            writer.writerow(cells)
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}_{run.id}.csv"'},
+        )
+
+    columns = [
+        "cluster", "environment", "datacenter", "scope", "namespace", "binding_kind",
+        "binding_name", "cluster_role", "subject_kind", "subject_name", "total_users",
+        "matching_users", "nonmatching_users", "finding", "detail",
+    ]
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()

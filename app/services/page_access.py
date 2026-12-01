@@ -57,7 +57,7 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "default_role": "operator",
         "minimum_role": "operator",
         "edit_default_role": "admin",
-        "edit_minimum_role": "operator",
+        "edit_minimum_role": "admin",
     },
     {
         "key": "mapid_mappings",

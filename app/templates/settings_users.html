@@ -54,7 +54,7 @@
                         {% if p.get('edit_default_role') %}
                         <select class="form-input page-edit-access-select" data-page-key="{{ p.key }}" style="padding:0.35rem;">
                             {% for role_key, role_label in role_labels.items() %}
-                            {% if role_key != 'user' %}
+                            {% if role_key != 'user' and (p.get('edit_minimum_role') != 'admin' or role_key == 'admin') %}
                             <option value="{{ role_key }}" {% if page_edit_access_config.get(p.key) == role_key %}selected{% endif %}>{{ role_label }}</option>
                             {% endif %}
                             {% endfor %}

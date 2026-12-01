@@ -1,69 +1,46 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="page-header">
-    <div>
-        <h1 class="page-title">Cluster Operators</h1>
-        <p style="margin:0.35rem 0 0 0; color:var(--text-secondary); font-size:0.9rem;">
-            Track installed market operators and version consistency across the fleet.
-        </p>
-    </div>
-    <div style="display:flex; align-items:center; gap:0.5rem;">
-        <button class="btn btn-secondary btn-sm" title="Export to Excel"
-            onclick="exportTable('Operator_Matrix', 'excel', 'operators-matrix-table')">
-            <i class="fas fa-file-excel"></i> Excel
-        </button>
-        <button class="btn btn-secondary btn-sm" title="Export to CSV"
-            onclick="exportTable('Operator_Matrix', 'csv', 'operators-matrix-table')">
-            <i class="fas fa-file-csv"></i> CSV
-        </button>
-        <div class="inventory-search">
-            <i class="fas fa-search"></i>
-            <input type="text" id="operator-search" placeholder="Search operators or clusters..." onkeyup="filterOperators()">
+<!-- Compact Unified Operators Toolbar -->
+<div class="card" style="padding: 0.6rem 0.85rem; margin-bottom: 0.75rem;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.65rem; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+            <div class="inventory-search">
+                <i class="fas fa-search"></i>
+                <input type="text" id="operator-search" placeholder="Search operators or clusters..." onkeyup="filterOperators()" style="width:210px;">
+            </div>
+            <button class="filter-btn" onclick="toggleOperatorFilter(this, 'DEV')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">DEV</button>
+            <button class="filter-btn" onclick="toggleOperatorFilter(this, 'UAT')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">UAT</button>
+            <button class="filter-btn" onclick="toggleOperatorFilter(this, 'PROD')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">PROD</button>
+            <div style="width:1px; background:var(--border-color); height:18px;"></div>
+            <button class="filter-btn" onclick="toggleOperatorFilter(this, 'AZURE')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">AZURE</button>
+            <button class="filter-btn" onclick="toggleOperatorFilter(this, 'HCI')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">HCI</button>
+            <div id="operator-upgrade-alert" style="display:none;"></div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; margin-left:auto;">
+            <div id="snapshot-timestamp-indicator" style="font-size:0.72rem; color:var(--text-secondary); display:none;">
+                <i class="fas fa-clock" style="margin-right:0.25rem; opacity:0.6;"></i>
+                <span id="snapshot-time-display" style="font-weight:600; color:var(--accent-color);"></span>
+            </div>
+
+            <div style="display:flex; gap:0.6rem; font-size:0.7rem; padding:0.22rem 0.6rem; background:rgba(15,23,42,0.5); border-radius:6px; border:1px solid var(--border-color);">
+                <span style="display:inline-flex; align-items:center; gap:0.3rem;"><span class="ver-pill ver-match" style="cursor:default; font-size:0.65rem; padding:1px 6px;">Match</span></span>
+                <span style="display:inline-flex; align-items:center; gap:0.3rem;"><span class="ver-pill ver-mismatch" style="cursor:default; font-size:0.65rem; padding:1px 6px;">Drift</span></span>
+            </div>
+
+            <button class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" title="Export to Excel"
+                onclick="exportTable('Operator_Matrix', 'excel', 'operators-matrix-table')">
+                <i class="fas fa-file-excel"></i> Excel
+            </button>
+            <button class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" title="Export to CSV"
+                onclick="exportTable('Operator_Matrix', 'csv', 'operators-matrix-table')">
+                <i class="fas fa-file-csv"></i> CSV
+            </button>
         </div>
     </div>
 </div>
 <div>
-    <!-- Filter Buttons & Legend -->
-    <div style="margin-bottom: 1.5rem; display:flex; align-items:center; gap:0.5rem;">
-        <button class="filter-btn" onclick="toggleOperatorFilter(this, 'DEV')"
-            style="font-size:0.8rem; padding:0.4rem 0.8rem;">DEV</button>
-        <button class="filter-btn" onclick="toggleOperatorFilter(this, 'UAT')"
-            style="font-size:0.8rem; padding:0.4rem 0.8rem;">UAT</button>
-        <button class="filter-btn" onclick="toggleOperatorFilter(this, 'PROD')"
-            style="font-size:0.8rem; padding:0.4rem 0.8rem;">PROD</button>
-        <div style="width:1px; background:var(--border-color); margin:0 0.25rem; height:20px;"></div>
-        <button class="filter-btn" onclick="toggleOperatorFilter(this, 'AZURE')"
-            style="font-size:0.8rem; padding:0.4rem 0.8rem;">AZURE</button>
-        <button class="filter-btn" onclick="toggleOperatorFilter(this, 'HCI')"
-            style="font-size:0.8rem; padding:0.4rem 0.8rem;">HCI</button>
-
-        <div id="operator-upgrade-alert" style="display:none;"></div>
-
-        <!-- Snapshot Timestamp -->
-        <div id="snapshot-timestamp-indicator"
-            style="margin-left:auto; font-size: 0.75rem; color: var(--text-secondary); opacity: 0.8; display:none;">
-            <i class="fas fa-clock" style="margin-right:0.4rem; opacity:0.5;"></i>
-            Data as of: <span id="snapshot-time-display" style="font-weight:600; color:var(--accent-color);"></span>
-        </div>
-
-        <!-- Legend (Aligned Right) -->
-        <div
-            style="margin-left:1rem; display:flex; gap: 1rem; font-size: 0.75rem; padding: 0.4rem 1rem; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border-color); height: fit-content;">
-            <div style="display:flex; align-items:center; gap: 0.4rem;">
-                <span class="ver-pill ver-match" style="cursor:default; font-size:0.7rem;">Version</span>
-                <span style="color:var(--text-secondary);">Consensus</span>
-            </div>
-            <div style="display:flex; align-items:center; gap: 0.4rem;">
-                <span class="ver-pill ver-mismatch" style="cursor:default; font-size:0.7rem;">Version</span>
-                <span style="color:var(--text-secondary);">Variance</span>
-            </div>
-            <div style="display:flex; align-items:center; gap: 0.4rem;">
-                <b style="color:var(--text-secondary);">-</b>
-                <span style="color:var(--text-secondary); font-style: italic;">Not Installed</span>
-            </div>
-        </div>
-    </div>
 
     <div id="loading-matrix" style="text-align:center; padding: 4rem;">
         <i class="fas fa-circle-notch fa-spin fa-2x" style="color:var(--accent-color);"></i>
@@ -196,9 +173,10 @@
 
     #matrix-container th,
     #matrix-container td {
-        padding: 1rem;
+        padding: 0.38rem 0.6rem;
         vertical-align: middle;
         white-space: nowrap;
+        font-size: 0.82rem;
     }
 
     /* Sticky Top Header */
@@ -236,20 +214,21 @@
 
     /* Rotate Cluster Headers */
     .cluster-header {
-        height: 140px;
+        height: 108px;
         white-space: nowrap;
         position: relative;
     }
 
     .cluster-header>div {
-        transform: translate(0px, 50px) rotate(-45deg);
-        width: 30px;
+        transform: translate(0px, 36px) rotate(-45deg);
+        width: 28px;
         transform-origin: center bottom;
     }
 
     .cluster-header span {
         border-bottom: 1px solid var(--border-color);
-        padding: 5px 10px;
+        padding: 3px 8px;
+        font-size: 0.78rem;
     }
 
     /* Grid Cell Styles */

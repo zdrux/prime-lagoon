@@ -838,11 +838,85 @@
         if (typeof showGlobalToast === 'function') showGlobalToast('Updated Thanos Namespace CPU queries');
     }
 
-    /* === Direct Namespace CPU Cluster & Date Picker Modal === */
+    /* === Direct Namespace CPU Unified 2-Column Picker Modal === */
     let _nsCpuClusters = [];
+    const _nsCpuFilters = { env: new Set(), dc: new Set() };
+
+    function renderNsCpuClusterList() {
+        const listEl = document.getElementById('nscpu-cluster-list');
+        if (!listEl) return;
+        const checkedSet = new Set(Array.from(document.querySelectorAll('.nscpu-cluster-cb:checked')).map(cb => Number(cb.value)));
+        const hasExisting = document.querySelectorAll('.nscpu-cluster-cb').length > 0;
+        const visible = _nsCpuClusters.filter(c => {
+            if (_nsCpuFilters.env.size && !_nsCpuFilters.env.has((c.environment || '').toUpperCase())) return false;
+            if (_nsCpuFilters.dc.size && !_nsCpuFilters.dc.has((c.datacenter || '').toUpperCase())) return false;
+            return true;
+        });
+        if (!visible.length) {
+            listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);">No matching Thanos-enabled clusters.</div>';
+            updateNsCpuSelectionCount();
+            return;
+        }
+        listEl.innerHTML = visible.map(c => {
+            const isChecked = hasExisting ? checkedSet.has(c.id) : true;
+            return `
+            <label style="display:flex; align-items:center; justify-content:space-between; padding:0.35rem 0.6rem; border-bottom:1px solid var(--border-color); cursor:pointer; font-size:0.82rem;">
+                <span style="display:flex; align-items:center; gap:0.5rem;">
+                    <input type="checkbox" class="nscpu-cluster-cb" value="${c.id}" ${isChecked ? 'checked' : ''} onchange="updateNsCpuSelectionCount()">
+                    <strong>${escapeHtml(c.name)}</strong>
+                </span>
+                <span style="display:flex; gap:0.3rem;">
+                    <span class="badge badge-green" style="font-size:0.65rem;">${escapeHtml(c.environment || '-')}</span>
+                    <span class="badge badge-blue" style="font-size:0.65rem;">${escapeHtml(c.datacenter || '-')}</span>
+                </span>
+            </label>`;
+        }).join('');
+        updateNsCpuSelectionCount();
+    }
+
+    function updateNsCpuSelectionCount() {
+        const el = document.getElementById('nscpu-selection-count');
+        if (!el) return;
+        const checked = document.querySelectorAll('.nscpu-cluster-cb:checked').length;
+        el.textContent = `${checked} of ${_nsCpuClusters.length} selected`;
+    }
+
+    function toggleNsCpuFilter(btn, group, val) {
+        const set = _nsCpuFilters[group];
+        if (set.has(val)) { set.delete(val); btn.classList.remove('active'); }
+        else { set.add(val); btn.classList.add('active'); }
+        renderNsCpuClusterList();
+    }
+
+    function selectAllNsCpuClusters(mode) {
+        document.querySelectorAll('.nscpu-cluster-cb').forEach(cb => {
+            cb.checked = (mode === 'all' || mode === 'matching');
+        });
+        updateNsCpuSelectionCount();
+    }
+
+    function setNsCpuDatePreset(start, end) {
+        document.getElementById('nscpu-start-date').value = start;
+        document.getElementById('nscpu-end-date').value = end;
+    }
+
+    function moveNsCpuField(btn, delta) {
+        const row = btn.closest('.nscpu-field-row');
+        const list = document.getElementById('nscpu-fields-list');
+        if (!row || !list) return;
+        if (delta < 0 && row.previousElementSibling) {
+            list.insertBefore(row, row.previousElementSibling);
+        } else if (delta > 0 && row.nextElementSibling) {
+            list.insertBefore(row.nextElementSibling, row);
+        }
+    }
+
     async function openNamespaceCpuRunModal() {
         const modal = document.getElementById('nscpu-quick-run-modal');
         if (!modal) return;
+        _nsCpuFilters.env.clear();
+        _nsCpuFilters.dc.clear();
+        modal.querySelectorAll('.nscpu-filter-btn').forEach(b => b.classList.remove('active'));
         modal.classList.add('open');
         const listEl = document.getElementById('nscpu-cluster-list');
         listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin"></i> Loading Thanos-enabled clusters...</div>';
@@ -853,17 +927,11 @@
             _nsCpuClusters = (await res.json()).filter(c => c.collecting);
             if (!_nsCpuClusters.length) {
                 listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);">No clusters have Namespace CPU (Thanos) collection enabled.</div>';
+                updateNsCpuSelectionCount();
                 return;
             }
-            listEl.innerHTML = _nsCpuClusters.map(c => `
-                <label style="display:flex; align-items:center; justify-content:space-between; padding:0.4rem 0.6rem; border-bottom:1px solid var(--border-color); cursor:pointer; font-size:0.84rem;">
-                    <span style="display:flex; align-items:center; gap:0.5rem;">
-                        <input type="checkbox" class="nscpu-cluster-cb" value="${c.id}" checked>
-                        <strong>${escapeHtml(c.name)}</strong>
-                    </span>
-                    <span style="font-size:0.74rem; color:var(--text-secondary);">${escapeHtml(c.environment || '')} / ${escapeHtml(c.datacenter || '')}</span>
-                </label>
-            `).join('');
+            listEl.innerHTML = '';
+            renderNsCpuClusterList();
         } catch (e) {
             listEl.innerHTML = `<div style="padding:1rem; color:var(--danger-color);">${escapeHtml(e.message)}</div>`;
         }
@@ -872,13 +940,11 @@
         const modal = document.getElementById('nscpu-quick-run-modal');
         if (modal) modal.classList.remove('open');
     }
-    function selectAllNsCpuClusters(checked) {
-        document.querySelectorAll('.nscpu-cluster-cb').forEach(cb => cb.checked = checked);
-    }
     async function executeNamespaceCpuQuickRun() {
         const ids = Array.from(document.querySelectorAll('.nscpu-cluster-cb:checked')).map(cb => Number(cb.value));
         const start = document.getElementById('nscpu-start-date').value;
         const end = document.getElementById('nscpu-end-date').value;
+        const selectedFields = Array.from(document.querySelectorAll('#nscpu-fields-list input[type="checkbox"]:checked')).map(cb => cb.value);
         if (!ids.length) { alert('Select at least one cluster.'); return; }
         if (!start || !end) { alert('Select a start and end date.'); return; }
         const btn = document.getElementById('nscpu-launch-btn');
@@ -892,7 +958,6 @@
             try {
                 const startRes = await fetch(`/api/reporting/namespace-cpu/run-now/${cid}?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`, { method: 'POST' });
                 if (!startRes.ok) { failed++; continue; }
-                // Poll until finished
                 for (let tries = 0; tries < 90; tries++) {
                     await new Promise(r => setTimeout(r, 1200));
                     const pollRes = await fetch(`/api/reporting/namespace-cpu/run-now/${cid}?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
@@ -916,40 +981,84 @@
         } catch (_) {}
         btn.disabled = false;
         closeNamespaceCpuRunModal();
-        window.location.href = '/reports?tab=namespace-cpu';
+        const qs = new URLSearchParams({ tab: 'namespace-cpu', start, end });
+        if (selectedFields.length) qs.set('fields', selectedFields.join(','));
+        window.location.href = '/reports?' + qs.toString();
     }
 </script>
 
-<!-- Direct Namespace CPU Cluster & Date Picker Modal -->
+<!-- Direct Namespace CPU Unified 2-Column Picker Modal -->
 <div id="nscpu-quick-run-modal" class="modal" onclick="if(event.target===this) closeNamespaceCpuRunModal()">
-    <div class="modal-content" style="max-width: 620px; width: 92vw;">
+    <div class="modal-content" style="max-width: 920px; width: 94vw;">
         <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
             <h3 style="margin:0; font-size:1rem;"><i class="fas fa-microchip" style="color:#a855f7; margin-right:8px;"></i> Run Namespace Average vCPU by Hour</h3>
             <span class="close-btn" onclick="closeNamespaceCpuRunModal()">&times;</span>
         </div>
         <div class="modal-body" style="padding:0;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
-                <label class="form-label" style="margin:0;">Target Clusters (Thanos enabled)</label>
-                <div style="display:flex; gap:0.35rem;">
-                    <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.72rem;" onclick="selectAllNsCpuClusters(true)">All</button>
-                    <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.72rem;" onclick="selectAllNsCpuClusters(false)">None</button>
-                </div>
-            </div>
-            <div id="nscpu-cluster-list" style="max-height:220px; overflow-y:auto; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:8px; margin-bottom:1rem;"></div>
+            <div class="report-picker-grid">
+                <!-- Left Pane: Target Clusters + Date Range -->
+                <div class="report-picker-pane">
+                    <div class="report-picker-pane-header">
+                        <span><i class="fas fa-server" style="color:var(--accent-color); margin-right:6px;"></i> Target Clusters</span>
+                        <span class="badge badge-blue" id="nscpu-selection-count" style="font-size:0.72rem;">0 selected</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.4rem; margin-bottom:0.6rem;">
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.25rem;">
+                            <button type="button" class="filter-btn nscpu-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleNsCpuFilter(this, 'env', 'DEV')">DEV</button>
+                            <button type="button" class="filter-btn nscpu-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleNsCpuFilter(this, 'env', 'UAT')">UAT</button>
+                            <button type="button" class="filter-btn nscpu-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleNsCpuFilter(this, 'env', 'PROD')">PROD</button>
+                            <span style="width:1px; height:14px; background:var(--border-color); margin:0 2px;"></span>
+                            <button type="button" class="filter-btn nscpu-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleNsCpuFilter(this, 'dc', 'AZURE')">AZURE</button>
+                            <button type="button" class="filter-btn nscpu-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleNsCpuFilter(this, 'dc', 'HCI')">HCI</button>
+                        </div>
+                        <div style="display:flex; gap:0.25rem;">
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.45rem; font-size:0.7rem;" onclick="selectAllNsCpuClusters('all')">All</button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.45rem; font-size:0.7rem;" onclick="selectAllNsCpuClusters('none')">None</button>
+                        </div>
+                    </div>
+                    <div id="nscpu-cluster-list" class="report-picker-scroll" style="max-height:190px; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:6px; margin-bottom:0.75rem;"></div>
 
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.85rem; margin-bottom:0.75rem;">
-                <div class="form-group" style="margin:0;">
-                    <label class="form-label">From (ET)</label>
-                    <input type="date" id="nscpu-start-date" class="form-input" value="{{ cpu_latest_day }}" max="{{ cpu_latest_day }}">
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.65rem; margin-bottom:0.5rem;">
+                        <div class="form-group" style="margin:0;">
+                            <label class="form-label" style="font-size:0.78rem; margin-bottom:0.25rem;">From (ET)</label>
+                            <input type="date" id="nscpu-start-date" class="form-input" style="padding:0.4rem 0.6rem; font-size:0.82rem;" value="{{ cpu_latest_day }}" max="{{ cpu_latest_day }}">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label class="form-label" style="font-size:0.78rem; margin-bottom:0.25rem;">Through (ET)</label>
+                            <input type="date" id="nscpu-end-date" class="form-input" style="padding:0.4rem 0.6rem; font-size:0.82rem;" value="{{ cpu_latest_day }}" max="{{ cpu_latest_day }}">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:0.4rem;">
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.2rem 0.6rem; font-size:0.74rem;" onclick="setNsCpuDatePreset('{{ cpu_last_week_start }}', '{{ cpu_last_week_end }}')">Prior week</button>
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.2rem 0.6rem; font-size:0.74rem;" onclick="setNsCpuDatePreset('{{ cpu_prior_month_start }}', '{{ cpu_prior_month_end }}')">Prior month</button>
+                    </div>
                 </div>
-                <div class="form-group" style="margin:0;">
-                    <label class="form-label">Through (ET)</label>
-                    <input type="date" id="nscpu-end-date" class="form-input" value="{{ cpu_latest_day }}" max="{{ cpu_latest_day }}">
+
+                <!-- Right Pane: Report Fields (Toggle & Reorder) -->
+                <div class="report-picker-pane">
+                    <div class="report-picker-pane-header">
+                        <span><i class="fas fa-columns" style="color:var(--accent-color); margin-right:6px;"></i> Report Fields</span>
+                        <span style="font-size:0.72rem; color:var(--text-secondary);">Toggle &amp; reorder</span>
+                    </div>
+                    <div id="nscpu-fields-list" class="report-picker-scroll" style="max-height:310px;">
+                        {% for key, label in cpu_report_fields.items() %}
+                        <div class="nscpu-field-row" style="display:flex; align-items:center; justify-content:space-between; padding:0.32rem 0.5rem; border-bottom:1px solid var(--border-color); font-size:0.82rem;">
+                            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; flex:1; margin:0;">
+                                <input type="checkbox" value="{{ key }}" {% if key in cpu_default_fields %}checked{% endif %}>
+                                <span>{{ label }}</span>
+                            </label>
+                            <div style="display:flex; gap:2px;">
+                                <button type="button" class="btn-icon" style="width:22px; height:22px; font-size:0.68rem;" onclick="moveNsCpuField(this, -1)" title="Move up"><i class="fas fa-arrow-up"></i></button>
+                                <button type="button" class="btn-icon" style="width:22px; height:22px; font-size:0.68rem;" onclick="moveNsCpuField(this, 1)" title="Move down"><i class="fas fa-arrow-down"></i></button>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
                 </div>
             </div>
-            <div id="nscpu-run-status" style="font-size:0.82rem; color:var(--text-secondary); min-height:1.2rem;"></div>
+            <div id="nscpu-run-status" style="font-size:0.82rem; color:var(--text-secondary); margin-top:0.65rem; min-height:1.1rem;"></div>
         </div>
-        <div class="modal-footer" style="padding:1rem 0 0; margin-top:0.75rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
+        <div class="modal-footer" style="padding:0.9rem 0 0; margin-top:0.5rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
             <button type="button" class="btn btn-secondary" onclick="closeNamespaceCpuRunModal()">Cancel</button>
             <button type="button" class="btn btn-primary" id="nscpu-launch-btn" onclick="executeNamespaceCpuQuickRun()"><i class="fas fa-play"></i> Run Report</button>
         </div>

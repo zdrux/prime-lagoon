@@ -5,6 +5,7 @@ from typing import Any, List, Dict, Optional
 
 from datetime import datetime, timedelta, timezone
 import json
+from threading import Lock
 from app.database import get_session
 from app.models import Cluster, LicenseUsage, MapidLicenseUsage, AppConfig, LicenseRule, ClusterSnapshot, User
 from app.dependencies import get_current_user_optional
@@ -617,6 +618,9 @@ class DashboardCache:
 
 dashboard_cache = DashboardCache()
 
+_SUMMARY_LIVE_LOCK = Lock()
+
+
 @router.get("/summary")
 def get_dashboard_summary(snapshot_time: Optional[str] = Query(None), mode: Optional[str] = Query(None), refresh: bool = Query(False), session: Session = Depends(get_session)):
     ttl_minutes = int((session.get(AppConfig, "DASHBOARD_CACHE_TTL_MINUTES") or AppConfig(value="15")).value)
@@ -625,6 +629,23 @@ def get_dashboard_summary(snapshot_time: Optional[str] = Query(None), mode: Opti
     if not snapshot_time and mode != "fast" and not refresh:
         if dashboard_cache.is_valid(ttl_minutes):
             return dashboard_cache.data
+
+    # Single-flight guard for Live Mode so concurrent visitors don't trigger duplicate 45-cluster polls
+    is_live_poll = (not snapshot_time and mode != "fast")
+    if is_live_poll:
+        _SUMMARY_LIVE_LOCK.acquire()
+        if not refresh and dashboard_cache.is_valid(ttl_minutes):
+            _SUMMARY_LIVE_LOCK.release()
+            return dashboard_cache.data
+
+    try:
+        return _compute_dashboard_summary(snapshot_time, mode, refresh, ttl_minutes, session)
+    finally:
+        if is_live_poll:
+            _SUMMARY_LIVE_LOCK.release()
+
+
+def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str], refresh: bool, ttl_minutes: int, session: Session):
 
     clusters = session.exec(select(Cluster)).all()
     
@@ -875,7 +896,7 @@ def get_dashboard_summary(snapshot_time: Optional[str] = Query(None), mode: Opti
     else:
         # Parallel Execution for Live Mode
         # Use a manual executor to allow early exit (shutdown wait=False)
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=10)
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(20, max(1, len(clusters))))
         try:
             for cluster in clusters:
                 futures[executor.submit(process_cluster, cluster)] = cluster
@@ -985,8 +1006,8 @@ def get_dashboard_summary(snapshot_time: Optional[str] = Query(None), mode: Opti
         "ttl_minutes": ttl_minutes
     }
 
-    # Save to Cache in Live Mode
-    if not snapshot_time:
+    # Save to Cache in Live Mode only (never overwrite live cache with fast-mode snapshot data)
+    if not snapshot_time and mode != "fast":
         dashboard_cache.set(response_data)
 
     return response_data
@@ -1931,6 +1952,67 @@ def get_resource_trends_diffs(
     return changes
 
 
+_SEARCH_INDEX_LOCK = Lock()
+# cluster_id -> {"snap_id": int, "projects": [(name, name_l, mapid, mapid_l)], "nodes": [(name, name_l, mapid, mapid_l, vcpu)]}
+_SEARCH_INDEX: Dict[int, Dict[str, Any]] = {}
+
+
+def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+    if not cluster_ids:
+        return {}
+    latest_rows = session.exec(
+        select(ClusterSnapshot.cluster_id, func.max(ClusterSnapshot.id))
+        .where(
+            ClusterSnapshot.cluster_id.in_(cluster_ids),
+            ClusterSnapshot.status == "Success",
+        )
+        .group_by(ClusterSnapshot.cluster_id)
+    ).all()
+    latest_map = {cid: sid for cid, sid in latest_rows if sid is not None}
+
+    stale_ids = []
+    with _SEARCH_INDEX_LOCK:
+        for cid, sid in latest_map.items():
+            cached = _SEARCH_INDEX.get(cid)
+            if not cached or cached.get("snap_id") != sid:
+                stale_ids.append(sid)
+
+    if stale_ids:
+        snaps = session.exec(
+            select(ClusterSnapshot.id, ClusterSnapshot.cluster_id, ClusterSnapshot.data_json)
+            .where(ClusterSnapshot.id.in_(stale_ids))
+        ).all()
+        updates: Dict[int, Dict[str, Any]] = {}
+        for sid, cid, raw_json in snaps:
+            proj_entries = []
+            node_entries = []
+            if raw_json:
+                try:
+                    data = json.loads(raw_json)
+                except Exception:
+                    data = {}
+                for proj in data.get("projects") or []:
+                    meta = proj.get("metadata") or {}
+                    p_name = meta.get("name") or ""
+                    labels = meta.get("labels") or {}
+                    p_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
+                    proj_entries.append((p_name, p_name.lower(), p_mapid, p_mapid.lower()))
+                for node in data.get("nodes") or []:
+                    meta = node.get("metadata") or {}
+                    n_name = meta.get("name") or ""
+                    labels = meta.get("labels") or {}
+                    n_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
+                    cap = (node.get("status") or {}).get("capacity") or {}
+                    vcpu = cap.get("cpu", "-")
+                    node_entries.append((n_name, n_name.lower(), n_mapid, n_mapid.lower(), vcpu))
+            updates[cid] = {"snap_id": sid, "projects": proj_entries, "nodes": node_entries}
+        with _SEARCH_INDEX_LOCK:
+            _SEARCH_INDEX.update(updates)
+
+    with _SEARCH_INDEX_LOCK:
+        return {cid: _SEARCH_INDEX[cid] for cid in latest_map if cid in _SEARCH_INDEX}
+
+
 @router.get("/search")
 def universal_fleet_search(
     q: str = "",
@@ -1941,10 +2023,9 @@ def universal_fleet_search(
     require_page_access("dashboard", user, session)
     query = (q or "").strip().lower()
 
-    from app.models import MapIdAppMapping, MapidLicenseUsage
+    from app.models import MapIdAppMapping
 
     clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
-    cluster_map = {c.id: c for c in clusters}
 
     matched_clusters = [
         {
@@ -1963,7 +2044,7 @@ def universal_fleet_search(
 
     # MapId app names
     app_mappings = {
-        m.mapid.lower(): {"mapid": m.mapid, "app_name": m.app_name, "lob": m.lob}
+        m.mapid.lower(): {"mapid": m.mapid, "app_name": m.app_name, "app_name_l": (m.app_name or "").lower(), "lob": m.lob}
         for m in session.exec(select(MapIdAppMapping)).all()
     }
 
@@ -1972,49 +2053,36 @@ def universal_fleet_search(
     mapid_trees: dict = {}
 
     if query:
+        index = _get_search_index(session, [c.id for c in clusters])
         for c in clusters:
-            snap = session.exec(
-                select(ClusterSnapshot)
-                .where(
-                    ClusterSnapshot.cluster_id == c.id,
-                    ClusterSnapshot.status == "Success",
-                )
-                .order_by(ClusterSnapshot.timestamp.desc())
-                .limit(1)
-            ).first()
-            if not snap or not snap.data_json:
+            entry = index.get(c.id)
+            if not entry:
                 continue
-            try:
-                data = json.loads(snap.data_json)
-            except Exception:
-                continue
+            env = c.environment or "DEV"
+            dc = c.datacenter or "Azure"
 
             # Search projects / namespaces
-            for proj in data.get("projects", []):
-                meta = proj.get("metadata") or {}
-                p_name = meta.get("name") or ""
-                labels = meta.get("labels") or {}
-                p_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
-                app_info = app_mappings.get(p_mapid.lower(), {})
-                app_name = app_info.get("app_name", "")
+            for p_name, p_name_l, p_mapid, p_mapid_l in entry["projects"]:
+                app_info = app_mappings.get(p_mapid_l) if p_mapid_l else None
+                app_name = app_info["app_name"] if app_info else ""
+                app_name_l = app_info["app_name_l"] if app_info else ""
 
                 if (
-                    query in p_name.lower()
-                    or (p_mapid and query in p_mapid.lower())
-                    or (app_name and query in app_name.lower())
+                    query in p_name_l
+                    or (p_mapid_l and query in p_mapid_l)
+                    or (app_name_l and query in app_name_l)
                 ):
-                    item = {
-                        "name": p_name,
-                        "cluster_id": c.id,
-                        "cluster_name": c.name,
-                        "environment": c.environment or "DEV",
-                        "datacenter": c.datacenter or "Azure",
-                        "mapid": p_mapid,
-                        "app_name": app_name,
-                    }
                     if len(projects_matches) < 25:
-                        projects_matches.append(item)
-                    if p_mapid and (query in p_mapid.lower() or (app_name and query in app_name.lower())):
+                        projects_matches.append({
+                            "name": p_name,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                            "datacenter": dc,
+                            "mapid": p_mapid,
+                            "app_name": app_name,
+                        })
+                    if p_mapid and (query in p_mapid_l or (app_name_l and query in app_name_l)):
                         tree = mapid_trees.setdefault(
                             p_mapid,
                             {
@@ -2028,8 +2096,8 @@ def universal_fleet_search(
                             {
                                 "cluster_id": c.id,
                                 "cluster_name": c.name,
-                                "environment": c.environment or "DEV",
-                                "datacenter": c.datacenter or "Azure",
+                                "environment": env,
+                                "datacenter": dc,
                                 "projects": [],
                                 "nodes": [],
                             },
@@ -2038,33 +2106,27 @@ def universal_fleet_search(
                             c_branch["projects"].append(p_name)
 
             # Search nodes
-            for node in data.get("nodes", []):
-                meta = node.get("metadata") or {}
-                n_name = meta.get("name") or ""
-                labels = meta.get("labels") or {}
-                n_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
-                app_info = app_mappings.get(n_mapid.lower(), {})
-                app_name = app_info.get("app_name", "")
-                cap = (node.get("status") or {}).get("capacity") or {}
-                vcpu = cap.get("cpu", "-")
+            for n_name, n_name_l, n_mapid, n_mapid_l, vcpu in entry["nodes"]:
+                app_info = app_mappings.get(n_mapid_l) if n_mapid_l else None
+                app_name = app_info["app_name"] if app_info else ""
+                app_name_l = app_info["app_name_l"] if app_info else ""
 
                 if (
-                    query in n_name.lower()
-                    or (n_mapid and query in n_mapid.lower())
-                    or (app_name and query in app_name.lower())
+                    query in n_name_l
+                    or (n_mapid_l and query in n_mapid_l)
+                    or (app_name_l and query in app_name_l)
                 ):
-                    item = {
-                        "name": n_name,
-                        "cluster_id": c.id,
-                        "cluster_name": c.name,
-                        "environment": c.environment or "DEV",
-                        "datacenter": c.datacenter or "Azure",
-                        "mapid": n_mapid,
-                        "vcpu": vcpu,
-                    }
                     if len(nodes_matches) < 25:
-                        nodes_matches.append(item)
-                    if n_mapid and (query in n_mapid.lower() or (app_name and query in app_name.lower())):
+                        nodes_matches.append({
+                            "name": n_name,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                            "datacenter": dc,
+                            "mapid": n_mapid,
+                            "vcpu": vcpu,
+                        })
+                    if n_mapid and (query in n_mapid_l or (app_name_l and query in app_name_l)):
                         tree = mapid_trees.setdefault(
                             n_mapid,
                             {
@@ -2078,8 +2140,8 @@ def universal_fleet_search(
                             {
                                 "cluster_id": c.id,
                                 "cluster_name": c.name,
-                                "environment": c.environment or "DEV",
-                                "datacenter": c.datacenter or "Azure",
+                                "environment": env,
+                                "datacenter": dc,
                                 "projects": [],
                                 "nodes": [],
                             },

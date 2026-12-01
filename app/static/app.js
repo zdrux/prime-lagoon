@@ -6918,17 +6918,32 @@ function toggleSmFlagFilter(flag, btn) {
     applySmNamespaceFilters();
 }
 
+function toggleSmNamespaceRow(row) {
+    const detailRow = row.nextElementSibling;
+    if (!detailRow || !detailRow.classList.contains('sm-ns-detail-row')) return;
+    const opening = detailRow.style.display === 'none';
+    detailRow.style.display = opening ? 'table-row' : 'none';
+    const icon = row.querySelector('.sm-ns-chevron');
+    if (icon) icon.style.transform = opening ? 'rotate(90deg)' : '';
+}
+
 function applySmNamespaceFilters() {
     const q = (document.getElementById('sm-ns-search')?.value || '').trim().toLowerCase();
     window._smFilters.query = q;
     let shown = 0;
-    document.querySelectorAll('#sm-accordion .sm-ns-item').forEach(el => {
-        const matchCp = !window._smFilters.cp || el.dataset.cp === window._smFilters.cp;
-        const matchCfg = !window._smFilters.configuredOnly || el.dataset.configured === '1';
-        const matchDrift = !window._smFilters.driftedOnly || el.dataset.drifted === '1';
-        const matchQ = !q || (el.dataset.search || '').includes(q);
+    document.querySelectorAll('#sm-ns-tbody tr.sm-ns-item').forEach(row => {
+        const matchCp = !window._smFilters.cp || row.dataset.cp === window._smFilters.cp;
+        const matchCfg = !window._smFilters.configuredOnly || row.dataset.configured === '1';
+        const matchDrift = !window._smFilters.driftedOnly || row.dataset.drifted === '1';
+        const matchQ = !q || (row.dataset.search || '').includes(q);
         const visible = matchCp && matchCfg && matchDrift && matchQ;
-        el.style.display = visible ? '' : 'none';
+        row.style.display = visible ? '' : 'none';
+        const detailRow = row.nextElementSibling;
+        if (!visible && detailRow && detailRow.classList.contains('sm-ns-detail-row')) {
+            detailRow.style.display = 'none';
+            const icon = row.querySelector('.sm-ns-chevron');
+            if (icon) icon.style.transform = '';
+        }
         if (visible) shown++;
     });
     const cnt = document.getElementById('sm-ns-visible-count');
@@ -7057,8 +7072,8 @@ function renderServiceMeshPage(clusterData, meshData) {
         </div>
 
         <div id="sm-panel-namespaces" class="sm-subtab-panel">
-            <div class="card" style="padding:0.85rem 1rem;">
-                <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.65rem; margin-bottom:0.85rem;">
+            <div class="card" style="padding:0; overflow:hidden; margin:0;">
+                <div style="padding:0.6rem 1rem; border-bottom:1px solid var(--border-color); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.65rem;">
                     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem;">
                         <div class="inventory-search">
                             <i class="fas fa-search"></i>
@@ -7076,125 +7091,142 @@ function renderServiceMeshPage(clusterData, meshData) {
                     </div>
                 </div>
 
-                <div class="accordion" id="sm-accordion">
-                    ${sortedMembers.map(ns => {
-                        const meta = nsMeta[ns] || {};
-                        const nsGateways = gateways.filter(g => g.namespace === ns);
-                        const nsVS = vservices.filter(v => v.namespace === ns);
-                        const nsSE = serviceEntries.filter(se => se.namespace === ns);
-                        const hasConfig = nsGateways.length > 0 || nsVS.length > 0 || nsSE.length > 0;
-                        const cpName = meta.control_plane || '';
-                        const cpIsV3 = (meta.control_plane_type || '').includes('v3');
-                        const searchBlob = [
-                            ns, cpName, meta.mapid || '',
-                            ...nsGateways.map(g => g.name + ' ' + (g.servers || []).flatMap(s => s.hosts || []).join(' ')),
-                            ...nsVS.map(v => v.name + ' ' + (v.hosts || []).join(' ') + ' ' + (v.gateways || []).join(' ')),
-                            ...nsSE.map(se => se.name + ' ' + (se.hosts || []).join(' ')),
-                        ].join(' ').toLowerCase();
+                <div class="table-container">
+                    <table class="data-table" style="margin:0;">
+                        <thead>
+                            <tr>
+                                <th>Namespace</th>
+                                <th>Control Plane</th>
+                                <th>MAPID</th>
+                                <th>mTLS</th>
+                                <th style="text-align:right;">Pods</th>
+                                <th style="text-align:right;">GW</th>
+                                <th style="text-align:right;">VS</th>
+                                <th style="text-align:right;">SE</th>
+                                <th style="text-align:right;">Topology</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sm-ns-tbody">
+                            ${sortedMembers.map(ns => {
+                                const meta = nsMeta[ns] || {};
+                                const nsGateways = gateways.filter(g => g.namespace === ns);
+                                const nsVS = vservices.filter(v => v.namespace === ns);
+                                const nsSE = serviceEntries.filter(se => se.namespace === ns);
+                                const hasConfig = nsGateways.length > 0 || nsVS.length > 0 || nsSE.length > 0;
+                                const cpName = meta.control_plane || '';
+                                const cpIsV3 = (meta.control_plane_type || '').includes('v3');
+                                const searchBlob = [
+                                    ns, cpName, meta.mapid || '',
+                                    ...nsGateways.map(g => g.name + ' ' + (g.servers || []).flatMap(s => s.hosts || []).join(' ')),
+                                    ...nsVS.map(v => v.name + ' ' + (v.hosts || []).join(' ') + ' ' + (v.gateways || []).join(' ')),
+                                    ...nsSE.map(se => se.name + ' ' + (se.hosts || []).join(' ')),
+                                ].join(' ').toLowerCase();
 
-                        return `
-                        <div class="accordion-item sm-ns-item" data-cp="${_smEsc(cpName)}" data-configured="${hasConfig ? '1' : '0'}" data-drifted="${meta.version_drift ? '1' : '0'}" data-search="${_smEsc(searchBlob)}" style="background:rgba(15,23,42,0.45); border:1px solid var(--border-color); margin-bottom:0.45rem; border-radius:8px; overflow:hidden;">
-                            <div class="accordion-header" onclick="this.parentElement.classList.toggle('active')" style="display:flex; justify-content:space-between; align-items:center; padding:0.7rem 0.9rem; cursor:pointer; gap:0.65rem; flex-wrap:wrap;">
-                                <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
-                                    <i class="fas fa-chevron-right accordion-icon" style="transition:transform 0.2s; font-size:0.75rem; opacity:0.6;"></i>
-                                    <span style="font-weight:600; font-size:0.9rem;">${_smEsc(ns)}</span>
-                                    ${cpName ? `<span class="badge ${cpIsV3 ? 'badge-blue' : 'badge-purple'}" style="font-size:0.66rem;">${_smEsc(cpName)}</span>` : ''}
-                                    ${meta.mapid ? `<span class="badge badge-gray" style="font-size:0.66rem;">MAPID ${_smEsc(meta.mapid)}</span>` : ''}
-                                    ${mtlsBadge(meta.mtls_mode)}
-                                    ${meta.version_drift ? `<span class="badge badge-orange" style="font-size:0.66rem;" title="Running sidecar ${(meta.proxy_versions || []).join(', ')} vs CP ${meta.control_plane_version}"><i class="fas fa-exclamation-triangle"></i> Sidecar Drift</span>` : ''}
-                                </div>
-                                <div style="display:flex; align-items:center; gap:0.75rem; color:var(--text-secondary); font-size:0.78rem; white-space:nowrap;">
-                                    ${meta.pod_count ? `<span><i class="fas fa-cube"></i> ${meta.pod_count} pods</span>` : ''}
-                                    ${nsGateways.length ? `<span><i class="fas fa-door-open"></i> ${nsGateways.length} GW</span>` : ''}
-                                    ${nsVS.length ? `<span><i class="fas fa-code-branch"></i> ${nsVS.length} VS</span>` : ''}
-                                    ${nsSE.length ? `<span><i class="fas fa-arrow-up-right-from-square"></i> ${nsSE.length} SE</span>` : ''}
-                                    ${hasConfig ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.7rem;" onclick="openSmNamespaceGraph('${_smEsc(ns)}', event)" title="Open interactive topology graph"><i class="fas fa-diagram-project"></i> Graph</button>` : ''}
-                                </div>
-                            </div>
-                            <div class="accordion-body" style="display:none; padding:0.9rem 1rem; border-top:1px solid var(--border-color);">
-                                ${meta.proxy_versions && meta.proxy_versions.length ? `
-                                    <div style="font-size:0.76rem; color:var(--text-secondary); margin-bottom:0.75rem;">
-                                        <i class="fas fa-microchip" style="margin-right:4px;"></i> Running <code>istio-proxy</code>: <code>${_smEsc(meta.proxy_versions.join(', '))}</code>
-                                        ${meta.control_plane_version ? ` · Control Plane: <code>${_smEsc(meta.control_plane_version)}</code>` : ''}
-                                    </div>` : ''}
+                                return `
+                                <tr class="sm-ns-item" data-cp="${_smEsc(cpName)}" data-configured="${hasConfig ? '1' : '0'}" data-drifted="${meta.version_drift ? '1' : '0'}" data-search="${_smEsc(searchBlob)}" style="cursor:pointer;" onclick="toggleSmNamespaceRow(this)">
+                                    <td style="font-weight:600; white-space:nowrap;">
+                                        <i class="fas fa-chevron-right sm-ns-chevron" style="transition:transform 0.18s; font-size:0.7rem; opacity:0.55; margin-right:0.5rem;"></i>
+                                        <span>${_smEsc(ns)}</span>
+                                        ${meta.version_drift ? `<span class="badge badge-orange" style="font-size:0.64rem; margin-left:6px;" title="Running sidecar ${(meta.proxy_versions || []).join(', ')} vs CP ${meta.control_plane_version}"><i class="fas fa-exclamation-triangle"></i> Drift</span>` : ''}
+                                    </td>
+                                    <td>${cpName ? `<span class="badge ${cpIsV3 ? 'badge-blue' : 'badge-purple'}" style="font-size:0.68rem;">${_smEsc(cpName)}</span>` : '<span style="color:var(--text-secondary);">-</span>'}</td>
+                                    <td>${meta.mapid ? `<code>${_smEsc(meta.mapid)}</code>` : '<span style="color:var(--text-secondary);">-</span>'}</td>
+                                    <td>${mtlsBadge(meta.mtls_mode) || '<span style="color:var(--text-secondary);">-</span>'}</td>
+                                    <td style="text-align:right; font-family:monospace; color:${meta.pod_count ? 'var(--text-primary)' : 'var(--text-secondary)'};">${meta.pod_count || '-'}</td>
+                                    <td style="text-align:right; font-family:monospace; color:${nsGateways.length ? 'var(--text-primary)' : 'var(--text-secondary)'};">${nsGateways.length || '-'}</td>
+                                    <td style="text-align:right; font-family:monospace; color:${nsVS.length ? 'var(--text-primary)' : 'var(--text-secondary)'};">${nsVS.length || '-'}</td>
+                                    <td style="text-align:right; font-family:monospace; color:${nsSE.length ? 'var(--text-primary)' : 'var(--text-secondary)'};">${nsSE.length || '-'}</td>
+                                    <td style="text-align:right; white-space:nowrap;">
+                                        ${hasConfig ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:0.14rem 0.5rem; font-size:0.7rem;" onclick="openSmNamespaceGraph('${_smEsc(ns)}', event)" title="Open interactive topology graph"><i class="fas fa-diagram-project"></i> Graph</button>` : '<span style="color:var(--text-secondary);">-</span>'}
+                                    </td>
+                                </tr>
+                                <tr class="sm-ns-detail-row" style="display:none; background:rgba(15,23,42,0.5);">
+                                    <td colspan="9" style="padding:0.85rem 1.25rem; border-top:1px solid var(--border-color);">
+                                        ${meta.proxy_versions && meta.proxy_versions.length ? `
+                                            <div style="font-size:0.76rem; color:var(--text-secondary); margin-bottom:0.75rem;">
+                                                <i class="fas fa-microchip" style="margin-right:4px;"></i> Running <code>istio-proxy</code>: <code>${_smEsc(meta.proxy_versions.join(', '))}</code>
+                                                ${meta.control_plane_version ? ` · Control Plane: <code>${_smEsc(meta.control_plane_version)}</code>` : ''}
+                                            </div>` : ''}
 
-                                ${nsVS.length > 0 ? `
-                                    <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">Traffic Flow (Host → Gateway → VirtualService → Destination)</h6>
-                                    <div class="table-container" style="margin-bottom:0.85rem;">
-                                        <table class="data-table" style="margin:0; font-size:0.78rem;">
-                                            <thead><tr><th>Hosts</th><th>Gateways</th><th>VirtualService</th><th>Routes / Destinations</th></tr></thead>
-                                            <tbody>
-                                                ${nsVS.map(v => {
-                                                    const gwHtml = (v.gateways || []).length ? (v.gateways || []).map(ref => {
-                                                        if (ref === 'mesh') return '<span class="badge badge-gray" style="font-size:0.66rem;">mesh</span>';
-                                                        const exists = ref.includes('/') ? gwSet.has(ref) : (gwSet.has(`${ns}/${ref}`) || gwShortSet.has(ref));
-                                                        return exists
-                                                            ? `<code style="font-size:0.73rem;">${_smEsc(ref)}</code>`
-                                                            : `<span class="badge badge-red" style="font-size:0.66rem;" title="Gateway not found">${_smEsc(ref)} (Missing)</span>`;
-                                                    }).join(' ') : '<span style="color:var(--text-secondary);">mesh</span>';
+                                        ${nsVS.length > 0 ? `
+                                            <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">Traffic Flow (Host → Gateway → VirtualService → Destination)</h6>
+                                            <div class="table-container" style="margin-bottom:0.85rem;">
+                                                <table class="data-table" style="margin:0; font-size:0.78rem;">
+                                                    <thead><tr><th>Hosts</th><th>Gateways</th><th>VirtualService</th><th>Routes / Destinations</th></tr></thead>
+                                                    <tbody>
+                                                        ${nsVS.map(v => {
+                                                            const gwHtml = (v.gateways || []).length ? (v.gateways || []).map(ref => {
+                                                                if (ref === 'mesh') return '<span class="badge badge-gray" style="font-size:0.66rem;">mesh</span>';
+                                                                const exists = ref.includes('/') ? gwSet.has(ref) : (gwSet.has(`${ns}/${ref}`) || gwShortSet.has(ref));
+                                                                return exists
+                                                                    ? `<code style="font-size:0.73rem;">${_smEsc(ref)}</code>`
+                                                                    : `<span class="badge badge-red" style="font-size:0.66rem;" title="Gateway not found">${_smEsc(ref)} (Missing)</span>`;
+                                                            }).join(' ') : '<span style="color:var(--text-secondary);">mesh</span>';
 
-                                                    const routesHtml = (v.routes || []).length ? (v.routes || []).map(rt => {
-                                                        const dr = drByHost.get(`${ns}/${rt.destination}`) || drByHost.get(rt.destination);
-                                                        const tlsTag = dr && dr.tls_mode !== 'DEFAULT' ? ` <span class="badge badge-blue" style="font-size:0.62rem;">${_smEsc(dr.tls_mode)}</span>` : '';
-                                                        const portPart = rt.port ? `:${rt.port}` : '';
-                                                        const wPart = (rt.weight !== undefined && rt.weight !== 100) ? ` (${rt.weight}%)` : '';
-                                                        const rwPart = rt.rewrite ? ` <span class="badge badge-gray" style="font-size:0.62rem;" title="URI Rewrite">rewrite→${_smEsc(rt.rewrite)}</span>` : '';
-                                                        return `<div style="margin-bottom:3px;"><code style="font-size:0.71rem; color:#7dd3fc; background:rgba(56,189,248,0.1); padding:1px 5px; border-radius:4px;">${_smEsc(rt.match || '/*')}</code> → <strong>${_smEsc(rt.destination)}${_smEsc(portPart)}</strong>${_smEsc(wPart)}${rwPart}${tlsTag}</div>`;
-                                                    }).join('') : '<span style="color:var(--text-secondary);">-</span>';
+                                                            const routesHtml = (v.routes || []).length ? (v.routes || []).map(rt => {
+                                                                const dr = drByHost.get(`${ns}/${rt.destination}`) || drByHost.get(rt.destination);
+                                                                const tlsTag = dr && dr.tls_mode !== 'DEFAULT' ? ` <span class="badge badge-blue" style="font-size:0.62rem;">${_smEsc(dr.tls_mode)}</span>` : '';
+                                                                const portPart = rt.port ? `:${rt.port}` : '';
+                                                                const wPart = (rt.weight !== undefined && rt.weight !== 100) ? ` (${rt.weight}%)` : '';
+                                                                const rwPart = rt.rewrite ? ` <span class="badge badge-gray" style="font-size:0.62rem;" title="URI Rewrite">rewrite→${_smEsc(rt.rewrite)}</span>` : '';
+                                                                return `<div style="margin-bottom:3px;"><code style="font-size:0.71rem; color:#7dd3fc; background:rgba(56,189,248,0.1); padding:1px 5px; border-radius:4px;">${_smEsc(rt.match || '/*')}</code> → <strong>${_smEsc(rt.destination)}${_smEsc(portPart)}</strong>${_smEsc(wPart)}${rwPart}${tlsTag}</div>`;
+                                                            }).join('') : '<span style="color:var(--text-secondary);">-</span>';
 
-                                                    return `
-                                                    <tr>
-                                                        <td style="font-family:monospace; font-size:0.74rem;">${(v.hosts || []).map(h => `<div>${_smEsc(h)}</div>`).join('') || '-'}</td>
-                                                        <td>${gwHtml}</td>
-                                                        <td style="font-weight:600; color:var(--accent-color);">${_smEsc(v.name)}</td>
-                                                        <td>${routesHtml}</td>
-                                                    </tr>`;
-                                                }).join('')}
-                                            </tbody>
-                                        </table>
-                                    </div>` : ''}
+                                                            return `
+                                                            <tr>
+                                                                <td style="font-family:monospace; font-size:0.74rem;">${(v.hosts || []).map(h => `<div>${_smEsc(h)}</div>`).join('') || '-'}</td>
+                                                                <td>${gwHtml}</td>
+                                                                <td style="font-weight:600; color:var(--accent-color);">${_smEsc(v.name)}</td>
+                                                                <td>${routesHtml}</td>
+                                                            </tr>`;
+                                                        }).join('')}
+                                                    </tbody>
+                                                </table>
+                                            </div>` : ''}
 
-                                ${nsGateways.length > 0 ? `
-                                    <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">Gateways</h6>
-                                    <div class="table-container" style="margin-bottom:${nsSE.length ? '0.85rem' : '0'};">
-                                        <table class="data-table" style="margin:0; font-size:0.78rem;">
-                                            <thead><tr><th>Gateway</th><th>Selector</th><th>Servers (Port / Hosts)</th><th>Status</th></tr></thead>
-                                            <tbody>
-                                                ${nsGateways.map(g => {
-                                                    const isUnused = unusedGwSet.has(`${ns}/${g.name}`);
-                                                    return `
-                                                    <tr>
-                                                        <td style="font-weight:600; color:var(--accent-color);">${_smEsc(g.name)}</td>
-                                                        <td style="font-family:monospace; font-size:0.74rem; color:var(--text-secondary);">${Object.entries(g.selector || {}).map(([k, val]) => `${_smEsc(k)}=${_smEsc(val)}`).join(' ') || '-'}</td>
-                                                        <td style="font-size:0.75rem;">${(g.servers || []).map(s => `<div>${_smEsc(s.port?.number)}/${_smEsc(s.port?.protocol)} [${_smEsc((s.hosts || []).join(', '))}]</div>`).join('') || '-'}</td>
-                                                        <td>${isUnused ? '<span class="badge badge-orange" style="font-size:0.66rem;">Unused</span>' : '<span class="badge badge-green" style="font-size:0.66rem;">Bound</span>'}</td>
-                                                    </tr>`;
-                                                }).join('')}
-                                            </tbody>
-                                        </table>
-                                    </div>` : ''}
+                                        ${nsGateways.length > 0 ? `
+                                            <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">Gateways</h6>
+                                            <div class="table-container" style="margin-bottom:${nsSE.length ? '0.85rem' : '0'};">
+                                                <table class="data-table" style="margin:0; font-size:0.78rem;">
+                                                    <thead><tr><th>Gateway</th><th>Selector</th><th>Servers (Port / Hosts)</th><th>Status</th></tr></thead>
+                                                    <tbody>
+                                                        ${nsGateways.map(g => {
+                                                            const isUnused = unusedGwSet.has(`${ns}/${g.name}`);
+                                                            return `
+                                                            <tr>
+                                                                <td style="font-weight:600; color:var(--accent-color);">${_smEsc(g.name)}</td>
+                                                                <td style="font-family:monospace; font-size:0.74rem; color:var(--text-secondary);">${Object.entries(g.selector || {}).map(([k, val]) => `${_smEsc(k)}=${_smEsc(val)}`).join(' ') || '-'}</td>
+                                                                <td style="font-size:0.75rem;">${(g.servers || []).map(s => `<div>${_smEsc(s.port?.number)}/${_smEsc(s.port?.protocol)} [${_smEsc((s.hosts || []).join(', '))}]</div>`).join('') || '-'}</td>
+                                                                <td>${isUnused ? '<span class="badge badge-orange" style="font-size:0.66rem;">Unused</span>' : '<span class="badge badge-green" style="font-size:0.66rem;">Bound</span>'}</td>
+                                                            </tr>`;
+                                                        }).join('')}
+                                                    </tbody>
+                                                </table>
+                                            </div>` : ''}
 
-                                ${nsSE.length > 0 ? `
-                                    <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">External Egress (ServiceEntries)</h6>
-                                    <div class="table-container">
-                                        <table class="data-table" style="margin:0; font-size:0.78rem;">
-                                            <thead><tr><th>Name</th><th>External Hosts</th><th>Ports</th><th>Location</th></tr></thead>
-                                            <tbody>
-                                                ${nsSE.map(se => `
-                                                    <tr>
-                                                        <td style="font-weight:600;">${_smEsc(se.name)}</td>
-                                                        <td style="font-family:monospace; font-size:0.74rem;">${_smEsc((se.hosts || []).join(', '))}</td>
-                                                        <td style="font-family:monospace; font-size:0.74rem;">${_smEsc((se.ports || []).join(', ') || '-')}</td>
-                                                        <td><span class="badge badge-gray" style="font-size:0.66rem;">${_smEsc(se.location)}</span></td>
-                                                    </tr>`).join('')}
-                                            </tbody>
-                                        </table>
-                                    </div>` : ''}
+                                        ${nsSE.length > 0 ? `
+                                            <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">External Egress (ServiceEntries)</h6>
+                                            <div class="table-container">
+                                                <table class="data-table" style="margin:0; font-size:0.78rem;">
+                                                    <thead><tr><th>Name</th><th>External Hosts</th><th>Ports</th><th>Location</th></tr></thead>
+                                                    <tbody>
+                                                        ${nsSE.map(se => `
+                                                            <tr>
+                                                                <td style="font-weight:600;">${_smEsc(se.name)}</td>
+                                                                <td style="font-family:monospace; font-size:0.74rem;">${_smEsc((se.hosts || []).join(', '))}</td>
+                                                                <td style="font-family:monospace; font-size:0.74rem;">${_smEsc((se.ports || []).join(', ') || '-')}</td>
+                                                                <td><span class="badge badge-gray" style="font-size:0.66rem;">${_smEsc(se.location)}</span></td>
+                                                            </tr>`).join('')}
+                                                    </tbody>
+                                                </table>
+                                            </div>` : ''}
 
-                                ${!hasConfig ? '<div style="text-align:center; color:var(--text-secondary); font-size:0.82rem; font-style:italic;">No Gateways, VirtualServices, or ServiceEntries configured in this namespace.</div>' : ''}
-                            </div>
-                        </div>`;
-                    }).join('')}
+                                        ${!hasConfig ? '<div style="text-align:center; color:var(--text-secondary); font-size:0.82rem; font-style:italic;">No Gateways, VirtualServices, or ServiceEntries configured in this namespace.</div>' : ''}
+                                    </td>
+                                </tr>`;
+                            }).join('')}
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>

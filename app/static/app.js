@@ -2546,11 +2546,10 @@ async function toggleMapidResources(clusterId, mapid, btn) {
                             <span><i class="fas fa-cubes" style="color:var(--accent-color); margin-right:5px;"></i>Namespaces</span>
                             <span class="badge badge-blue" style="font-size:0.65rem;">${projects.length}</span>
                         </div>
-                        <div style="max-height:175px; overflow-y:auto; display:grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));">
+                        <div style="max-height:175px; overflow-y:auto;">
                             ${projects.length ? projects.map(p => `
-                                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; padding:0.28rem 0.65rem; border-bottom:1px solid rgba(255,255,255,0.04); border-right:1px solid rgba(255,255,255,0.04); font-size:0.78rem;">
-                                    <span style="font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${p.name}">${p.name}</span>
-                                    <span style="color:var(--text-secondary); font-size:0.7rem; white-space:nowrap;">${p.requester || '-'}</span>
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding:0.28rem 0.65rem; border-bottom:1px solid rgba(255,255,255,0.04); font-size:0.78rem;">
+                                    <span style="font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${p.name}">${p.name}</span>
                                 </div>
                             `).join('') : '<div style="padding:0.55rem 0.65rem; font-size:0.78rem; color:var(--text-secondary); opacity:0.6;">No namespaces found</div>'}
                         </div>

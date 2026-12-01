@@ -186,72 +186,33 @@ def read_clusters(offset: int = 0, limit: int = 100, session: Session = Depends(
 
 @router.post("/clusters/config/scheduler")
 def update_scheduler_config(config: ConfigUpdate, session: Session = Depends(get_session), user: User = Depends(admin_required)):
-    if config.namespace_cpu_auto_collect is not None:
-        session.merge(AppConfig(key="NAMESPACE_CPU_AUTO_COLLECT", value=str(config.namespace_cpu_auto_collect)))
+    def _upsert_cfg(key: str, val: str) -> None:
+        row = session.get(AppConfig, key)
+        if not row:
+            row = AppConfig(key=key, value=val)
+        else:
+            row.value = val
+        session.add(row)
 
-    # Update Interval
-    db_interval = session.get(AppConfig, "POLL_INTERVAL_MINUTES")
-    if not db_interval:
-        db_interval = AppConfig(key="POLL_INTERVAL_MINUTES", value=str(config.poll_interval_minutes))
-        session.add(db_interval)
-    else:
-        db_interval.value = str(config.poll_interval_minutes)
-        session.add(db_interval)
-    
-    # Update Retention
-    db_retention = session.get(AppConfig, "SNAPSHOT_RETENTION_DAYS")
-    if not db_retention:
-        db_retention = AppConfig(key="SNAPSHOT_RETENTION_DAYS", value=str(config.snapshot_retention_days))
-        session.add(db_retention)
-    else:
-        db_retention.value = str(config.snapshot_retention_days)
-        session.add(db_retention)
-        
-    # Update OLM Collection
-    db_olm = session.get(AppConfig, "SNAPSHOT_COLLECT_OLM")
-    if not db_olm:
-        db_olm = AppConfig(key="SNAPSHOT_COLLECT_OLM", value=str(config.collect_olm))
-        session.add(db_olm)
-    else:
-        db_olm.value = str(config.collect_olm)
-        session.add(db_olm)
+    try:
+        if config.namespace_cpu_auto_collect is not None:
+            _upsert_cfg("NAMESPACE_CPU_AUTO_COLLECT", str(config.namespace_cpu_auto_collect))
+        _upsert_cfg("POLL_INTERVAL_MINUTES", str(config.poll_interval_minutes))
+        _upsert_cfg("SNAPSHOT_RETENTION_DAYS", str(config.snapshot_retention_days))
+        _upsert_cfg("SNAPSHOT_COLLECT_OLM", str(config.collect_olm))
+        _upsert_cfg("SNAPSHOT_COLLECT_COMPLIANCE", str(config.run_compliance))
+        _upsert_cfg("ENABLE_DB_VACUUM", str(config.enable_db_vacuum))
+        _upsert_cfg("DASHBOARD_CACHE_TTL_MINUTES", str(config.dashboard_cache_ttl_minutes))
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to save scheduler configuration: {exc}") from exc
 
-    # Update Compliance
-    db_comp = session.get(AppConfig, "SNAPSHOT_COLLECT_COMPLIANCE")
-    if not db_comp:
-        db_comp = AppConfig(key="SNAPSHOT_COLLECT_COMPLIANCE", value=str(config.run_compliance))
-        session.add(db_comp)
-    else:
-        db_comp.value = str(config.run_compliance)
-        session.add(db_comp)
-
-    # Update DB Vacuum
-    db_vacuum = session.get(AppConfig, "ENABLE_DB_VACUUM")
-    if not db_vacuum:
-        db_vacuum = AppConfig(key="ENABLE_DB_VACUUM", value=str(config.enable_db_vacuum))
-        session.add(db_vacuum)
-    else:
-        db_vacuum.value = str(config.enable_db_vacuum)
-        session.add(db_vacuum)
-
-    # Update Dashboard Cache TTL
-    db_cache_ttl = session.get(AppConfig, "DASHBOARD_CACHE_TTL_MINUTES")
-    if not db_cache_ttl:
-        db_cache_ttl = AppConfig(key="DASHBOARD_CACHE_TTL_MINUTES", value=str(config.dashboard_cache_ttl_minutes))
-        session.add(db_cache_ttl)
-    else:
-        db_cache_ttl.value = str(config.dashboard_cache_ttl_minutes)
-        session.add(db_cache_ttl)
-    
-    session.commit()
-    
-    # Trigger Refresh
-    # from app.services.scheduler import refresh_jobs # already imported top level
     refresh_jobs()
-    
+
     return {
-        "status": "updated", 
-        "config": config.dict()
+        "status": "updated",
+        "config": config.model_dump()
     }
 
 @router.get("/clusters/config/scheduler/run-stream")

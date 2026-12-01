@@ -1,10 +1,22 @@
 import os
+from sqlalchemy import event
 from sqlmodel import SQLModel, create_engine, Session, text
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///database_v13.db")
 
-connect_args = {"check_same_thread": False}
+connect_args = {"check_same_thread": False, "timeout": 30}
 engine = create_engine(DATABASE_URL, connect_args=connect_args)
+
+
+@event.listens_for(engine, "connect")
+def _set_sqlite_pragmas(dbapi_conn, _connection_record):
+    try:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA busy_timeout=30000;")
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.close()
+    except Exception:
+        pass
 
 def create_db_and_tables():
     # Enable WAL mode for better concurrency

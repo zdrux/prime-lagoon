@@ -659,11 +659,75 @@ def update_thanos_query_config(
     return {"ok": True}
 
 
+class NamespaceCpuFieldPrefsPayload(BaseModel):
+    fields: list[str]
+    order: list[str] | None = None
+
+
+def _user_field_prefs_key(user: User) -> str:
+    return f"NAMESPACE_CPU_USER_FIELDS:{(user.username or '').strip().lower()}"
+
+
+def _save_user_field_prefs(session: Session, user: User, fields: list[str], order: list[str] | None = None) -> dict:
+    valid_fields = [f for f in fields if f in REPORT_FIELDS]
+    if not valid_fields:
+        valid_fields = list(DEFAULT_FIELDS)
+    valid_order = [f for f in (order or []) if f in REPORT_FIELDS]
+    for f in REPORT_FIELDS:
+        if f not in valid_order:
+            valid_order.append(f)
+    payload = {"fields": valid_fields, "order": valid_order}
+    key = _user_field_prefs_key(user)
+    row = session.get(AppConfig, key)
+    if row:
+        row.value = json.dumps(payload)
+    else:
+        row = AppConfig(key=key, value=json.dumps(payload))
+    session.add(row)
+    session.commit()
+    return payload
+
+
+@router.get("/field-preferences")
+def get_namespace_cpu_field_preferences(
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    require_page_access("reports", user, session)
+    row = session.get(AppConfig, _user_field_prefs_key(user))
+    if row and row.value:
+        try:
+            saved = json.loads(row.value)
+            valid_fields = [f for f in (saved.get("fields") or []) if f in REPORT_FIELDS]
+            valid_order = [f for f in (saved.get("order") or []) if f in REPORT_FIELDS]
+            for f in REPORT_FIELDS:
+                if f not in valid_order:
+                    valid_order.append(f)
+            return {
+                "fields": valid_fields or list(DEFAULT_FIELDS),
+                "order": valid_order,
+            }
+        except Exception:
+            pass
+    return {"fields": list(DEFAULT_FIELDS), "order": list(REPORT_FIELDS.keys())}
+
+
+@router.put("/field-preferences")
+def update_namespace_cpu_field_preferences(
+    payload: NamespaceCpuFieldPrefsPayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    require_page_access("reports", user, session)
+    return _save_user_field_prefs(session, user, payload.fields, payload.order)
+
+
 class NamespaceCpuRecordRunPayload(BaseModel):
     cluster_ids: list[int]
     start: str
     end: str
     fields: list[str] | None = None
+    field_order: list[str] | None = None
     completed_clusters: int = 0
     failed_clusters: int = 0
     row_count: int = 0
@@ -713,6 +777,8 @@ def record_namespace_cpu_run(
     session.add(run)
     session.commit()
     session.refresh(run)
+    if payload.fields:
+        _save_user_field_prefs(session, user, selected_fields, payload.field_order)
     from app.services.reporting import cleanup_expired_report_runs
     cleanup_expired_report_runs(session)
     return {"ok": True, "id": run.id}

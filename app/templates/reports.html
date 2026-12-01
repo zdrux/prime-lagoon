@@ -1075,6 +1075,57 @@
         document.getElementById('nscpu-end-date').value = end;
     }
 
+    let _nsCpuPrefsTimer = null;
+    function getNsCpuFieldState() {
+        const rows = Array.from(document.querySelectorAll('#nscpu-fields-list .nscpu-field-row'));
+        const order = rows.map(r => r.querySelector('input[type="checkbox"]')?.value).filter(Boolean);
+        const fields = rows
+            .map(r => r.querySelector('input[type="checkbox"]'))
+            .filter(cb => cb && cb.checked)
+            .map(cb => cb.value);
+        return { fields, order };
+    }
+
+    function applyNsCpuFieldState(fields, order) {
+        const list = document.getElementById('nscpu-fields-list');
+        if (!list) return;
+        const rowByKey = new Map();
+        list.querySelectorAll('.nscpu-field-row').forEach(r => {
+            const cb = r.querySelector('input[type="checkbox"]');
+            if (cb) rowByKey.set(cb.value, r);
+        });
+        const checkedSet = new Set(Array.isArray(fields) && fields.length ? fields : CPU_DEFAULT_FIELDS);
+        const orderedKeys = Array.isArray(order) && order.length ? order : Array.from(rowByKey.keys());
+        for (const key of orderedKeys) {
+            const row = rowByKey.get(key);
+            if (row) {
+                const cb = row.querySelector('input[type="checkbox"]');
+                if (cb) cb.checked = checkedSet.has(key);
+                list.appendChild(row);
+            }
+        }
+    }
+
+    function scheduleSaveNsCpuFieldPrefs() {
+        if (_nsCpuPrefsTimer) clearTimeout(_nsCpuPrefsTimer);
+        _nsCpuPrefsTimer = setTimeout(async () => {
+            const state = getNsCpuFieldState();
+            if (!state.fields.length) return;
+            try {
+                await fetch('/api/reporting/namespace-cpu/field-preferences', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(state)
+                });
+            } catch (_) {}
+        }, 300);
+    }
+
+    function resetNsCpuFieldDefaults() {
+        applyNsCpuFieldState(CPU_DEFAULT_FIELDS, Object.keys(CPU_REPORT_FIELDS));
+        scheduleSaveNsCpuFieldPrefs();
+    }
+
     function moveNsCpuField(btn, delta) {
         const row = btn.closest('.nscpu-field-row');
         const list = document.getElementById('nscpu-fields-list');
@@ -1084,6 +1135,7 @@
         } else if (delta > 0 && row.nextElementSibling) {
             list.insertBefore(row.nextElementSibling, row);
         }
+        scheduleSaveNsCpuFieldPrefs();
     }
 
     async function openNamespaceCpuRunModal() {
@@ -1097,7 +1149,14 @@
         listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin"></i> Loading Thanos-enabled clusters...</div>';
         document.getElementById('nscpu-run-status').textContent = '';
         try {
-            const res = await fetch('/api/reporting/namespace-cpu/clusters');
+            const [res, prefsRes] = await Promise.all([
+                fetch('/api/reporting/namespace-cpu/clusters'),
+                fetch('/api/reporting/namespace-cpu/field-preferences')
+            ]);
+            if (prefsRes.ok) {
+                const prefs = await prefsRes.json();
+                applyNsCpuFieldState(prefs.fields, prefs.order);
+            }
             if (!res.ok) throw new Error('Unable to load clusters');
             _nsCpuClusters = (await res.json()).filter(c => c.collecting);
             if (!_nsCpuClusters.length) {
@@ -1119,7 +1178,7 @@
         const ids = Array.from(document.querySelectorAll('.nscpu-cluster-cb:checked')).map(cb => Number(cb.value));
         const start = document.getElementById('nscpu-start-date').value;
         const end = document.getElementById('nscpu-end-date').value;
-        const selectedFields = Array.from(document.querySelectorAll('#nscpu-fields-list input[type="checkbox"]:checked')).map(cb => cb.value);
+        const { fields: selectedFields, order: fieldOrder } = getNsCpuFieldState();
         if (!ids.length) { alert('Select at least one cluster.'); return; }
         if (!start || !end) { alert('Select a start and end date.'); return; }
         const btn = document.getElementById('nscpu-launch-btn');
@@ -1157,6 +1216,7 @@
                     start,
                     end,
                     fields: selectedFields,
+                    field_order: fieldOrder,
                     completed_clusters: completed,
                     failed_clusters: failed,
                     row_count: completed
@@ -1228,13 +1288,13 @@
                 <div class="report-picker-pane">
                     <div class="report-picker-pane-header">
                         <span><i class="fas fa-columns" style="color:var(--accent-color); margin-right:6px;"></i> Report Fields</span>
-                        <span style="font-size:0.72rem; color:var(--text-secondary);">Toggle &amp; reorder</span>
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.12rem 0.45rem; font-size:0.68rem;" onclick="resetNsCpuFieldDefaults()" title="Reset to default fields and order">Reset</button>
                     </div>
                     <div id="nscpu-fields-list" class="report-picker-scroll" style="max-height:310px;">
                         {% for key, label in cpu_report_fields.items() %}
                         <div class="nscpu-field-row" style="display:flex; align-items:center; justify-content:space-between; padding:0.32rem 0.5rem; border-bottom:1px solid var(--border-color); font-size:0.82rem;">
                             <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; flex:1; margin:0;">
-                                <input type="checkbox" value="{{ key }}" {% if key in cpu_default_fields %}checked{% endif %}>
+                                <input type="checkbox" value="{{ key }}" {% if key in cpu_default_fields %}checked{% endif %} onchange="scheduleSaveNsCpuFieldPrefs()">
                                 <span>{{ label }}</span>
                             </label>
                             <div style="display:flex; gap:2px;">

@@ -2216,42 +2216,27 @@ function renderUnmappedNodes(data) {
 
 
     if (!statusBar) return;
-
-    statusBar.style.display = 'block';
-
-
+    statusBar.style.display = 'inline-flex';
 
     if (!data || data.length === 0) {
-
-        // Success State
-
-        statusBar.style.borderLeftColor = 'var(--success-color)';
-
+        statusBar.style.background = 'rgba(34, 197, 94, 0.12)';
+        statusBar.style.color = 'var(--success-color)';
+        statusBar.style.borderColor = 'rgba(34, 197, 94, 0.35)';
         statusIcon.className = 'fas fa-check-circle';
-
         statusIcon.style.color = 'var(--success-color)';
-
-        statusTitle.innerText = 'No unmapped resources found';
-
-        statusDesc.innerText = 'All licensed nodes and projects have a valid MAPID label.';
-
-        actionBtn.style.display = 'none';
-
+        statusTitle.innerText = '0 Unmapped';
+        if (statusDesc) statusDesc.innerText = 'All licensed nodes and projects have a valid MAPID label.';
+        if (actionBtn) actionBtn.style.display = 'none';
         return;
-
     }
 
-
-
     // Warning State
-
-    statusBar.style.borderLeftColor = 'var(--warning-color)';
-
+    statusBar.style.background = 'rgba(245, 158, 11, 0.14)';
+    statusBar.style.color = '#fbbf24';
+    statusBar.style.borderColor = 'rgba(245, 158, 11, 0.45)';
     statusIcon.className = 'fas fa-exclamation-triangle';
-
-    statusIcon.style.color = 'var(--warning-color)';
-
-    statusTitle.innerText = `${data.length} Unmapped Resources Detected`;
+    statusIcon.style.color = '#fbbf24';
+    statusTitle.innerText = `${data.length} Unmapped`;
 
     statusTitle.style.color = 'var(--warning-color)';
 

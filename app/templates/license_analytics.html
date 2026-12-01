@@ -38,10 +38,19 @@
         box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
     }
 </style>
-<div class="page-header">
+<div class="page-header" style="margin-bottom: 1.25rem;">
     <h1 class="page-title">License Analytics (MAPID)</h1>
-    <div style="display:flex; gap:1rem; align-items:center;">
-        <select id="analytics-range" class="form-input" onchange="loadLicenseAnalytics()" style="width:150px;">
+    <div style="display:flex; gap:0.65rem; align-items:center; flex-wrap:wrap;">
+        <!-- Compact Unmapped Resources Warning Button (replaces full-width banner) -->
+        <button type="button" id="unmapped-status-bar" class="btn" onclick="openUnmappedModal()"
+            title="Some licensed resources are missing the mapid label. Click to view details."
+            style="display:none; align-items:center; gap:0.5rem; padding:0.5rem 0.9rem; font-size:0.84rem; background:rgba(245, 158, 11, 0.14); color:#fbbf24; border:1px solid rgba(245, 158, 11, 0.45); border-radius:0.5rem;">
+            <i id="unmapped-status-icon" class="fas fa-circle-notch fa-spin" style="color:#fbbf24;"></i>
+            <span id="unmapped-status-title" style="font-weight:600;">Scanning...</span>
+            <span id="unmapped-status-desc" style="display:none;"></span>
+            <span id="unmapped-action-btn" style="display:none;"></span>
+        </button>
+        <select id="analytics-range" class="form-input" onchange="loadLicenseAnalytics()" style="width:140px; padding:0.45rem 0.65rem;">
             <option value="7">Last 7 Days</option>
             <option value="30" selected>Last 30 Days</option>
             <option value="90">Last 90 Days</option>
@@ -56,10 +65,10 @@
 </div>
 
 <!-- Global Trends Section -->
-<div class="card fade-in" style="margin-bottom: 1.5rem;">
+<div class="card fade-in" style="margin-bottom: 1rem;">
     <div
-        style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">
-        <h2 style="font-size: 1.1rem; margin:0;">Global Licence Usage by MAPID</h2>
+        style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0; border-bottom: 0; padding-bottom: 0;">
+        <h2 style="font-size: 1rem; margin:0;">Global Licence Usage by MAPID</h2>
         <div class="btn-group btn-group-sm">
             <button class="btn btn-secondary active" id="scale-log"
                 onclick="updateChartScale('logarithmic')">Logarithmic</button>
@@ -78,27 +87,6 @@
             </div>
         </div>
         <canvas id="global-mapid-chart"></canvas>
-    </div>
-</div>
-
-<!-- Unmapped Resources Status Bar -->
-<div id="unmapped-status-bar" class="card fade-in"
-    style="margin-bottom: 1.5rem; display: none; padding: 1rem 1.5rem; transition: all 0.3s; border-left: 4px solid var(--text-secondary);">
-    <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div style="display:flex; align-items:center; gap:1rem;">
-            <i id="unmapped-status-icon" class="fas fa-circle-notch fa-spin"
-                style="font-size: 1.2rem; color: var(--text-secondary);"></i>
-            <div>
-                <h2 id="unmapped-status-title" style="font-size: 1rem; margin:0; font-weight: 600;">Scanning for
-                    unmapped resources...</h2>
-                <p id="unmapped-status-desc" style="font-size: 0.85rem; opacity: 0.7; margin:0;">Please wait while we
-                    check all clusters and projects.</p>
-            </div>
-        </div>
-        <button id="unmapped-action-btn" class="btn btn-sm btn-secondary" style="display:none;"
-            onclick="openUnmappedModal()">
-            View Details <i class="fas fa-arrow-right" style="margin-left:0.5rem;"></i>
-        </button>
     </div>
 </div>
 

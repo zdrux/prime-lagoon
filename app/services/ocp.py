@@ -781,11 +781,25 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 for http_rule in (spec.get('http') or []):
                     matches = []
                     for m in (http_rule.get('match') or []):
+                        parts = []
                         uri = m.get('uri') or {}
                         if isinstance(uri, dict):
                             for k, v in uri.items():
-                                matches.append(f"{k}:{v}")
-                    match_str = ", ".join(matches) if matches else "/*"
+                                parts.append(f"{k}:{v}")
+                        method = m.get('method') or {}
+                        if isinstance(method, dict):
+                            for k, v in method.items():
+                                parts.append(f"method:{v}")
+                        headers = m.get('headers') or {}
+                        if isinstance(headers, dict):
+                            for hk, hv in list(headers.items())[:2]:
+                                val = next(iter(hv.values()), '') if isinstance(hv, dict) else hv
+                                parts.append(f"hdr:{hk}={val}")
+                        if m.get('port'):
+                            parts.append(f"port:{m.get('port')}")
+                        if parts:
+                            matches.append(" & ".join(parts))
+                    match_str = ", ".join(matches) if matches else (http_rule.get('name') or "/*")
                     for rt in (http_rule.get('route') or []):
                         dest = rt.get('destination') or {}
                         port_obj = dest.get('port') or {}

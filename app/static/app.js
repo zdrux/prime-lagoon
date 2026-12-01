@@ -6627,7 +6627,7 @@ function renderServiceMeshPage(clusterData, meshData) {
                                     <h6 style="text-transform:uppercase; font-size:0.72rem; color:var(--text-secondary); margin:0 0 0.45rem; letter-spacing:0.05em;">Traffic Flow (Host → Gateway → VirtualService → Destination)</h6>
                                     <div class="table-container" style="margin-bottom:0.85rem;">
                                         <table class="data-table" style="margin:0; font-size:0.78rem;">
-                                            <thead><tr><th>VirtualService</th><th>Hosts</th><th>Gateways</th><th>Routes / Destinations</th></tr></thead>
+                                            <thead><tr><th>Hosts</th><th>Gateways</th><th>VirtualService</th><th>Routes / Destinations</th></tr></thead>
                                             <tbody>
                                                 ${nsVS.map(v => {
                                                     const gwHtml = (v.gateways || []).length ? (v.gateways || []).map(ref => {
@@ -6648,9 +6648,9 @@ function renderServiceMeshPage(clusterData, meshData) {
 
                                                     return `
                                                     <tr>
-                                                        <td style="font-weight:600; color:var(--accent-color);">${_smEsc(v.name)}</td>
                                                         <td style="font-family:monospace; font-size:0.74rem;">${(v.hosts || []).map(h => `<div>${_smEsc(h)}</div>`).join('') || '-'}</td>
                                                         <td>${gwHtml}</td>
+                                                        <td style="font-weight:600; color:var(--accent-color);">${_smEsc(v.name)}</td>
                                                         <td>${routesHtml}</td>
                                                     </tr>`;
                                                 }).join('')}

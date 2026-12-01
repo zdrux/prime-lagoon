@@ -453,7 +453,6 @@ def list_mapid_mappings(
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ):
-    require_page_access("reports", user, session)
     records = session.exec(
         select(MapIdAppMapping).order_by(func.lower(MapIdAppMapping.mapid))
     ).all()
@@ -489,7 +488,6 @@ def upsert_mapid_mapping(
     session: Session = Depends(get_session),
     user: User = Depends(operator_allowed),
 ):
-    require_page_access("reports", user, session)
     mapid = payload.mapid.strip()
     app_name = payload.app_name.strip()
     lob = (payload.lob or "").strip() or None
@@ -526,7 +524,6 @@ def bulk_upsert_mapid_mappings(
     session: Session = Depends(get_session),
     user: User = Depends(operator_allowed),
 ):
-    require_page_access("reports", user, session)
     deduped: dict[str, tuple[str, str, str | None]] = {}
     skipped = 0
     conflicts: list[str] = []
@@ -594,7 +591,6 @@ def delete_mapid_mapping(
     session: Session = Depends(get_session),
     user: User = Depends(operator_allowed),
 ):
-    require_page_access("reports", user, session)
     cleaned = mapid.strip()
     record = session.exec(
         select(MapIdAppMapping).where(func.lower(MapIdAppMapping.mapid) == cleaned.lower())

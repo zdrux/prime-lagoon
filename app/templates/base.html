@@ -82,6 +82,10 @@
                         <span class="nav-label">Reports</span>
                     </a>
                     {% endif %}
+                    <a href="/mapid-mappings" class="nav-rail-link {% if page == 'mapid_mappings' %}active{% endif %}">
+                        <i class="fas fa-tags"></i>
+                        <span class="nav-label">MAPID Mappings</span>
+                    </a>
                 </div>
                 {% endif %}
 
@@ -145,6 +149,8 @@
                     <span>Governance</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Compliance</span>
                     {% elif page == 'reports' %}
                     <span>Governance</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Reports</span>
+                    {% elif page == 'mapid_mappings' %}
+                    <span>Governance</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">MAPID Mappings</span>
                     {% elif page == 'admin' or page == 'settings_db_stats' %}
                     <span>System</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Cluster Config</span>
                     {% elif page and page.startswith('settings_') %}

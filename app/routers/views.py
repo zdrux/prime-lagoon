@@ -144,6 +144,23 @@ def reports_view(request: Request, session: Session = Depends(get_session), user
         "page_access": template_page_access(user, session)
     })
 
+
+@router.get("/mapid-mappings", response_class=HTMLResponse)
+def mapid_mappings_view(request: Request, session: Session = Depends(get_session), user: User = Depends(get_current_user_optional)):
+    if is_ldap_enabled(session) and not user:
+        return RedirectResponse(url="/login")
+    clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
+    clusters_by_dc = _group_clusters_with_status(clusters, session)
+    return templates.TemplateResponse(request, "mapid_mappings.html", {
+        "request": request,
+        "page": "mapid_mappings",
+        "clusters": clusters,
+        "clusters_by_dc": clusters_by_dc,
+        "user": user,
+        "can_manage_mapids": bool(user and user.is_operator),
+        "page_access": template_page_access(user, session)
+    })
+
 def _group_clusters(clusters):
     by_dc = {}
     for c in clusters:

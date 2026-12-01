@@ -397,6 +397,8 @@ def test_mapid_mappings_crud_bulk_upload_permissions_and_report_enrichment(tmp_p
     # Operator sees the MAPID Mappings UI controls on the report page
     current_user["user"] = User(username="ops1", role="operator")
     html = client.get("/reports?tab=namespace-cpu").text
-    assert 'id="cpu-open-mapids"' in html
+    mapid_page = client.get("/mapid-mappings")
+    assert mapid_page.status_code == 200
+    assert 'id="mapid-registry-table"' in mapid_page.text
     assert 'id="cpu-mapid-modal"' in html
     assert 'id="cpu-mapid-upload-btn"' in html

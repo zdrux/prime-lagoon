@@ -1,0 +1,287 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header" style="margin-bottom: 1.25rem;">
+    <div>
+        <h1 class="page-title">MAPID Mappings</h1>
+        <p style="opacity:0.65; font-size:0.88rem; margin:0.25rem 0 0;">
+            Central registry mapping unique Application MAPIDs to App Name and Line of Business (LOB).
+        </p>
+    </div>
+    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary" onclick="exportTable('MAPID_Mappings', 'excel', 'mapid-registry-table')">
+            <i class="fas fa-file-excel"></i> Excel
+        </button>
+        <button type="button" class="btn btn-secondary" onclick="exportTable('MAPID_Mappings', 'csv', 'mapid-registry-table')">
+            <i class="fas fa-file-csv"></i> CSV
+        </button>
+        {% if can_manage_mapids %}
+        <input type="file" id="mapid-upload-file" accept=".xlsx,.xls,.csv" hidden>
+        <button type="button" class="btn btn-secondary" id="mapid-upload-btn">
+            <i class="fas fa-file-upload"></i> Upload Excel / CSV
+        </button>
+        <button type="button" class="btn btn-primary" onclick="openMapidEditor()">
+            <i class="fas fa-plus"></i> Add MAPID
+        </button>
+        {% endif %}
+    </div>
+</div>
+
+{% if can_manage_mapids %}
+<div id="mapid-unmapped-card" class="card" style="display:none; padding:0.75rem 1rem; margin-bottom:1rem; border-left:3px solid var(--warning-color);">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+        <div style="font-size:0.82rem; color:var(--text-secondary);">
+            <i class="fas fa-exclamation-triangle" style="color:var(--warning-color); margin-right:6px;"></i>
+            <strong>Unmapped MAPIDs observed in recent reports</strong> (click any pill to add):
+        </div>
+        <div id="mapid-unmapped-pills" style="display:flex; flex-wrap:wrap; gap:0.4rem;"></div>
+    </div>
+</div>
+{% endif %}
+
+<div class="card" style="padding:0; overflow:hidden;">
+    <div class="resource-header" style="padding:0.7rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+        <div class="inventory-search">
+            <i class="fas fa-search" aria-hidden="true"></i>
+            <input id="mapid-search" type="search" placeholder="Filter by MAPID, App Name, or LOB..." oninput="renderMapidTable()" style="width:280px;">
+        </div>
+        <div style="display:flex; align-items:center; gap:0.75rem;">
+            <span id="mapid-status-msg" style="font-size:0.8rem; color:var(--text-secondary);"></span>
+            <span id="mapid-total-badge" class="badge badge-blue" style="font-size:0.74rem;">0 mappings</span>
+        </div>
+    </div>
+
+    <div class="table-container">
+        <table class="data-table" id="mapid-registry-table">
+            <thead>
+                <tr>
+                    <th class="sortable-header" onclick="sortTable('mapid-registry-table', 0)" style="width:160px;">MAPID (Unique ID) <i class="fas fa-sort" style="opacity:0.3;"></i></th>
+                    <th class="sortable-header" onclick="sortTable('mapid-registry-table', 1)">App Name <i class="fas fa-sort" style="opacity:0.3;"></i></th>
+                    <th class="sortable-header" onclick="sortTable('mapid-registry-table', 2)" style="width:180px;">LOB <i class="fas fa-sort" style="opacity:0.3;"></i></th>
+                    <th style="width:150px;">Updated By</th>
+                    <th style="width:180px;">Updated At</th>
+                    {% if can_manage_mapids %}
+                    <th style="width:96px; text-align:right;">Actions</th>
+                    {% endif %}
+                </tr>
+            </thead>
+            <tbody id="mapid-registry-tbody">
+                <tr><td colspan="{{ 6 if can_manage_mapids else 5 }}" style="text-align:center; padding:2rem; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin"></i> Loading MAPID mappings...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if can_manage_mapids %}
+<!-- Add / Edit MAPID Modal -->
+<div id="mapid-editor-modal" class="modal" onclick="if(event.target===this) closeMapidEditor()">
+    <div class="modal-content" style="max-width: 520px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+            <h3 id="mapid-editor-title" style="margin:0; font-size:1rem;"><i class="fas fa-tag" style="color:var(--accent-color); margin-right:6px;"></i> Add MAPID Mapping</h3>
+            <span class="close-btn" onclick="closeMapidEditor()">&times;</span>
+        </div>
+        <form id="mapid-editor-form" onsubmit="saveMapidMapping(event)">
+            <div class="modal-body" style="padding:0;">
+                <div class="form-group">
+                    <label class="form-label">MAPID (Unique Identifier)</label>
+                    <input type="text" id="mapid-field-id" class="form-input" placeholder="e.g. 5294" required>
+                    <small id="mapid-unique-hint" style="color:var(--text-secondary); font-size:0.75rem;">Each MAPID is unique; saving an existing MAPID updates its record.</small>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Application Name</label>
+                    <input type="text" id="mapid-field-app" class="form-input" placeholder="e.g. Core Payments Engine" required>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">Line of Business (LOB, optional)</label>
+                    <input type="text" id="mapid-field-lob" class="form-input" placeholder="e.g. Retail Banking">
+                </div>
+            </div>
+            <div class="modal-footer" style="padding:1rem 0 0; margin-top:1rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
+                <button type="button" class="btn btn-secondary" onclick="closeMapidEditor()">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="mapid-save-btn"><i class="fas fa-save"></i> Save Mapping</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+<script>
+const CAN_MANAGE_MAPIDS = {{ 'true' if can_manage_mapids else 'false' }};
+let allMapidRows = [];
+let editingExistingMapid = false;
+
+function escMapid(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtMapidDate(v) {
+    if (!v) return '-';
+    const s = String(v).trim();
+    const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s);
+    const d = new Date(hasTz ? s : s + 'Z');
+    return Number.isNaN(d.getTime()) ? s : d.toLocaleString();
+}
+
+async function loadMapidRegistry() {
+    const res = await fetch('/api/reports/namespace-cpu/mapid-mappings');
+    if (!res.ok) {
+        document.getElementById('mapid-registry-tbody').innerHTML =
+            `<tr><td colspan="${CAN_MANAGE_MAPIDS ? 6 : 5}" style="text-align:center; color:var(--danger-color); padding:1.5rem;">Failed to load MAPID mappings.</td></tr>`;
+        return;
+    }
+    const data = await res.json();
+    allMapidRows = data.mappings || [];
+    renderMapidTable();
+
+    if (CAN_MANAGE_MAPIDS) {
+        const unmapped = data.unmapped || [];
+        const card = document.getElementById('mapid-unmapped-card');
+        const pills = document.getElementById('mapid-unmapped-pills');
+        if (unmapped.length && card && pills) {
+            card.style.display = 'block';
+            pills.innerHTML = unmapped.slice(0, 25).map(mid =>
+                `<button type="button" class="filter-btn" style="font-size:0.74rem; padding:0.2rem 0.55rem;" onclick="openMapidEditor('${escMapid(mid)}')">+ ${escMapid(mid)}</button>`
+            ).join('');
+        } else if (card) {
+            card.style.display = 'none';
+        }
+    }
+}
+
+function renderMapidTable() {
+    const q = (document.getElementById('mapid-search')?.value || '').trim().toLowerCase();
+    const rows = allMapidRows.filter(r =>
+        !q ||
+        (r.mapid || '').toLowerCase().includes(q) ||
+        (r.app_name || '').toLowerCase().includes(q) ||
+        (r.lob || '').toLowerCase().includes(q)
+    );
+    document.getElementById('mapid-total-badge').textContent = `${rows.length} mapping${rows.length === 1 ? '' : 's'}`;
+    const tbody = document.getElementById('mapid-registry-tbody');
+    if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="${CAN_MANAGE_MAPIDS ? 6 : 5}" style="text-align:center; padding:2rem; color:var(--text-secondary);">No matching MAPID mappings found.</td></tr>`;
+        return;
+    }
+    tbody.innerHTML = rows.map(r => {
+        const safeId = escMapid(r.mapid).replace(/'/g, "\\'");
+        return `
+        <tr>
+            <td><span class="badge badge-purple" style="font-family:monospace; font-size:0.78rem;">${escMapid(r.mapid)}</span></td>
+            <td style="font-weight:600;">${escMapid(r.app_name)}</td>
+            <td style="color:var(--text-secondary);">${escMapid(r.lob || '-')}</td>
+            <td style="color:var(--text-secondary); font-size:0.82rem;">${escMapid(r.updated_by || '-')}</td>
+            <td style="color:var(--text-secondary); font-family:monospace; font-size:0.76rem;">${fmtMapidDate(r.updated_at)}</td>
+            ${CAN_MANAGE_MAPIDS ? `
+            <td style="text-align:right; white-space:nowrap;">
+                <button type="button" class="btn-icon" title="Edit mapping" onclick="openMapidEditor('${safeId}', true)"><i class="fas fa-pen"></i></button>
+                <button type="button" class="btn-icon" style="color:var(--danger-color);" title="Delete mapping" onclick="deleteMapidMapping('${safeId}')"><i class="fas fa-trash"></i></button>
+            </td>` : ''}
+        </tr>`;
+    }).join('');
+}
+
+function openMapidEditor(mapid = '', isEdit = false) {
+    if (!CAN_MANAGE_MAPIDS) return;
+    editingExistingMapid = Boolean(isEdit);
+    const existing = mapid ? allMapidRows.find(r => r.mapid.toLowerCase() === mapid.toLowerCase()) : null;
+    const idInput = document.getElementById('mapid-field-id');
+    idInput.value = existing ? existing.mapid : mapid;
+    idInput.readOnly = Boolean(existing && isEdit);
+    idInput.style.opacity = idInput.readOnly ? '0.65' : '1';
+    document.getElementById('mapid-field-app').value = existing ? existing.app_name : '';
+    document.getElementById('mapid-field-lob').value = existing ? (existing.lob || '') : '';
+    document.getElementById('mapid-editor-title').innerHTML = existing && isEdit
+        ? `<i class="fas fa-pen" style="color:var(--accent-color); margin-right:6px;"></i> Edit MAPID ${escMapid(existing.mapid)}`
+        : `<i class="fas fa-tag" style="color:var(--accent-color); margin-right:6px;"></i> Add MAPID Mapping`;
+    document.getElementById('mapid-editor-modal').classList.add('open');
+    setTimeout(() => (idInput.readOnly ? document.getElementById('mapid-field-app') : idInput).focus(), 30);
+}
+
+function closeMapidEditor() {
+    const m = document.getElementById('mapid-editor-modal');
+    if (m) m.classList.remove('open');
+}
+
+async function saveMapidMapping(e) {
+    e.preventDefault();
+    const mapid = document.getElementById('mapid-field-id').value.trim();
+    const app_name = document.getElementById('mapid-field-app').value.trim();
+    const lob = document.getElementById('mapid-field-lob').value.trim();
+    if (!mapid || !app_name) return;
+
+    if (!editingExistingMapid && allMapidRows.some(r => r.mapid.toLowerCase() === mapid.toLowerCase())) {
+        if (!confirm(`MAPID "${mapid}" already exists. Overwrite its App Name / LOB?`)) return;
+    }
+
+    const res = await fetch('/api/reports/namespace-cpu/mapid-mappings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mapid, app_name, lob: lob || null })
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.detail || 'Unable to save mapping.'); return; }
+    closeMapidEditor();
+    await loadMapidRegistry();
+    if (typeof showGlobalToast === 'function') showGlobalToast(`Saved MAPID ${mapid}`);
+}
+
+async function deleteMapidMapping(mapid) {
+    if (!confirm(`Delete MAPID mapping "${mapid}"?`)) return;
+    const res = await fetch(`/api/reports/namespace-cpu/mapid-mappings/${encodeURIComponent(mapid)}`, { method: 'DELETE' });
+    if (!res.ok) { alert('Unable to delete mapping.'); return; }
+    await loadMapidRegistry();
+    if (typeof showGlobalToast === 'function') showGlobalToast(`Deleted MAPID ${mapid}`);
+}
+
+// Bulk Excel / CSV Upload
+const uploadBtn = document.getElementById('mapid-upload-btn');
+const uploadFile = document.getElementById('mapid-upload-file');
+if (uploadBtn && uploadFile) {
+    uploadBtn.onclick = () => uploadFile.click();
+    uploadFile.onchange = async () => {
+        const file = uploadFile.files[0];
+        uploadFile.value = '';
+        if (!file) return;
+        const statusEl = document.getElementById('mapid-status-msg');
+        statusEl.textContent = 'Parsing file...';
+        try {
+            const buf = await file.arrayBuffer();
+            const wb = XLSX.read(buf, { type: 'array' });
+            const sheet = wb.Sheets[wb.SheetNames[0]];
+            const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+            const items = [];
+            for (const row of rows) {
+                const keys = Object.keys(row);
+                const findCol = (pats) => keys.find(k => pats.some(p => k.toLowerCase().replace(/[^a-z0-9]/g, '') === p));
+                const midKey = findCol(['mapid', 'id', 'applicationid']);
+                const appKey = findCol(['appname', 'applicationname', 'application', 'name']);
+                const lobKey = findCol(['lob', 'lineofbusiness']);
+                const mapid = midKey ? String(row[midKey]).trim() : '';
+                const app_name = appKey ? String(row[appKey]).trim() : '';
+                const lob = lobKey ? String(row[lobKey]).trim() : '';
+                if (mapid && app_name) items.push({ mapid, app_name, lob: lob || null });
+            }
+            if (!items.length) {
+                statusEl.textContent = 'No valid Map ID / App Name rows found.';
+                return;
+            }
+            statusEl.textContent = `Uploading ${items.length} mappings...`;
+            const res = await fetch('/api/reports/namespace-cpu/mapid-mappings/bulk', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Bulk upload failed');
+            statusEl.textContent = `Imported ${data.created || 0} created, ${data.updated || 0} updated.`;
+            await loadMapidRegistry();
+            if (typeof showGlobalToast === 'function') showGlobalToast(`Imported MAPID mappings from ${file.name}`);
+        } catch (err) {
+            statusEl.textContent = `Upload error: ${err.message}`;
+        }
+    };
+}
+
+document.addEventListener('DOMContentLoaded', loadMapidRegistry);
+</script>
+{% endblock %}

@@ -150,6 +150,20 @@
     </div>
 </div>
 
+<!-- Project Details Modal -->
+<div id="project-modal" class="modal" onclick="if(event.target===this) closeProjectModal()">
+    <div class="modal-content" style="max-width: 960px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom: 0.85rem; border-bottom: 1px solid var(--border-color);">
+            <h3 id="project-modal-title" style="margin:0; font-size:1.05rem;">Project Details</h3>
+            <span class="close-btn" onclick="closeProjectModal()">&times;</span>
+        </div>
+        <div class="modal-body" id="project-modal-body" style="padding: 0;"></div>
+        <div class="modal-footer" style="padding: 0.85rem 0 0; margin-top: 0.85rem; border-top: 1px solid var(--border-color); display:flex; justify-content:flex-end;">
+            <button class="btn btn-secondary" onclick="closeProjectModal()">Close</button>
+        </div>
+    </div>
+</div>
+
 <!-- Upgrade Details Modal -->
 <div id="upgrade-modal" class="modal">
     <div class="modal-content" style="max-width: 500px;">

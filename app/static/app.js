@@ -2687,6 +2687,8 @@ function renderTable(resourceType, data) {
 
     }
 
+    window._currentResourceItems = data;
+
 
 
     // Determine columns based on resource type
@@ -2917,11 +2919,15 @@ function renderTable(resourceType, data) {
                         ${data.map(item => {
                             const safeItemName = String(item?.metadata?.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
                             let rowAttr = '';
-                            if ((window.isAdmin || window.isOperator) && safeItemName) {
-                                if (resourceType === 'nodes') {
-                                    rowAttr = ` style="cursor:pointer;" title="Click to view node details" onclick="showNodeDetails(${window.currentClusterId}, '${safeItemName}')"`;
-                                } else if (resourceType === 'machines') {
-                                    rowAttr = ` style="cursor:pointer;" title="Click to view machine details" onclick="showMachineDetails(${window.currentClusterId}, '${safeItemName}')"`;
+                            if (safeItemName) {
+                                if (resourceType === 'projects') {
+                                    rowAttr = ` style="cursor:pointer;" title="Click to view project details" onclick="showProjectDetails(${window.currentClusterId}, '${safeItemName}')"`;
+                                } else if (window.isAdmin || window.isOperator) {
+                                    if (resourceType === 'nodes') {
+                                        rowAttr = ` style="cursor:pointer;" title="Click to view node details" onclick="showNodeDetails(${window.currentClusterId}, '${safeItemName}')"`;
+                                    } else if (resourceType === 'machines') {
+                                        rowAttr = ` style="cursor:pointer;" title="Click to view machine details" onclick="showMachineDetails(${window.currentClusterId}, '${safeItemName}')"`;
+                                    }
                                 }
                             }
                             return `<tr${rowAttr}>${columns.map(col => `<td>${getValue(item, col.path)}</td>`).join('')}</tr>`;
@@ -4005,8 +4011,8 @@ function closeIngressModal() {
 
 
 
-function renderCompactLabelsCard(labelsObj, containerId) {
-    const entries = Object.entries(labelsObj || {}).sort(([a], [b]) => {
+function renderCompactKvCard(kvObj, title, iconClass, containerId, emptyText = 'None found.') {
+    const entries = Object.entries(kvObj || {}).sort(([a], [b]) => {
         const aFeat = a.startsWith('feature.node.kubernetes.io/') ? 1 : 0;
         const bFeat = b.startsWith('feature.node.kubernetes.io/') ? 1 : 0;
         if (aFeat !== bFeat) return aFeat - bFeat;
@@ -4017,10 +4023,10 @@ function renderCompactLabelsCard(labelsObj, containerId) {
         <div class="card" style="margin:0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
             <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
                 <div style="display:flex; align-items:center; gap:0.5rem;">
-                    <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-tags" style="margin-right:6px;"></i> Labels</h4>
+                    <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="${iconClass}" style="margin-right:6px;"></i> ${esc(title)}</h4>
                     <span class="badge badge-blue" style="font-size:0.68rem;">${entries.length}</span>
                 </div>
-                ${entries.length > 0 ? `<input type="search" class="form-input" style="width:210px; padding:0.25rem 0.55rem; font-size:0.76rem;" placeholder="Filter labels..." oninput="filterModalLabels('${containerId}', this.value)">` : ''}
+                ${entries.length > 0 ? `<input type="search" class="form-input" style="width:210px; padding:0.25rem 0.55rem; font-size:0.76rem;" placeholder="Filter ${esc(title.toLowerCase())}..." oninput="filterModalLabels('${containerId}', this.value)">` : ''}
             </div>
             ${entries.length > 0 ? `
             <div id="${containerId}" style="max-height:175px; overflow-y:auto;">
@@ -4028,15 +4034,19 @@ function renderCompactLabelsCard(labelsObj, containerId) {
                     <tbody>
                         ${entries.map(([k, v]) => `
                             <tr data-label="${esc((k + ' ' + v).toLowerCase())}">
-                                <td style="font-family:monospace; color:var(--text-secondary); padding:0.3rem 0.75rem; word-break:break-all; width:58%;">${esc(k)}</td>
+                                <td style="font-family:monospace; color:var(--text-secondary); padding:0.3rem 0.75rem; word-break:break-all; width:48%;">${esc(k)}</td>
                                 <td style="font-family:monospace; font-weight:600; color:var(--text-primary); padding:0.3rem 0.75rem; word-break:break-all;">${esc(v)}</td>
                             </tr>
                         `).join('')}
                     </tbody>
                 </table>
-            </div>` : `<div style="padding:0.65rem 0.9rem; font-size:0.8rem; color:var(--text-secondary);">No labels found.</div>`}
+            </div>` : `<div style="padding:0.65rem 0.9rem; font-size:0.8rem; color:var(--text-secondary);">${esc(emptyText)}</div>`}
         </div>
     `;
+}
+
+function renderCompactLabelsCard(labelsObj, containerId) {
+    return renderCompactKvCard(labelsObj, 'Labels', 'fas fa-tags', containerId, 'No labels found.');
 }
 
 function filterModalLabels(containerId, query) {
@@ -4194,7 +4204,8 @@ async function showNodeDetails(clusterId, name) {
 }
 
 function closeNodeModal() {
-    document.getElementById('node-modal').classList.remove('open');
+    const m = document.getElementById('node-modal');
+    if (m) m.classList.remove('open');
 }
 
 async function showMachineDetails(clusterId, name) {
@@ -4302,7 +4313,205 @@ async function showMachineDetails(clusterId, name) {
 }
 
 function closeMachineModal() {
-    document.getElementById('machine-modal').classList.remove('open');
+    const m = document.getElementById('machine-modal');
+    if (m) m.classList.remove('open');
+}
+
+function closeProjectModal() {
+    const modal = document.getElementById('project-modal');
+    if (modal) modal.classList.remove('open');
+}
+
+function parseOpenShiftNodeSelector(selectorStr) {
+    if (selectorStr === undefined || selectorStr === null) return { state: 'unset', terms: [] };
+    const trimmed = String(selectorStr).trim();
+    if (!trimmed) return { state: 'empty', terms: [] };
+    const terms = trimmed.split(',').map(part => part.trim()).filter(Boolean).map(expr => {
+        const neqIdx = expr.indexOf('!=');
+        if (neqIdx !== -1) {
+            return { op: '!=', key: expr.slice(0, neqIdx).trim(), val: expr.slice(neqIdx + 2).trim().replace(/^['"]|['"]$/g, '') };
+        }
+        const eqIdx = expr.indexOf('=');
+        if (eqIdx !== -1) {
+            const key = expr.slice(0, eqIdx).trim();
+            let val = expr.slice(eqIdx + 1).trim();
+            if (val.startsWith('=')) val = val.slice(1).trim();
+            return { op: '=', key, val: val.replace(/^['"]|['"]$/g, '') };
+        }
+        if (expr.startsWith('!')) {
+            return { op: '!exists', key: expr.slice(1).trim(), val: '' };
+        }
+        return { op: 'exists', key: expr, val: '' };
+    });
+    return { state: 'active', terms };
+}
+
+function nodeMatchesSelector(node, parsed) {
+    const labels = node?.metadata?.labels || {};
+    return parsed.terms.every(t => {
+        const hasKey = Object.prototype.hasOwnProperty.call(labels, t.key);
+        const actual = hasKey ? String(labels[t.key] ?? '') : undefined;
+        if (t.op === '=') return hasKey && actual === t.val;
+        if (t.op === '!=') return !hasKey || actual !== t.val;
+        if (t.op === 'exists') return hasKey;
+        if (t.op === '!exists') return !hasKey;
+        return false;
+    });
+}
+
+async function fetchClusterNodesCached(clusterId) {
+    window._projectModalNodesCache = window._projectModalNodesCache || {};
+    const entry = window._projectModalNodesCache[clusterId];
+    if (entry && (Date.now() - entry.ts) < 60000) return entry.nodes;
+    let url = `/api/dashboard/${clusterId}/resources/nodes`;
+    if (window.currentSnapshotTime) url += `?snapshot_time=${window.currentSnapshotTime}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Unable to load cluster nodes');
+    const nodes = await res.json();
+    window._projectModalNodesCache[clusterId] = { ts: Date.now(), nodes: Array.isArray(nodes) ? nodes : [] };
+    return window._projectModalNodesCache[clusterId].nodes;
+}
+
+async function showProjectDetails(clusterId, name) {
+    const modal = document.getElementById('project-modal');
+    const body = document.getElementById('project-modal-body');
+    const titleEl = document.getElementById('project-modal-title');
+    if (!modal || !body) return;
+
+    const project = (window._currentResourceItems || []).find(p => p?.metadata?.name === name);
+    if (!project) return;
+
+    if (titleEl) titleEl.textContent = `Project Details — ${name}`;
+    modal.classList.add('open');
+
+    const esc = v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+    const labels = project.metadata?.labels || {};
+    const annotations = project.metadata?.annotations || {};
+    const phase = project.status?.phase || '-';
+    const requester = annotations['openshift.io/requester'] || '-';
+    const rawSelector = annotations['openshift.io/node-selector'];
+    const parsedSelector = parseOpenShiftNodeSelector(rawSelector);
+    const created = project.metadata?.creationTimestamp ? formatEST(project.metadata.creationTimestamp) : '-';
+
+    let selectorDisplayHtml = '';
+    if (parsedSelector.state === 'active') {
+        selectorDisplayHtml = `
+            <div style="display:flex; flex-wrap:wrap; gap:0.35rem; margin-top:0.2rem;">
+                ${parsedSelector.terms.map(t => {
+                    const text = t.op === 'exists' ? t.key : (t.op === '!exists' ? `!${t.key}` : `${t.key}${t.op}${t.val === '' ? '""' : t.val}`);
+                    return `<code style="font-size:0.75rem; padding:2px 7px; border-radius:5px; background:rgba(56,189,248,0.12); color:var(--accent-color); border:1px solid rgba(56,189,248,0.28);">${esc(text)}</code>`;
+                }).join('')}
+            </div>`;
+    } else if (parsedSelector.state === 'empty') {
+        selectorDisplayHtml = `<span style="color:var(--text-secondary); font-size:0.8rem;">Explicitly empty (<code>""</code>) — no project-level node constraint; pods can schedule on any schedulable node.</span>`;
+    } else {
+        selectorDisplayHtml = `<span style="color:var(--text-secondary); font-size:0.8rem;">Not set on this project — falls back to the cluster default nodeSelector.</span>`;
+    }
+
+    body.innerHTML = `
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:0.85rem; margin-bottom:0.85rem;">
+            <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-folder-open" style="margin-right:6px;"></i> Project Info</h4>
+                <div style="display:grid; grid-template-columns:92px 1fr; row-gap:0.38rem; column-gap:0.5rem; font-size:0.82rem;">
+                    <span style="color:var(--text-secondary);">Status:</span> <span><span class="badge ${phase === 'Active' ? 'badge-green' : 'badge-orange'}" style="font-size:0.7rem;">${esc(phase)}</span></span>
+                    <span style="color:var(--text-secondary);">Requester:</span> <strong>${esc(requester)}</strong>
+                    <span style="color:var(--text-secondary);">MAPID / LOB:</span> <strong>${esc(labels.mapid || '-')} <span style="color:var(--text-secondary); font-weight:400;">/</span> ${esc(labels.lob || '-')}</strong>
+                    <span style="color:var(--text-secondary);">Intake #:</span> <strong>${esc(labels.intake_number || '-')}</strong>
+                    <span style="color:var(--text-secondary);">Created:</span> <span style="color:var(--text-secondary); font-size:0.78rem;">${esc(created)}</span>
+                </div>
+            </div>
+
+            <div class="card" style="margin:0; padding:0.9rem 1.05rem; background:rgba(15,23,42,0.55); border-radius:10px;">
+                <h4 style="margin:0 0 0.65rem 0; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-crosshairs" style="margin-right:6px;"></i> Workload Node Selector</h4>
+                <div style="font-size:0.75rem; color:var(--text-secondary); margin-bottom:0.4rem;"><code>openshift.io/node-selector</code></div>
+                ${selectorDisplayHtml}
+            </div>
+        </div>
+
+        <div class="card" style="margin:0 0 0.85rem 0; padding:0; background:rgba(15,23,42,0.55); border-radius:10px; overflow:hidden;">
+            <div style="padding:0.55rem 0.9rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+                <h4 style="margin:0; font-size:0.86rem; color:var(--accent-color);"><i class="fas fa-server" style="margin-right:6px;"></i> Matching Nodes</h4>
+                <span class="badge badge-blue" id="project-matching-nodes-badge" style="font-size:0.7rem;">Loading...</span>
+            </div>
+            <div id="project-matching-nodes-body" style="max-height:190px; overflow-y:auto;">
+                <div style="padding:0.85rem; text-align:center; color:var(--text-secondary); font-size:0.8rem;">
+                    <i class="fas fa-circle-notch fa-spin" style="margin-right:6px;"></i> Evaluating nodeSelector against cluster nodes...
+                </div>
+            </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:0.85rem;">
+            ${renderCompactKvCard(annotations, 'Annotations', 'fas fa-sticky-note', 'project-annotations-table', 'No annotations found.')}
+            ${renderCompactKvCard(labels, 'Labels', 'fas fa-tags', 'project-labels-table', 'No labels found.')}
+        </div>
+    `;
+
+    const badgeEl = document.getElementById('project-matching-nodes-badge');
+    const nodesBody = document.getElementById('project-matching-nodes-body');
+    if (parsedSelector.state !== 'active') {
+        if (badgeEl) {
+            badgeEl.textContent = parsedSelector.state === 'empty' ? 'Unconstrained' : 'Cluster Default';
+            badgeEl.className = 'badge badge-gray';
+        }
+        if (nodesBody) {
+            nodesBody.innerHTML = `<div style="padding:0.75rem 0.9rem; font-size:0.8rem; color:var(--text-secondary);">${
+                parsedSelector.state === 'empty'
+                    ? 'No project nodeSelector constraint is set; workloads can run on any schedulable node.'
+                    : 'No <code>openshift.io/node-selector</code> annotation on this project; workloads follow the cluster default nodeSelector.'
+            }</div>`;
+        }
+        return;
+    }
+
+    try {
+        const nodes = await fetchClusterNodesCached(clusterId);
+        const matched = nodes.filter(n => nodeMatchesSelector(n, parsedSelector));
+        if (badgeEl) {
+            badgeEl.textContent = `${matched.length} of ${nodes.length} Nodes`;
+            badgeEl.className = `badge ${matched.length > 0 ? 'badge-green' : 'badge-orange'}`;
+        }
+        if (!matched.length) {
+            nodesBody.innerHTML = `<div style="padding:0.75rem 0.9rem; font-size:0.8rem; color:var(--warning-color);">No nodes in this cluster currently match this nodeSelector.</div>`;
+            return;
+        }
+        const canOpenNode = Boolean(window.isAdmin || window.isOperator);
+        nodesBody.innerHTML = `
+            <table class="data-table" style="margin:0; font-size:0.78rem;">
+                <thead>
+                    <tr>
+                        <th>Node</th>
+                        <th>Status</th>
+                        <th>Roles</th>
+                        <th>Capacity</th>
+                        <th>MAPID</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${matched.map(n => {
+                        const nName = n.metadata?.name || '-';
+                        const safeNode = String(nName).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                        const isReady = (n.status?.conditions || []).find(c => c.type === 'Ready')?.status === 'True';
+                        const roles = Object.keys(n.metadata?.labels || {}).filter(k => k.startsWith('node-role.kubernetes.io/')).map(k => k.split('/')[1]).join(', ') || '-';
+                        const cap = n.__capacity ? `${n.__capacity.cpu} vCPU · ${n.__capacity.memory_gb} GB` : '-';
+                        const mapid = n.metadata?.labels?.mapid || '-';
+                        const clickAttr = canOpenNode ? `style="cursor:pointer;" title="Open node details" onclick="closeProjectModal(); showNodeDetails(${clusterId}, '${safeNode}')"` : '';
+                        return `
+                            <tr ${clickAttr}>
+                                <td style="font-weight:600; color:${canOpenNode ? 'var(--accent-color)' : 'var(--text-primary)'};">${esc(nName)}</td>
+                                <td><span class="badge ${isReady ? 'badge-green' : 'badge-red'}" style="font-size:0.68rem;">${isReady ? 'Ready' : 'Not Ready'}</span></td>
+                                <td style="color:var(--text-secondary);">${esc(roles)}</td>
+                                <td style="font-family:monospace; font-size:0.75rem;">${esc(cap)}</td>
+                                <td>${mapid !== '-' ? `<code>${esc(mapid)}</code>` : '-'}</td>
+                            </tr>
+                        `;
+                    }).join('')}
+                </tbody>
+            </table>
+        `;
+    } catch (err) {
+        if (badgeEl) { badgeEl.textContent = 'Error'; badgeEl.className = 'badge badge-red'; }
+        if (nodesBody) nodesBody.innerHTML = `<div style="padding:0.75rem 0.9rem; font-size:0.8rem; color:var(--danger-color);">${esc(err.message)}</div>`;
+    }
 }
 
 
@@ -7400,6 +7609,9 @@ document.addEventListener('keydown', function(e) {
     } else if (e.key === 'Escape') {
         closeUniversalSearch();
         closeFleetDrawer();
+        closeProjectModal();
+        closeNodeModal();
+        closeMachineModal();
     }
 });
 

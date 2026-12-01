@@ -50,6 +50,9 @@
             <span id="unmapped-status-desc" style="display:none;"></span>
             <span id="unmapped-action-btn" style="display:none;"></span>
         </button>
+        <button type="button" class="btn btn-secondary" id="expand-chart-btn" onclick="toggleMapidChartHeight()" title="Show Global MAPID Trend Chart">
+            <i class="fas fa-chart-line"></i> Trend Chart
+        </button>
         <select id="analytics-range" class="form-input" onchange="loadLicenseAnalytics()" style="width:140px; padding:0.45rem 0.65rem;">
             <option value="7">Last 7 Days</option>
             <option value="30" selected>Last 30 Days</option>
@@ -64,21 +67,20 @@
     </div>
 </div>
 
-<!-- Global Trends Section -->
-<div class="card fade-in" style="margin-bottom: 1rem;">
+<!-- Global Trends Section (hidden until Trend Chart is toggled) -->
+<div id="global-mapid-chart-card" class="card fade-in" style="display:none; margin-bottom: 1rem;">
     <div
-        style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0; border-bottom: 0; padding-bottom: 0;">
-        <h2 style="font-size: 1rem; margin:0;">Global Licence Usage by MAPID</h2>
-        <div class="btn-group btn-group-sm">
-            <button class="btn btn-secondary active" id="scale-log"
+        style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.75rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">
+        <h2 style="font-size: 1rem; margin:0;"><i class="fas fa-chart-area" style="color:var(--accent-color); margin-right:6px;"></i> Global License Usage by MAPID</h2>
+        <div style="display:flex; align-items:center; gap:0.4rem;">
+            <button class="btn btn-secondary btn-sm active" id="scale-log"
                 onclick="updateChartScale('logarithmic')">Logarithmic</button>
-            <button class="btn btn-secondary" id="scale-linear" onclick="updateChartScale('linear')">Linear</button>
-            <button class="btn btn-secondary" id="expand-chart-btn" onclick="toggleMapidChartHeight()"
-                title="Expand Chart"><i class="fas fa-expand-alt"></i></button>
+            <button class="btn btn-secondary btn-sm" id="scale-linear" onclick="updateChartScale('linear')">Linear</button>
+            <button class="btn-icon" onclick="toggleMapidChartHeight()" title="Hide Chart"><i class="fas fa-times"></i></button>
         </div>
     </div>
     <div id="mapid-chart-container"
-        style="position: relative; height: 0; min-height: 0; overflow: hidden; width: 100%; transition: height 0.3s ease;">
+        style="position: relative; height: 420px; overflow: hidden; width: 100%; transition: height 0.25s ease;">
         <div id="loader-trends"
             style="position:absolute; top:0; left:0; width:100%; height:100%; display:flex; justify-content:center; align-items:center; background:rgba(0,0,0,0.2); z-index:10;">
             <div style="text-align:center; color:var(--text-primary);">
@@ -152,41 +154,33 @@
 
     function toggleMapidChartHeight() {
         const container = document.getElementById('mapid-chart-container');
+        const card = document.getElementById('global-mapid-chart-card');
         const btn = document.getElementById('expand-chart-btn');
-        // Check if explicitly expanded
-        const isExpanded = container.style.height === '80vh';
+        const isVisible = card && card.style.display !== 'none';
 
-        if (isExpanded) {
-            container.style.height = '0px';
-            btn.innerHTML = '<i class="fas fa-expand-alt"></i>';
-            btn.title = "Expand Chart";
-            btn.classList.remove('active');
-
-            // Wait for transition then hide to prevent artifacts
-            setTimeout(() => {
-                if (container.style.height === '0px') {
-                    container.style.display = 'none';
-                }
-            }, 300);
-
-        } else {
-            container.style.display = 'block';
-            // Slight delay to allow display:block to apply before animating height
-            requestAnimationFrame(() => {
-                container.style.height = '80vh';
-            });
-
-            btn.innerHTML = '<i class="fas fa-compress-alt"></i>';
-            btn.title = "Collapse Chart";
-            btn.classList.add('active');
-
-            // Trigger a resize after transition to ensure chart fills 
-            // (ChartJS resize observer usually handles this but good to be safe)
+        if (isVisible) {
+            card.style.display = 'none';
+            if (btn) {
+                btn.innerHTML = '<i class="fas fa-chart-line"></i> Trend Chart';
+                btn.title = 'Show Global MAPID Trend Chart';
+                btn.classList.remove('active');
+            }
+        } else if (card) {
+            card.style.display = 'block';
+            if (container) {
+                container.style.display = 'block';
+                container.style.height = '420px';
+            }
+            if (btn) {
+                btn.innerHTML = '<i class="fas fa-chart-line"></i> Hide Chart';
+                btn.title = 'Hide Global MAPID Trend Chart';
+                btn.classList.add('active');
+            }
             setTimeout(() => {
                 if (window.licenseChartInstance) {
                     window.licenseChartInstance.resize();
                 }
-            }, 350);
+            }, 60);
         }
     }
 </script>
@@ -270,19 +264,19 @@
 
 <!-- Hidden Template for Child Rows -->
 <template id="breakdown-row-template">
-    <tr class="breakdown-parent-row">
+    <tr class="breakdown-parent-row" style="cursor:pointer;">
         <td class="cluster-name" style="font-weight:600;"></td>
         <td class="top-mapid"></td>
         <td class="total-licenses" style="font-family:monospace;"></td>
-        <td>
-            <button class="btn btn-secondary btn-sm toggle-details-btn">
-                <i class="fas fa-chevron-down"></i> Breakdown
-            </button>
+        <td style="text-align:right; width:44px;">
+            <span class="btn-icon toggle-details-btn" title="Expand breakdown">
+                <i class="fas fa-chevron-right" style="transition:transform 0.18s;"></i>
+            </span>
         </td>
     </tr>
     <tr class="breakdown-child-row" style="display:none; background:rgba(0,0,0,0.02);">
         <td colspan="4" style="padding:0;">
-            <div style="padding:1rem;">
+            <div style="padding:0.75rem 1rem;">
                 <table class="data-table" style="font-size:0.8rem; background:var(--bg-primary);">
                     <thead>
                         <tr>
@@ -301,16 +295,16 @@
 </template>
 
 <template id="mapid-row-template">
-    <tr class="mapid-parent-row">
+    <tr class="mapid-parent-row" style="cursor:pointer;">
         <td class="mapid-id" style="font-weight:600; font-family:monospace;"></td>
         <td class="mapid-lob"></td>
         <td class="mapid-nodes"></td>
         <td class="mapid-projects"></td>
         <td class="mapid-licenses" style="font-weight:bold;"></td>
-        <td>
-            <button class="btn btn-secondary btn-sm toggle-details-btn">
-                <i class="fas fa-chevron-down"></i> Clusters
-            </button>
+        <td style="text-align:right; width:44px;">
+            <span class="btn-icon toggle-details-btn" title="Expand clusters">
+                <i class="fas fa-chevron-right" style="transition:transform 0.18s;"></i>
+            </span>
         </td>
     </tr>
     <tr class="mapid-child-row" style="display:none; background:rgba(0,0,0,0.02);">

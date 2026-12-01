@@ -1661,25 +1661,16 @@ async function loadMapidBreakdown() {
                 // Toggle Logic
 
                 const btn = parent.querySelector('.toggle-details-btn');
-
-                btn.onclick = () => {
-
+                parent.onclick = () => {
                     const childRow = parent.nextElementSibling;
-
+                    const icon = btn ? btn.querySelector('i') : null;
                     if (childRow.style.display === 'none') {
-
                         childRow.style.display = 'table-row';
-
-                        btn.innerHTML = '<i class="fas fa-chevron-up"></i> Hide';
-
+                        if (icon) icon.style.transform = 'rotate(90deg)';
                     } else {
-
                         childRow.style.display = 'none';
-
-                        btn.innerHTML = '<i class="fas fa-chevron-down"></i> Clusters';
-
+                        if (icon) icon.style.transform = 'rotate(0deg)';
                     }
-
                 };
 
 
@@ -2539,15 +2530,11 @@ function renderBreakdownTable(data) {
         // Toggle Logic
 
         const btn = parentRow.querySelector('.toggle-details-btn');
-
-        btn.onclick = () => {
-
+        parentRow.onclick = () => {
             const isHidden = childRow.style.display === 'none';
-
             childRow.style.display = isHidden ? 'table-row' : 'none';
-
-            btn.innerHTML = isHidden ? '<i class="fas fa-chevron-up"></i> Hide' : '<i class="fas fa-chevron-down"></i> Breakdown';
-
+            const icon = btn ? btn.querySelector('i') : null;
+            if (icon) icon.style.transform = isHidden ? 'rotate(90deg)' : 'rotate(0deg)';
         };
 
 

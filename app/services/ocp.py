@@ -581,18 +581,45 @@ def get_detailed_stats(cluster: Cluster, snapshot_data: Optional[dict] = None):
         print(f"Error fetching detailed stats for {cluster.name}: {e}")
         raise e
 
+def _extract_proxy_version(image: str) -> str:
+    if not image:
+        return ""
+    tag = image.split("@", 1)[0].rsplit(":", 1)[-1] if ":" in image.split("@", 1)[0] else ""
+    return tag.strip()
+
+
+def _normalize_mesh_ver(ver: str) -> str:
+    if not ver:
+        return ""
+    import re
+    m = re.search(r"(\d+\.\d+\.\d+)", str(ver))
+    return m.group(1) if m else str(ver).lstrip("v").strip()
+
+
 def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = None) -> dict:
     """
     Detects and inventories Service Mesh (v2 Maistra and v3 Istio/Sail).
-    Returns Control Planes, Membership, and Traffic config.
+    Returns Control Planes, Membership, Traffic, Security/Connectivity, and Drift config.
     """
     mesh_data = {
         "is_active": False,
         "control_planes": [],
         "membership": [],
+        "namespace_meta": {},
         "traffic": {
             "gateways": [],
-            "virtual_services": []
+            "virtual_services": [],
+            "destination_rules": [],
+            "service_entries": [],
+        },
+        "security": {
+            "peer_authentications": [],
+            "authorization_policies": [],
+        },
+        "issues": {
+            "missing_gateways": [],
+            "unused_gateways": [],
+            "drifted_namespaces": [],
         },
         "summary": {
             "mesh_size": 0,
@@ -607,7 +634,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
         dyn_client = get_dynamic_client(cluster)
 
         # --- 1. Control Plane Detection ---
-        
+
         # v2: ServiceMeshControlPlane
         v2_cp_list = []
         try:
@@ -641,73 +668,102 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
             return mesh_data
 
         mesh_data["is_active"] = True
-        
+
+        cp_by_ns = {}
+        cp_by_name = {}
+        default_v3_cp = None
+
         # Process v2
         for smcp in v2_cp_list:
-            mesh_data["control_planes"].append({
+            cp_obj = {
                 "type": "Maistra v2",
                 "name": smcp.metadata.name,
                 "namespace": smcp.metadata.namespace,
                 "version": smcp.status.get('chartVersion', 'Unknown'),
                 "status": smcp.status.get('conditions', [{}])[0].get('type', 'Unknown'),
                 "components": [c for c in smcp.status.get('readiness', {}).get('components', {}).keys()]
-            })
+            }
+            mesh_data["control_planes"].append(cp_obj)
+            if cp_obj["namespace"]:
+                cp_by_ns[cp_obj["namespace"]] = cp_obj
+            cp_by_name[cp_obj["name"]] = cp_obj
 
         # Process v3
         for istio in v3_cp_list:
-             mesh_data["control_planes"].append({
+            spec_ns = istio.spec.get('namespace') if hasattr(istio, 'spec') and istio.spec else None
+            cp_obj = {
                 "type": "Istio v3",
                 "name": istio.metadata.name,
-                "namespace": istio.metadata.namespace,
+                "namespace": istio.metadata.namespace or spec_ns or "-",
                 "version": istio.spec.get('version', 'Unknown'),
-                "status": "Active" # Simplify for now
-            })
-            
-        # --- 2. Membership (Namespaces) ---
+                "status": (istio.status.get('state') if getattr(istio, 'status', None) else None) or "Active",
+            }
+            mesh_data["control_planes"].append(cp_obj)
+            cp_by_name[cp_obj["name"]] = cp_obj
+            if cp_obj["namespace"] and cp_obj["namespace"] != "-":
+                cp_by_ns[cp_obj["namespace"]] = cp_obj
+            if default_v3_cp is None:
+                default_v3_cp = cp_obj
+
+        # --- 2. Membership & Control Plane Ownership ---
         member_namespaces = set()
-        
-        # v2: ServiceMeshMemberRoll (usually in same NS as CP)
+        ns_cp_map: Dict[str, Dict[str, Any]] = {}
+        ns_mapids: Dict[str, str] = {}
+
+        # v2: ServiceMeshMemberRoll (in each v2 CP namespace)
         try:
             smmr_api = dyn_client.resources.get(api_version='maistra.io/v1', kind='ServiceMeshMemberRoll')
-            # Check all known CP namespaces
-            cp_namespaces = set([cp['namespace'] for cp in mesh_data["control_planes"] if cp['type'] == 'Maistra v2'])
-            
+            cp_namespaces = {cp['namespace'] for cp in mesh_data["control_planes"] if cp['type'] == 'Maistra v2' and cp.get('namespace')}
             for ns in cp_namespaces:
                 try:
-                    smmr = smmr_api.get(namespace=ns, name='default') # Usually named default
+                    smmr = smmr_api.get(namespace=ns, name='default')
                     if smmr:
-                        member_namespaces.update(smmr.status.get('members', []))
-                        # Also add control plane namespace itself
-                        member_namespaces.add(ns) 
-                except:
+                        owner_cp = cp_by_ns.get(ns)
+                        for m_ns in (smmr.status.get('members', []) or []):
+                            member_namespaces.add(m_ns)
+                            if owner_cp:
+                                ns_cp_map[m_ns] = owner_cp
+                        member_namespaces.add(ns)
+                        if owner_cp:
+                            ns_cp_map[ns] = owner_cp
+                except Exception:
                     pass
-        except:
+        except Exception:
             pass
 
-        # v3 & v2 (Auto Injection): Check Namespace labels
-        # v3 often uses istio-injection=enabled or istio.io/rev=xxx
+        # v3 & v2 Namespace labels (istio-injection, istio.io/rev, maistra.io/member-of, mapid)
         try:
             ns_api = dyn_client.resources.get(api_version='v1', kind='Namespace')
             all_ns = ns_api.get().items
             for n in all_ns:
-                lbls = n.metadata.get('labels', {})
+                n_name = n.metadata.name
+                lbls = dict(n.metadata.get('labels') or {})
+                if lbls.get('mapid') or lbls.get('MAPID'):
+                    ns_mapids[n_name] = str(lbls.get('mapid') or lbls.get('MAPID'))
                 if 'istio-injection' in lbls or 'istio.io/rev' in lbls or 'maistra.io/member-of' in lbls:
-                    member_namespaces.add(n.metadata.name)
-        except:
+                    member_namespaces.add(n_name)
+                    if n_name not in ns_cp_map:
+                        member_of = lbls.get('maistra.io/member-of')
+                        rev = lbls.get('istio.io/rev')
+                        if member_of and member_of in cp_by_ns:
+                            ns_cp_map[n_name] = cp_by_ns[member_of]
+                        elif rev:
+                            matched = cp_by_name.get(rev) or next((c for c in mesh_data["control_planes"] if rev.startswith(c["name"])), None)
+                            if matched:
+                                ns_cp_map[n_name] = matched
+                            else:
+                                ns_cp_map[n_name] = {"name": rev, "type": "Istio v3", "version": ""}
+                        elif lbls.get('istio-injection') == 'enabled' and default_v3_cp:
+                            ns_cp_map[n_name] = default_v3_cp
+        except Exception:
             pass
-            
+
         mesh_data["membership"] = sorted(list(member_namespaces))
-        
-        # --- 3. Traffic (Gateways & VS) ---
-        # Fetch from all member namespaces + CP namespaces
-        # Note: This could be heavy if many namespaces. For MVP, fetch from all or just CP?
-        # Let's fetch from all namespaces essentially, or use label selector if possible.
-        # Actually client.get() without namespace fetches all.
-        
+
+        # --- 3. Traffic (Gateways, VirtualServices, DestinationRules, ServiceEntries) ---
         try:
             gw_api = dyn_client.resources.get(api_version='networking.istio.io/v1beta1', kind='Gateway')
-            gateways = gw_api.get().items
-            for gw in gateways:
+            for gw in gw_api.get().items:
                 mesh_data["traffic"]["gateways"].append({
                     "name": gw.metadata.name,
                     "namespace": gw.metadata.namespace,
@@ -715,48 +771,244 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                     "servers": [dict(s) for s in (gw.spec.get('servers') or [])]
                 })
         except Exception:
-            pass # CRD might not exist if v2 not fully ready or using v1alpha3
+            pass
 
         try:
             vs_api = dyn_client.resources.get(api_version='networking.istio.io/v1beta1', kind='VirtualService')
-            vservices = vs_api.get().items
-            for vs in vservices:
-                 mesh_data["traffic"]["virtual_services"].append({
+            for vs in vs_api.get().items:
+                spec = vs.spec or {}
+                routes = []
+                for http_rule in (spec.get('http') or []):
+                    matches = []
+                    for m in (http_rule.get('match') or []):
+                        uri = m.get('uri') or {}
+                        if isinstance(uri, dict):
+                            for k, v in uri.items():
+                                matches.append(f"{k}:{v}")
+                    match_str = ", ".join(matches) if matches else "/*"
+                    for rt in (http_rule.get('route') or []):
+                        dest = rt.get('destination') or {}
+                        port_obj = dest.get('port') or {}
+                        routes.append({
+                            "protocol": "HTTP",
+                            "match": match_str,
+                            "destination": dest.get('host') or '',
+                            "subset": dest.get('subset') or '',
+                            "port": str(port_obj.get('number') or ''),
+                            "weight": rt.get('weight') if rt.get('weight') is not None else 100,
+                        })
+                for proto_key, proto_label in (('tls', 'TLS'), ('tcp', 'TCP')):
+                    for rule in (spec.get(proto_key) or []):
+                        for rt in (rule.get('route') or []):
+                            dest = rt.get('destination') or {}
+                            port_obj = dest.get('port') or {}
+                            routes.append({
+                                "protocol": proto_label,
+                                "match": "*",
+                                "destination": dest.get('host') or '',
+                                "subset": dest.get('subset') or '',
+                                "port": str(port_obj.get('number') or ''),
+                                "weight": rt.get('weight') if rt.get('weight') is not None else 100,
+                            })
+                mesh_data["traffic"]["virtual_services"].append({
                     "name": vs.metadata.name,
                     "namespace": vs.metadata.namespace,
-                    "hosts": list(vs.spec.get('hosts') or []),
-                    "gateways": list(vs.spec.get('gateways') or [])
+                    "hosts": list(spec.get('hosts') or []),
+                    "gateways": list(spec.get('gateways') or []),
+                    "routes": routes,
                 })
-        except:
+        except Exception:
             pass
 
-        # --- 4. Mesh Size (Proxy Count) ---
-        # Count pods with 'istio-proxy' container in member namespaces
-        # Optimization: Just count all pods with label 'security.istio.io/tlsMode' or container name
+        try:
+            dr_api = dyn_client.resources.get(api_version='networking.istio.io/v1beta1', kind='DestinationRule')
+            for dr in dr_api.get().items:
+                spec = dr.spec or {}
+                tp = spec.get('trafficPolicy') or {}
+                tls_mode = ((tp.get('tls') or {}).get('mode') or '').upper()
+                mesh_data["traffic"]["destination_rules"].append({
+                    "name": dr.metadata.name,
+                    "namespace": dr.metadata.namespace,
+                    "host": spec.get('host') or '',
+                    "tls_mode": tls_mode or "DEFAULT",
+                    "subsets": [s.get('name') for s in (spec.get('subsets') or []) if s.get('name')],
+                })
+        except Exception:
+            pass
+
+        try:
+            se_api = dyn_client.resources.get(api_version='networking.istio.io/v1beta1', kind='ServiceEntry')
+            for se in se_api.get().items:
+                spec = se.spec or {}
+                ports = [f"{p.get('number')}/{p.get('protocol')}" for p in (spec.get('ports') or []) if p.get('number')]
+                mesh_data["traffic"]["service_entries"].append({
+                    "name": se.metadata.name,
+                    "namespace": se.metadata.namespace,
+                    "hosts": list(spec.get('hosts') or []),
+                    "ports": ports,
+                    "location": spec.get('location') or 'MESH_EXTERNAL',
+                    "resolution": spec.get('resolution') or 'NONE',
+                })
+        except Exception:
+            pass
+
+        # --- 4. Security & Connectivity (PeerAuthentication, AuthorizationPolicy) ---
+        ns_mtls: Dict[str, str] = {}
+        try:
+            pa_api = dyn_client.resources.get(api_version='security.istio.io/v1beta1', kind='PeerAuthentication')
+            for pa in pa_api.get().items:
+                spec = pa.spec or {}
+                mode = ((spec.get('mtls') or {}).get('mode') or 'UNSET').upper()
+                sel = (spec.get('selector') or {}).get('matchLabels') or {}
+                mesh_data["security"]["peer_authentications"].append({
+                    "name": pa.metadata.name,
+                    "namespace": pa.metadata.namespace,
+                    "mode": mode,
+                    "selector": dict(sel),
+                })
+                # Namespace-wide PeerAuthentication has no workload selector
+                if not sel and mode != "UNSET":
+                    ns_mtls[pa.metadata.namespace] = mode
+        except Exception:
+            pass
+
+        try:
+            ap_api = dyn_client.resources.get(api_version='security.istio.io/v1beta1', kind='AuthorizationPolicy')
+            for ap in ap_api.get().items:
+                spec = ap.spec or {}
+                action = (spec.get('action') or 'ALLOW').upper()
+                sel = (spec.get('selector') or {}).get('matchLabels') or {}
+                rules_out = []
+                for rule in (spec.get('rules') or []):
+                    src_namespaces = set()
+                    src_principals = set()
+                    src_ips = set()
+                    for frm in (rule.get('from') or []):
+                        src = frm.get('source') or {}
+                        src_namespaces.update(src.get('namespaces') or [])
+                        src_principals.update(src.get('principals') or [])
+                        src_ips.update(src.get('ipBlocks') or [])
+                    methods = set()
+                    paths = set()
+                    for to_item in (rule.get('to') or []):
+                        op = to_item.get('operation') or {}
+                        methods.update(op.get('methods') or [])
+                        paths.update(op.get('paths') or [])
+                    rules_out.append({
+                        "namespaces": sorted(src_namespaces),
+                        "principals": sorted(src_principals),
+                        "ip_blocks": sorted(src_ips),
+                        "methods": sorted(methods),
+                        "paths": sorted(paths),
+                    })
+                mesh_data["security"]["authorization_policies"].append({
+                    "name": ap.metadata.name,
+                    "namespace": ap.metadata.namespace,
+                    "action": action,
+                    "selector": dict(sel),
+                    "rules": rules_out,
+                })
+        except Exception:
+            pass
+
+        # --- 5. Mesh Size & Sidecar Version Drift (Single Pod List Call) ---
         count = 0
+        ns_pod_counts: Dict[str, int] = {}
+        ns_proxy_versions: Dict[str, set] = {}
         try:
             pod_api = dyn_client.resources.get(api_version='v1', kind='Pod')
-            # Fetching all pods is heavy. Let's try to limit if possible.
-            # But we need a count. 
-            # If we know member namespaces, we could loop them? 
-            # Or just fetch all pods (we probably already rely on caching or this is an on-demand detailed fetch)
-            # Since this is "get_detailed_stats" called usually for a single cluster view, it might be acceptable.
-            # A better way might be to ask Prometheus, but we stick to K8s API for now.
-            
-            # Filter by label selector common to proxies?
-            # 'service.istio.io/canonical-name' is common
             pods = pod_api.get(label_selector='service.istio.io/canonical-name').items
             count = len(pods)
-        except:
+            for p in pods:
+                p_ns = p.metadata.namespace
+                ns_pod_counts[p_ns] = ns_pod_counts.get(p_ns, 0) + 1
+                for c in (p.spec.get('containers') or []) + (p.spec.get('initContainers') or []):
+                    if c.get('name') == 'istio-proxy':
+                        ver = _extract_proxy_version(c.get('image') or '')
+                        if ver:
+                            ns_proxy_versions.setdefault(p_ns, set()).add(ver)
+        except Exception:
             pass
-            
+
+        # Build namespace_meta & detect drift
+        all_known_ns = set(member_namespaces) | {g["namespace"] for g in mesh_data["traffic"]["gateways"]} | {v["namespace"] for v in mesh_data["traffic"]["virtual_services"]}
+        drifted_namespaces = []
+        for ns in sorted(all_known_ns):
+            owner_cp = ns_cp_map.get(ns)
+            cp_ver = _normalize_mesh_ver(owner_cp["version"]) if owner_cp else ""
+            p_vers = sorted(ns_proxy_versions.get(ns, set()))
+            has_drift = False
+            if cp_ver and p_vers:
+                for pv in p_vers:
+                    norm_pv = _normalize_mesh_ver(pv)
+                    if norm_pv and norm_pv != cp_ver:
+                        has_drift = True
+                        break
+            if has_drift:
+                drifted_namespaces.append({
+                    "namespace": ns,
+                    "control_plane": owner_cp["name"] if owner_cp else "-",
+                    "expected": owner_cp["version"] if owner_cp else "-",
+                    "running": p_vers,
+                })
+            mesh_data["namespace_meta"][ns] = {
+                "control_plane": owner_cp["name"] if owner_cp else "",
+                "control_plane_type": owner_cp["type"] if owner_cp else "",
+                "control_plane_version": owner_cp["version"] if owner_cp else "",
+                "mapid": ns_mapids.get(ns, ""),
+                "pod_count": ns_pod_counts.get(ns, 0),
+                "proxy_versions": p_vers,
+                "version_drift": has_drift,
+                "mtls_mode": ns_mtls.get(ns, "INHERIT"),
+            }
+
+        # Detect missing/unused Gateways
+        gw_keys = set()
+        gw_by_short = {}
+        for g in mesh_data["traffic"]["gateways"]:
+            full = f"{g['namespace']}/{g['name']}"
+            gw_keys.add(full)
+            gw_by_short.setdefault(g["name"], set()).add(full)
+
+        referenced_gws = set()
+        missing_gws = []
+        for vs in mesh_data["traffic"]["virtual_services"]:
+            for ref in (vs.get("gateways") or []):
+                if ref == "mesh":
+                    continue
+                if "/" in ref:
+                    if ref in gw_keys:
+                        referenced_gws.add(ref)
+                    else:
+                        missing_gws.append({"virtual_service": f"{vs['namespace']}/{vs['name']}", "gateway": ref})
+                else:
+                    same_ns = f"{vs['namespace']}/{ref}"
+                    if same_ns in gw_keys:
+                        referenced_gws.add(same_ns)
+                    elif ref in gw_by_short:
+                        referenced_gws.update(gw_by_short[ref])
+                    else:
+                        missing_gws.append({"virtual_service": f"{vs['namespace']}/{vs['name']}", "gateway": ref})
+
+        unused_gws = [
+            f"{g['namespace']}/{g['name']}"
+            for g in mesh_data["traffic"]["gateways"]
+            if f"{g['namespace']}/{g['name']}" not in referenced_gws
+        ]
+
+        mesh_data["issues"] = {
+            "missing_gateways": missing_gws,
+            "unused_gateways": sorted(unused_gws),
+            "drifted_namespaces": drifted_namespaces,
+        }
+
         mesh_data["summary"]["mesh_size"] = count
         if mesh_data["control_planes"]:
-             mesh_data["summary"]["version"] = mesh_data["control_planes"][0]['version']
+            mesh_data["summary"]["version"] = mesh_data["control_planes"][0]['version']
 
     except Exception as e:
         print(f"Error fetching service mesh details for {cluster.name}: {e}")
-    
+
     return mesh_data
 
 def get_ingress_details(cluster: Cluster, name: str, snapshot_data: Optional[dict] = None):

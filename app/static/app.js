@@ -6310,7 +6310,7 @@ async function loadServiceMesh(clusterId) {
 
         // Show loading state
 
-        const contentDiv = document.querySelector('.main-content');
+        const contentDiv = document.getElementById('dashboard-content') || document.querySelector('.main-content');
 
         contentDiv.innerHTML = `
 
@@ -6397,7 +6397,7 @@ async function loadServiceMesh(clusterId) {
 
         console.error("Load SM Error", e);
 
-        document.querySelector('.main-content').innerHTML = `
+        (document.getElementById('dashboard-content') || document.querySelector('.main-content')).innerHTML = `
 
             <div style="padding:2rem; color:var(--danger-color); text-align:center;">
 
@@ -6457,127 +6457,49 @@ function renderServiceMeshPage(clusterData, meshData) {
 
 
     const html = `
-
-        <div class="page-header" style="margin-bottom: 2rem;">
-
-            <div>
-
-                 <div style="font-size:0.85rem; opacity:0.6; text-transform:uppercase; letter-spacing:1px; margin-bottom:0.2rem;">Service Mesh Dashboard</div>
-
-                 <h1 class="page-title" style="display:flex; align-items:center; gap:0.5rem;">
-
-                    Cluster: <span style="color:var(--accent-color);">${clusterName}</span>
-
-                 </h1>
-
-                 <div style="font-size:0.9rem; color:var(--text-secondary); margin-top:0.5rem; font-weight:500; display:flex; align-items:center;">
-                    <i class="fas fa-clock" style="margin-right:6px; color:var(--text-secondary);"></i>
-                    As of: ${window.currentSnapshotTime
-            ? `<span style="color:#f59e0b; margin-left:4px;">${new Date(window.currentSnapshotTime.includes('Z') ? window.currentSnapshotTime : window.currentSnapshotTime + 'Z').toLocaleString()} <i class="fas fa-history"></i></span>`
-            : `<span style="color:#10b981; margin-left:4px;">${new Date().toLocaleString()} (Live)</span>`}
-                 </div>
-
+        <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:0.75rem; margin-bottom:1rem;">
+            <div class="card" style="margin:0; padding:0.75rem 1rem; border-top:2px solid var(--accent-color);">
+                <div style="font-size:0.7rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Namespaces</div>
+                <div style="font-size:1.5rem; font-weight:700; margin-top:2px;">${sortedMembers.length}</div>
             </div>
-
-            <!-- Back button removed -->
-
+            <div class="card" style="margin:0; padding:0.75rem 1rem; border-top:2px solid var(--success-color);">
+                <div style="font-size:0.7rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Proxied Pods</div>
+                <div style="font-size:1.5rem; font-weight:700; margin-top:2px;">${meshSize}</div>
+            </div>
+            <div class="card" style="margin:0; padding:0.75rem 1rem; border-top:2px solid #818cf8;">
+                <div style="font-size:0.7rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Gateways</div>
+                <div style="font-size:1.5rem; font-weight:700; margin-top:2px;">${gateways.length}</div>
+            </div>
+            <div class="card" style="margin:0; padding:0.75rem 1rem; border-top:2px solid #a855f7;">
+                <div style="font-size:0.7rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">VirtualServices</div>
+                <div style="font-size:1.5rem; font-weight:700; margin-top:2px;">${vservices.length}</div>
+            </div>
         </div>
 
-
-
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap:1.5rem; margin-bottom:2rem;">
-
-            <!-- Control Plane Card -->
-
-            <div class="card" style="margin:0; border-top: 4px solid #3b82f6;">
-
-                <h3 style="margin-bottom:1.2rem; color:#3b82f6; display:flex; align-items:center; gap:0.5rem;">
-
-                    <i class="fas fa-tower-broadcast"></i> Control Plane
-
-                </h3>
-
-                ${cps.map(cp => `
-
-                    <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:1rem; margin-bottom:1rem;">
-
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
-
-                            <span style="font-weight:700; font-size:1.1rem;">${cp.type}</span>
-
-                            <span class="badge ${cp.status === 'Active' || cp.status === 'Healthy' || cp.status === 'Installed' ? 'badge-green' : 'badge-orange'}">${cp.status}</span>
-
-                        </div>
-
-                        <div style="display:grid; grid-template-columns: auto 1fr; gap:0.5rem 1rem; font-size:0.9rem; opacity:0.9;">
-
-                            <span style="opacity:0.6;">Name:</span> <code>${cp.name}</code>
-
-                            <span style="opacity:0.6;">Namespace:</span> <code>${cp.namespace}</code>
-
-                            <span style="opacity:0.6;">Version:</span> <strong>${cp.version}</strong>
-
-                        </div>
-
-                    </div>
-
-                `).join('')}
-
+        <div class="card" style="padding:0; overflow:hidden; margin-bottom:1rem;">
+            <div style="padding:0.6rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-weight:700; font-size:0.9rem; color:var(--accent-color);"><i class="fas fa-tower-broadcast" style="margin-right:6px;"></i> Control Planes (${cps.length})</span>
+                <span style="font-size:0.75rem; color:var(--text-secondary);"><i class="fas fa-clock" style="margin-right:4px;"></i> Live</span>
             </div>
-
-
-
-            <!-- Stats Card -->
-
-            <div class="card" style="margin:0; border-top: 4px solid #10b981;">
-
-                <h3 style="margin-bottom:1.2rem; color:#10b981; display:flex; align-items:center; gap:0.5rem;">
-
-                    <i class="fas fa-chart-pie"></i> Mesh Overview
-
-                </h3>
-
-                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.5rem; text-align:center;">
-
-                    <div style="background:rgba(255,255,255,0.03); padding:1rem; border-radius:12px;">
-
-                        <div style="font-size:2rem; font-weight:800;">${sortedMembers.length}</div>
-
-                        <div style="text-transform:uppercase; font-size:0.7rem; opacity:0.6; letter-spacing:1px;">Namespaces</div>
-
-                    </div>
-
-                    <div style="background:rgba(255,255,255,0.03); padding:1rem; border-radius:12px;">
-
-                        <div style="font-size:2rem; font-weight:800;">${meshSize}</div>
-
-                        <div style="text-transform:uppercase; font-size:0.7rem; opacity:0.6; letter-spacing:1px;">Proxied Pods</div>
-
-                    </div>
-
-                     <div style="background:rgba(255,255,255,0.03); padding:1rem; border-radius:12px;">
-
-                        <div style="font-size:2rem; font-weight:800;">${gateways.length}</div>
-
-                        <div style="text-transform:uppercase; font-size:0.7rem; opacity:0.6; letter-spacing:1px;">Gateways</div>
-
-                    </div>
-
-                    <div style="background:rgba(255,255,255,0.03); padding:1rem; border-radius:12px;">
-
-                        <div style="font-size:2rem; font-weight:800;">${vservices.length}</div>
-
-                        <div style="text-transform:uppercase; font-size:0.7rem; opacity:0.6; letter-spacing:1px;">VirtualServices</div>
-
-                    </div>
-
-                </div>
-
+            <div class="table-container">
+                <table class="data-table" style="margin:0;">
+                    <thead>
+                        <tr><th>Engine</th><th>Name</th><th>Namespace</th><th>Version</th><th>Status</th></tr>
+                    </thead>
+                    <tbody>
+                        ${cps.map(cp => `
+                            <tr>
+                                <td style="font-weight:600;">${cp.type}</td>
+                                <td><code>${cp.name}</code></td>
+                                <td><code>${cp.namespace || '-'}</code></td>
+                                <td style="font-family:monospace; font-weight:600;">${cp.version || '-'}</td>
+                                <td><span class="badge ${cp.status === 'Active' || cp.status === 'Healthy' || cp.status === 'Installed' ? 'badge-green' : 'badge-orange'}">${cp.status}</span></td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
             </div>
-
         </div>
-
-
 
         <div class="card">
 
@@ -6767,7 +6689,7 @@ function renderServiceMeshPage(clusterData, meshData) {
 
 
 
-    document.querySelector('.main-content').innerHTML = html;
+    (document.getElementById('dashboard-content') || document.querySelector('.main-content')).innerHTML = html;
 
 
 
@@ -6802,7 +6724,7 @@ function renderServiceMeshPage(clusterData, meshData) {
 async function loadArgoCD(clusterId) {
     if (!(window.isAdmin || window.isOperator)) return;
 
-    const mainContent = document.querySelector('.main-content');
+    const mainContent = document.getElementById('dashboard-content') || document.querySelector('.main-content');
 
     // Highlight sidebar
     updateSidebarHighlighting(clusterId, 'argocd');
@@ -6924,73 +6846,41 @@ function renderArgoCDPage(clusterData, clusterId) {
 
     const html = `
     <div class="fade-in">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:2rem;">
-            <div>
-                <h1 style="margin-bottom:0.5rem;">
-                    <i class="fas fa-sync" style="color:#f97316; margin-right:0.8rem;"></i>ArgoCD Overview
-                </h1>
-                <div style="font-size:1.1rem; opacity:0.8; font-family:'Inter', sans-serif;">
-                    Cluster: <span style="font-weight:600; color:var(--text-primary);">${clusterName}</span>
-                </div>
-                ${window.currentSnapshotTime ? `<div style="font-size:0.9rem; color:#f59e0b; margin-top:0.5rem; font-weight:500; display:flex; align-items:center;"><i class="fas fa-history" style="margin-right:6px;"></i>As of: ${new Date(window.currentSnapshotTime.includes('Z') ? window.currentSnapshotTime : window.currentSnapshotTime + 'Z').toLocaleString()}</div>` : ''}
+        <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 1.5fr; gap:0.75rem; margin-bottom:1rem;">
+            <div class="card" style="margin:0; padding:0.7rem 0.9rem; border-top:2px solid var(--accent-color);">
+                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">Total Apps</div>
+                <div style="font-size:1.45rem; font-weight:700; color:var(--accent-color);">${totalApps}</div>
             </div>
-
-        </div>
-
-        <!-- Top Cards -->
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:1.5rem; margin-bottom:2rem;">
-            
-            <!-- Instances Card -->
-            <div class="card">
-                <h3 style="margin-bottom:1rem; opacity:0.8; font-size:0.9rem; text-transform:uppercase; letter-spacing:1px;">Controller Instances</h3>
-                <div style="display:flex; flex-direction:column; gap:0.8rem;">
+            <div class="card" style="margin:0; padding:0.7rem 0.9rem; border-top:2px solid var(--success-color);">
+                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">Healthy</div>
+                <div style="font-size:1.45rem; font-weight:700; color:var(--success-color);">${healthyApps}</div>
+            </div>
+            <div class="card" style="margin:0; padding:0.7rem 0.9rem; border-top:2px solid #3b82f6;">
+                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">Synced</div>
+                <div style="font-size:1.45rem; font-weight:700; color:#3b82f6;">${syncedApps}</div>
+            </div>
+            <div class="card" style="margin:0; padding:0.7rem 0.9rem; border-top:2px solid var(--warning-color);">
+                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">AppSets</div>
+                <div style="font-size:1.45rem; font-weight:700; color:var(--warning-color);">${appSets}</div>
+            </div>
+            <div class="card" style="margin:0; padding:0.7rem 0.9rem; display:flex; flex-direction:column; justify-content:center; gap:4px;">
+                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary);">Controllers</div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
                     ${instances.length > 0 ? instances.map(i => `
-                        <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:0.5rem; border-bottom:1px solid var(--border-color);">
-                            <div>
-                                <div style="font-weight:600;">${i.namespace}</div>
-                                <div style="font-size:0.8rem; opacity:0.6;">${i.version}</div>
-                            </div>
-                            <span class="badge ${i.status === 'Running' || i.status === 'Active' || i.status === 'Available' ? 'badge-green' : 'badge-red'}">${i.status}</span>
-                        </div>
-                    `).join('') : '<div style="opacity:0.6; font-style:italic;">No instances detected</div>'}
-                </div>
-            </div>
-
-            <!-- Stats Card -->
-            <div class="card">
-                <h3 style="margin-bottom:1rem; opacity:0.8; font-size:0.9rem; text-transform:uppercase; letter-spacing:1px;">Application Health</h3>
-                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1rem;">
-                    <div style="text-align:center; padding:1rem; background:rgba(255,255,255,0.03); border-radius:8px;">
-                        <div style="font-size:2rem; font-weight:700; color:var(--accent-color);">${totalApps}</div>
-                        <div style="font-size:0.8rem; opacity:0.7;">Total Apps</div>
-                    </div>
-                    <div style="text-align:center; padding:1rem; background:rgba(255,255,255,0.03); border-radius:8px;">
-                        <div style="font-size:2rem; font-weight:700; color:#10b981;">${healthyApps}</div>
-                        <div style="font-size:0.8rem; opacity:0.7;">Healthy</div>
-                    </div>
-                    <div style="text-align:center; padding:1rem; background:rgba(255,255,255,0.03); border-radius:8px;">
-                        <div style="font-size:2rem; font-weight:700; color:#3b82f6;">${syncedApps}</div>
-                        <div style="font-size:0.8rem; opacity:0.7;">Synced</div>
-                    </div>
-                    <div style="text-align:center; padding:1rem; background:rgba(255,255,255,0.03); border-radius:8px;">
-                        <div style="font-size:2rem; font-weight:700; color:#f59e0b;">${appSets}</div>
-                        <div style="font-size:0.8rem; opacity:0.7;">AppSets</div>
-                    </div>
+                        <span class="badge ${i.status === 'Running' || i.status === 'Active' || i.status === 'Available' ? 'badge-green' : 'badge-red'}" style="font-size:0.72rem;" title="${i.version || ''}">
+                            ${i.namespace} · ${i.status}
+                        </span>
+                    `).join('') : '<span style="font-size:0.78rem; color:var(--text-secondary);">None detected</span>'}
                 </div>
             </div>
         </div>
 
-        <!-- App Sets Section -->
-
-
-        <!-- Applications Section -->
-        <h3 style="margin-bottom:1rem; font-size:1.2rem;"><i class="fas fa-cubes"></i> Applications</h3>
-        
-        <!-- Search Bar -->
-        <div style="margin-bottom:1.5rem;">
-            <input type="text" id="argocd-search" placeholder="Search applications..." 
-                onkeyup="filterArgoCDApps()" class="form-input" 
-                style="width:100%; max-width:400px; padding:0.6rem; border-radius:6px; background:var(--bg-secondary); border:1px solid var(--border-color); color:var(--text-primary);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; margin-bottom:0.85rem; flex-wrap:wrap;">
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-cubes" style="color:var(--accent-color); margin-right:6px;"></i> Applications</h3>
+            <div class="inventory-search">
+                <i class="fas fa-search"></i>
+                <input type="text" id="argocd-search" placeholder="Search applications..." onkeyup="filterArgoCDApps()" style="width:260px;">
+            </div>
         </div>
 
         <div id="argocd-projects-container">
@@ -7085,7 +6975,7 @@ function renderArgoCDPage(clusterData, clusterId) {
     </div>
     `;
 
-    document.querySelector('.main-content').innerHTML = html;
+    (document.getElementById('dashboard-content') || document.querySelector('.main-content')).innerHTML = html;
 }
 
 
@@ -7437,13 +7327,19 @@ function renderClusterWorkspaceBar(clusterId, activeTab, clusterName) {
     container.parentNode.insertBefore(bar, container);
 }
 
-function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = null) {
+function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = null, pushHistory = true) {
     if (!document.getElementById('dashboard-content')) {
         window.location.href = `/dashboard?cluster=${encodeURIComponent(clusterId)}&resource=${encodeURIComponent(resourceType)}`;
         return;
     }
     const meta = (window.OCP_CLUSTERS || []).find(x => x.id === clusterId) || {};
     const name = clusterName || meta.name || ('Cluster #' + clusterId);
+    if (pushHistory) {
+        const targetUrl = `/dashboard?cluster=${encodeURIComponent(clusterId)}&resource=${encodeURIComponent(resourceType)}`;
+        if (window.location.pathname + window.location.search !== targetUrl) {
+            window.history.pushState({ view: 'cluster', clusterId, resourceType, clusterName: name }, '', targetUrl);
+        }
+    }
     renderClusterWorkspaceBar(clusterId, resourceType, name);
 
     if (resourceType === 'servicemesh' && typeof loadServiceMesh === 'function') {
@@ -7617,6 +7513,22 @@ document.addEventListener('DOMContentLoaded', function() {
     const cid = params.get('cluster');
     const res = params.get('resource') || 'nodes';
     if (cid && document.getElementById('dashboard-content')) {
-        setTimeout(() => openClusterWorkspace(Number(cid), res), 120);
+        setTimeout(() => openClusterWorkspace(Number(cid), res, null, false), 120);
+    }
+});
+
+window.addEventListener('popstate', function() {
+    if (!document.getElementById('dashboard-content')) return;
+    const params = new URLSearchParams(window.location.search);
+    const cid = params.get('cluster');
+    const res = params.get('resource') || 'nodes';
+    if (cid) {
+        openClusterWorkspace(Number(cid), res, null, false);
+    } else {
+        const hdr = document.getElementById('cluster-workspace-header');
+        if (hdr) hdr.remove();
+        const bc = document.getElementById('global-breadcrumbs');
+        if (bc) bc.innerHTML = '<span>Fleet</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">All Clusters</span>';
+        if (typeof loadDashboard === 'function') loadDashboard();
     }
 });

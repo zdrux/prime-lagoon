@@ -456,12 +456,15 @@
             </tr>`).join('');
     }
 
-    function closeReportResults() {
+    function closeReportResults(pushHistory = true) {
         if (runPollTimer) clearTimeout(runPollTimer);
         activeRunId = null;
         document.getElementById('report-results-card').style.display = 'none';
         const hub = document.getElementById('reports-hub-view');
         if (hub) hub.style.display = 'block';
+        if (pushHistory && window.location.search.includes('run=')) {
+            window.history.pushState({ view: 'reports-hub' }, '', '/reports');
+        }
     }
 
     function defaultConfig() {
@@ -616,9 +619,15 @@
         closeReportWizard(); await loadReportData(); showReportRun(data.id);
     }
 
-    async function showReportRun(id) {
+    async function showReportRun(id, pushHistory = true) {
         closeReportMenus();
         activeRunId = id;
+        if (pushHistory) {
+            const targetUrl = `/reports?run=${encodeURIComponent(id)}`;
+            if (window.location.pathname + window.location.search !== targetUrl) {
+                window.history.pushState({ view: 'report-run', runId: id }, '', targetUrl);
+            }
+        }
         if (runPollTimer) clearTimeout(runPollTimer);
         const [runRes, resultRes] = await Promise.all([fetch(`/api/reporting/runs/${id}`), fetch(`/api/reporting/runs/${id}/results`)]);
         if (!runRes.ok || !resultRes.ok) { alert('Unable to load report run.'); return; }
@@ -691,9 +700,17 @@
         else window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
     }
 
-    loadReportData().catch(error => {
+    loadReportData().then(() => {
+        const runParam = new URLSearchParams(window.location.search).get('run');
+        if (runParam) showReportRun(Number(runParam), false);
+    }).catch(error => {
         const tbody = document.getElementById('recent-runs-tbody');
         if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--danger-color); padding:1.5rem;">${escapeHtml(error.message)}</td></tr>`;
+    });
+    window.addEventListener('popstate', () => {
+        const runParam = new URLSearchParams(window.location.search).get('run');
+        if (runParam) showReportRun(Number(runParam), false);
+        else closeReportResults(false);
     });
     document.addEventListener('click', closeReportMenus);
     document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); } });

@@ -70,14 +70,14 @@
 <section id="report-results-card" class="card" style="display:none; margin-top:0;">
     <div class="reports-panel-header" style="gap:0.85rem; flex-wrap:wrap;">
         <button type="button" class="btn btn-secondary btn-sm" onclick="closeReportResults()">
-            <i class="fas fa-arrow-left"></i> Back to Reports
+            <i class="fas fa-arrow-left"></i> Back to Recent Runs
         </button>
         <div style="flex:1; min-width:220px;">
             <div id="result-title" style="font-weight:700;">Report Results</div>
             <div id="result-meta" style="font-size:0.78rem; opacity:0.65; margin-top:0.15rem;"></div>
         </div>
         <input id="result-search" class="form-input" style="width:250px; padding:0.4rem;" placeholder="Filter results…" oninput="resultPage = 1; renderResultRows()">
-        <label class="report-clear-toggle" title="Exclude rows whose finding is CLEAR">
+        <label id="result-clear-toggle-wrap" class="report-clear-toggle" title="Exclude rows whose finding is CLEAR">
             <input id="result-hide-clear" type="checkbox" onchange="resultPage = 1; renderResultRows()">
             Hide clear findings
         </label>
@@ -99,7 +99,7 @@
                 <col class="report-col-finding">
                 <col class="report-col-detail">
             </colgroup>
-            <thead><tr>
+            <thead id="report-results-thead"><tr>
                 <th>Cluster</th><th>Scope</th><th>Binding</th><th>ClusterRole</th><th>Subject</th>
                 <th>Users</th><th>Nonmatching Users</th><th>Finding</th><th>Detail</th>
             </tr></thead>
@@ -229,6 +229,9 @@
     .reports-panel-header { padding:1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; font-weight:700; }
     .report-results-container { overflow-x:auto; overflow-y:visible; }
     .report-results-table { min-width:1690px; table-layout:fixed; }
+    .report-results-table.is-dynamic-columns { min-width:100%; table-layout:auto; }
+    .report-results-table.is-dynamic-columns th,
+    .report-results-table.is-dynamic-columns td { white-space:nowrap; }
     .report-results-table th { position:sticky; top:0; z-index:2; background:var(--card-bg); }
     .report-results-table td { vertical-align:top; overflow-wrap:break-word; word-break:normal; }
     .report-col-cluster { width:170px; }
@@ -297,6 +300,8 @@
 
 <script>
     const CAN_MANAGE_REPORTS = {{ 'true' if can_manage_reports else 'false' }};
+    const CPU_REPORT_FIELDS = {{ cpu_report_fields | tojson }};
+    const CPU_DEFAULT_FIELDS = {{ cpu_default_fields | list | tojson }};
     let reportTemplates = [];
     let reportRuns = [];
     let reportClusters = [];
@@ -451,7 +456,7 @@
             return;
         }
         tbody.innerHTML = reportRuns.map(run => `
-            <tr style="cursor:pointer;" onclick="${run.report_type === 'namespace_cpu' ? `window.location.href='/reports?tab=namespace-cpu'` : `showReportRun(${run.id})`}">
+            <tr style="cursor:pointer;" onclick="showReportRun(${run.id})">
                 <td style="font-weight:600; color:var(--accent-color);">${escapeHtml(run.template_name)}</td>
                 <td>${reportTypeBadge(run.report_type)}</td>
                 <td style="color:var(--text-secondary);">${escapeHtml(run.requested_by)}</td>
@@ -664,17 +669,85 @@
         renderResultRows();
         document.getElementById('report-results-card').scrollIntoView({behavior:'smooth', block:'start'});
     }
+    function formatNsCpuCell(key, val) {
+        if (val === null || val === undefined || val === '') return '-';
+        if (Array.isArray(val)) {
+            const nonNull = val.filter(v => v !== null && v !== undefined);
+            if (!nonNull.length) return '-';
+            return nonNull.map(v => typeof v === 'number' ? v.toFixed(2) : String(v)).join(', ');
+        }
+        if (typeof val === 'number') {
+            if (key === 'hours_with_data') return String(val);
+            return val.toFixed(2);
+        }
+        return String(val);
+    }
     function renderResultRows() {
         const query = document.getElementById('result-search').value.toLowerCase();
+        const clearToggleWrap = document.getElementById('result-clear-toggle-wrap');
+        const body = document.getElementById('report-result-body');
+        const table = document.getElementById('report-results-table');
+        const thead = document.getElementById('report-results-thead');
+        const colgroup = document.getElementById('report-results-columns');
+        const pagination = document.getElementById('result-pagination');
+
+        if (activeRun && activeRun.report_type === 'namespace_cpu') {
+            if (clearToggleWrap) clearToggleWrap.style.display = 'none';
+            table.classList.add('is-dynamic-columns');
+            table.classList.remove('hide-nonmatching-column');
+            const fields = (activeRun.config && Array.isArray(activeRun.config.fields) && activeRun.config.fields.length)
+                ? activeRun.config.fields
+                : CPU_DEFAULT_FIELDS;
+            if (colgroup) colgroup.innerHTML = '';
+            if (thead) {
+                thead.innerHTML = `<tr>${fields.map(f => `<th>${escapeHtml(CPU_REPORT_FIELDS[f] || f)}</th>`).join('')}</tr>`;
+            }
+            const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
+            const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
+            resultPage = Math.max(1, Math.min(resultPage, totalPages));
+            if (!rows.length) {
+                body.innerHTML = `<tr><td colspan="${fields.length}" style="text-align:center;padding:2rem;opacity:0.6;">No namespace CPU records found for this report scope.</td></tr>`;
+                pagination.style.display = 'none';
+                return;
+            }
+            const start = (resultPage - 1) * RESULT_PAGE_SIZE;
+            const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
+            body.innerHTML = pageRows.map(row => `<tr>${fields.map(f => {
+                const formatted = formatNsCpuCell(f, row[f]);
+                if (f === 'cluster' || f === 'namespace') return `<td><strong>${escapeHtml(formatted)}</strong></td>`;
+                if (f === 'environment') return `<td><span class="badge badge-green" style="font-size:0.7rem;">${escapeHtml(formatted)}</span></td>`;
+                if (f === 'mapid' && formatted !== '-') return `<td><code>${escapeHtml(formatted)}</code></td>`;
+                return `<td>${escapeHtml(formatted)}</td>`;
+            }).join('')}</tr>`).join('');
+            pagination.style.display = 'flex';
+            pagination.innerHTML = `
+                <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
+                <span>Page ${resultPage} of ${totalPages}</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
+            return;
+        }
+
+        if (clearToggleWrap) clearToggleWrap.style.display = 'inline-flex';
+        table.classList.remove('is-dynamic-columns');
+        if (colgroup && !colgroup.children.length) {
+            colgroup.innerHTML = `
+                <col class="report-col-cluster"><col class="report-col-scope"><col class="report-col-binding">
+                <col class="report-col-role"><col class="report-col-subject"><col class="report-col-users">
+                <col class="report-col-nonmatching"><col class="report-col-finding"><col class="report-col-detail">`;
+        }
+        if (thead) {
+            thead.innerHTML = `<tr>
+                <th>Cluster</th><th>Scope</th><th>Binding</th><th>ClusterRole</th><th>Subject</th>
+                <th>Users</th><th>Nonmatching Users</th><th>Finding</th><th>Detail</th>
+            </tr>`;
+        }
         const hideClear = document.getElementById('result-hide-clear').checked;
         const rows = activeResultRows.filter(row =>
             (!hideClear || row.finding !== 'CLEAR') &&
             (!query || JSON.stringify(row).toLowerCase().includes(query))
         );
-        const body = document.getElementById('report-result-body');
-        const table = document.getElementById('report-results-table');
         table.classList.toggle('hide-nonmatching-column', rows.length > 0 && !rows.some(row => row.nonmatching_users?.length));
-        const pagination = document.getElementById('result-pagination');
         const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
         resultPage = Math.max(1, Math.min(resultPage, totalPages));
         if (!rows.length) {
@@ -703,7 +776,8 @@
     }
     function exportActiveReport(format) {
         if (!activeRunId) return;
-        if (format === 'excel') exportTable(`RBAC_Report_${activeRunId}`, 'excel', 'report-results-table');
+        const prefix = (activeRun && activeRun.report_type === 'namespace_cpu') ? 'Namespace_CPU_Report' : 'RBAC_Report';
+        if (format === 'excel') exportTable(`${prefix}_${activeRunId}`, 'excel', 'report-results-table');
         else window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
     }
 
@@ -972,18 +1046,33 @@
                 failed++;
             }
         }
+        let recordedRunId = null;
         try {
-            await fetch('/api/reporting/namespace-cpu/record-run', {
+            const recRes = await fetch('/api/reporting/namespace-cpu/record-run', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ cluster_ids: ids, start, end, completed_clusters: completed, failed_clusters: failed, row_count: completed })
+                body: JSON.stringify({
+                    cluster_ids: ids,
+                    start,
+                    end,
+                    fields: selectedFields,
+                    completed_clusters: completed,
+                    failed_clusters: failed,
+                    row_count: completed
+                })
             });
+            if (recRes.ok) {
+                const recData = await recRes.json();
+                recordedRunId = recData.id || null;
+            }
         } catch (_) {}
         btn.disabled = false;
         closeNamespaceCpuRunModal();
-        const qs = new URLSearchParams({ tab: 'namespace-cpu', start, end });
-        if (selectedFields.length) qs.set('fields', selectedFields.join(','));
-        window.location.href = '/reports?' + qs.toString();
+        if (recordedRunId) {
+            window.location.href = `/reports?run=${encodeURIComponent(recordedRunId)}`;
+        } else {
+            window.location.href = '/reports';
+        }
     }
 </script>
 

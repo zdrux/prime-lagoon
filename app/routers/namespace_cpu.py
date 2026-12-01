@@ -660,6 +660,7 @@ class NamespaceCpuRecordRunPayload(BaseModel):
     cluster_ids: list[int]
     start: str
     end: str
+    fields: list[str] | None = None
     completed_clusters: int = 0
     failed_clusters: int = 0
     row_count: int = 0
@@ -673,11 +674,25 @@ def record_namespace_cpu_run(
 ):
     now = utc_now()
     status = "COMPLETED" if payload.failed_clusters == 0 else ("PARTIAL" if payload.completed_clusters > 0 else "FAILED")
+    selected_fields = [f for f in (payload.fields or list(DEFAULT_FIELDS)) if f in REPORT_FIELDS] or list(DEFAULT_FIELDS)
+    actual_row_count = payload.row_count
+    try:
+        start_d = date.fromisoformat(payload.start)
+        end_d = date.fromisoformat(payload.end)
+        stmt = select(func.count()).select_from(NamespaceCPUDaily).where(
+            NamespaceCPUDaily.eastern_day == True,
+            NamespaceCPUDaily.day.between(start_d, end_d),
+        )
+        if payload.cluster_ids:
+            stmt = stmt.where(NamespaceCPUDaily.cluster_id.in_(payload.cluster_ids))
+        actual_row_count = int(session.exec(stmt).one() or 0)
+    except Exception:
+        pass
     run = ReportRun(
         template_id=None,
         template_name=f"Namespace Average vCPU by Hour ({payload.start} to {payload.end})",
         report_type="namespace_cpu",
-        config_json=json.dumps({"start": payload.start, "end": payload.end}),
+        config_json=json.dumps({"start": payload.start, "end": payload.end, "fields": selected_fields}),
         cluster_ids_json=json.dumps(payload.cluster_ids),
         requested_by=(user.display_name or user.username).strip(),
         status=status,
@@ -689,7 +704,7 @@ def record_namespace_cpu_run(
             "cluster_count": len(payload.cluster_ids),
             "completed_clusters": payload.completed_clusters,
             "failed_clusters": payload.failed_clusters,
-            "row_count": payload.row_count,
+            "row_count": actual_row_count,
         }),
     )
     session.add(run)

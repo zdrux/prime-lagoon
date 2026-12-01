@@ -301,7 +301,39 @@ def get_report_run(
     return result
 
 
+def _namespace_cpu_rows(session: Session, run: ReportRun) -> List[Dict[str, Any]]:
+    from datetime import date as _date
+    from app.models import NamespaceCPUDaily
+    from app.routers.namespace_cpu import load_mapid_lookup, summarize
+
+    cfg = json.loads(run.config_json or "{}")
+    cluster_ids = json.loads(run.cluster_ids_json or "[]")
+    start_s = cfg.get("start")
+    end_s = cfg.get("end")
+    stmt = select(NamespaceCPUDaily).where(NamespaceCPUDaily.eastern_day == True)
+    if start_s and end_s:
+        try:
+            stmt = stmt.where(NamespaceCPUDaily.day.between(_date.fromisoformat(start_s), _date.fromisoformat(end_s)))
+        except ValueError:
+            pass
+    if cluster_ids:
+        stmt = stmt.where(NamespaceCPUDaily.cluster_id.in_(cluster_ids))
+    stmt = stmt.order_by(NamespaceCPUDaily.day.desc(), NamespaceCPUDaily.cluster_name, NamespaceCPUDaily.namespace)
+    records = session.exec(stmt).all()
+    lookup = load_mapid_lookup(session)
+    rows: List[Dict[str, Any]] = []
+    for rec in records:
+        item = summarize(rec, lookup)
+        if hasattr(item.get("date_et"), "isoformat"):
+            item["date_et"] = item["date_et"].isoformat()
+        rows.append(item)
+    return rows
+
+
 def _report_rows(session: Session, run_id: int) -> List[Dict[str, Any]]:
+    run = session.get(ReportRun, run_id)
+    if run and run.report_type == "namespace_cpu":
+        return _namespace_cpu_rows(session, run)
     cluster_runs = session.exec(
         select(ReportRunCluster).where(ReportRunCluster.run_id == run_id).order_by(ReportRunCluster.cluster_name)
     ).all()
@@ -353,11 +385,16 @@ def export_report_results(
             headers={"Content-Disposition": f'attachment; filename="{safe_name}_{run.id}.json"'},
         )
 
-    columns = [
-        "cluster", "environment", "datacenter", "scope", "namespace", "binding_kind",
-        "binding_name", "cluster_role", "subject_kind", "subject_name", "total_users",
-        "matching_users", "nonmatching_users", "finding", "detail",
-    ]
+    if run.report_type == "namespace_cpu":
+        from app.routers.namespace_cpu import DEFAULT_FIELDS, REPORT_FIELDS
+        cfg = json.loads(run.config_json or "{}")
+        columns = [f for f in (cfg.get("fields") or list(DEFAULT_FIELDS)) if f in REPORT_FIELDS] or list(DEFAULT_FIELDS)
+    else:
+        columns = [
+            "cluster", "environment", "datacenter", "scope", "namespace", "binding_kind",
+            "binding_name", "cluster_role", "subject_kind", "subject_name", "total_users",
+            "matching_users", "nonmatching_users", "finding", "detail",
+        ]
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()

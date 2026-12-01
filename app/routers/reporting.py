@@ -209,7 +209,7 @@ def archive_report_template(
 
 @router.get("/runs")
 def list_report_runs(
-    limit: int = Query(default=30, ge=1, le=200),
+    limit: int = Query(default=20, ge=1, le=200),
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ):
@@ -268,6 +268,7 @@ def create_report_run(
             cluster_name=cluster.name,
         ))
     session.commit()
+    cleanup_expired_report_runs(session)
     start_report_run(run.id)
     return _run_dict(run, include_config=True)
 

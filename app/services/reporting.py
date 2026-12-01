@@ -15,6 +15,7 @@ from app.services.ocp import fetch_resources
 
 logger = logging.getLogger(__name__)
 REPORT_RETENTION_DAYS = 30
+MAX_RECENT_REPORT_RUNS = 20
 _report_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ocp-report")
 
 
@@ -457,7 +458,18 @@ def start_report_run(run_id: int) -> None:
 
 def cleanup_expired_report_runs(session: Session) -> int:
     now = datetime.now(timezone.utc)
-    runs = session.exec(select(ReportRun).where(ReportRun.expires_at != None, ReportRun.expires_at < now)).all()
+    expired = session.exec(select(ReportRun).where(ReportRun.expires_at != None, ReportRun.expires_at < now)).all()
+    to_delete_map = {run.id: run for run in expired}
+
+    overflow = session.exec(
+        select(ReportRun)
+        .order_by(ReportRun.created_at.desc(), ReportRun.id.desc())
+        .offset(MAX_RECENT_REPORT_RUNS)
+    ).all()
+    for run in overflow:
+        to_delete_map[run.id] = run
+
+    runs = list(to_delete_map.values())
     for run in runs:
         children = session.exec(select(ReportRunCluster).where(ReportRunCluster.run_id == run.id)).all()
         for child in children:

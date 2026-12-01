@@ -710,4 +710,6 @@ def record_namespace_cpu_run(
     session.add(run)
     session.commit()
     session.refresh(run)
+    from app.services.reporting import cleanup_expired_report_runs
+    cleanup_expired_report_runs(session)
     return {"ok": True, "id": run.id}

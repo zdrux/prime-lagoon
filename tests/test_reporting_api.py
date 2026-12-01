@@ -206,3 +206,43 @@ def test_report_worker_persists_results_summary_and_expiration(tmp_path, monkeyp
         assert json.loads(cluster_run.results_json) == expected_rows
 
     engine.dispose()
+
+
+def test_cleanup_prunes_runs_past_latest_20(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    database_path = tmp_path / "reporting_prune.db"
+    engine = create_engine(
+        f"sqlite:///{database_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    base_time = datetime.now(timezone.utc) - timedelta(hours=1)
+    with Session(engine) as session:
+        for i in range(25):
+            run = ReportRun(
+                template_name=f"Run {i}",
+                report_type="namespace_cpu",
+                config_json="{}",
+                cluster_ids_json="[]",
+                requested_by="tester",
+                created_at=base_time + timedelta(minutes=i),
+                expires_at=base_time + timedelta(days=30),
+            )
+            session.add(run)
+            session.commit()
+            session.refresh(run)
+            session.add(ReportRunCluster(run_id=run.id, cluster_id=1, cluster_name="c1"))
+        session.commit()
+
+        deleted = reporting_service.cleanup_expired_report_runs(session)
+        assert deleted == 5
+        remaining = session.exec(select(ReportRun).order_by(ReportRun.created_at.asc())).all()
+        assert len(remaining) == 20
+        assert remaining[0].template_name == "Run 5"
+        assert remaining[-1].template_name == "Run 24"
+        remaining_clusters = session.exec(select(ReportRunCluster)).all()
+        assert len(remaining_clusters) == 20
+
+    engine.dispose()

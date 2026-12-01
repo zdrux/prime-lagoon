@@ -1,25 +1,37 @@
 {% extends "base.html" %}
 
 {% block content %}
-{% set cpu_tab = request.query_params.get('tab') == 'namespace-cpu' %}
-<div class="ocp-tab-bar" role="navigation" aria-label="Report types">
-    <a href="/reports" class="ocp-tab-btn {{ '' if cpu_tab else 'active' }}" {% if not cpu_tab %}aria-current="page"{% endif %}>
-        <i class="fas fa-layer-group"></i> Reports &amp; Custom Queries
+{% set active_report_tab = request.query_params.get('tab') or 'runs' %}
+{% set cpu_tab = active_report_tab == 'namespace-cpu' %}
+{% set catalog_tab = active_report_tab == 'catalog' %}
+<div class="ocp-tab-bar" role="navigation" aria-label="Report sections">
+    <a href="/reports" class="ocp-tab-btn {{ 'active' if active_report_tab == 'runs' else '' }}" {% if active_report_tab == 'runs' %}aria-current="page"{% endif %}>
+        <i class="fas fa-clock-rotate-left"></i> Recent Runs
     </a>
-    <a href="/reports?tab=namespace-cpu" class="ocp-tab-btn {{ 'active' if cpu_tab else '' }}" {% if cpu_tab %}aria-current="page"{% endif %}>
-        <i class="fas fa-microchip"></i> Namespace CPU (Thanos)
+    <a href="/reports?tab=catalog" class="ocp-tab-btn {{ 'active' if catalog_tab or cpu_tab else '' }}" {% if catalog_tab or cpu_tab %}aria-current="page"{% endif %}>
+        <i class="fas fa-layer-group"></i> Reports
     </a>
 </div>
 {% if cpu_tab %}
+<div style="margin-bottom:0.75rem;">
+    <a href="/reports?tab=catalog" class="btn btn-secondary btn-sm"><i class="fas fa-arrow-left"></i> Back to Reports</a>
+</div>
 {% include "namespace_cpu_report.html" %}
 {% else %}
 <div id="reports-hub-view">
     <div class="page-header" style="margin-bottom: 1.25rem;">
         <div>
-            <h1 class="page-title">Reports</h1>
-            <p style="opacity:0.65; margin:0.25rem 0 0;">Run reusable K8s API, RBAC, and Thanos/PromQL queries against selected clusters.</p>
+            <h1 class="page-title">{{ 'Reports' if catalog_tab else 'Recent Runs' }}</h1>
+            <p style="opacity:0.65; margin:0.25rem 0 0;">
+                {{ 'Browse and run reusable K8s API, RBAC, and Thanos/PromQL report templates.' if catalog_tab else 'History of executed fleet reports. Click any row to view full results.' }}
+            </p>
         </div>
         <div class="report-header-actions">
+            {% if not catalog_tab %}
+            <button type="button" class="btn btn-secondary" onclick="loadReportData()" title="Refresh recent runs">
+                <i class="fas fa-rotate"></i> Refresh
+            </button>
+            {% endif %}
             {% if user and user.is_admin %}
             <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()">
                 <i class="fas fa-plus"></i> New Report
@@ -28,19 +40,11 @@
         </div>
     </div>
 
-    <!-- Reports Catalog Grid -->
-    <section id="report-catalog-section" class="report-catalog-grid"></section>
+    <!-- Reports Catalog Grid (Shown on Reports tab) -->
+    <section id="report-catalog-section" class="report-catalog-grid" style="{{ '' if catalog_tab else 'display:none;' }}"></section>
 
-    <!-- Global Recent Runs Table -->
-    <section class="card" style="padding:0; overflow:hidden; margin-top:1.25rem;">
-        <div class="resource-header" style="padding:0.75rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
-            <div style="font-weight:700; font-size:0.95rem;">
-                <i class="fas fa-clock-rotate-left" style="color:var(--accent-color); margin-right:6px;"></i> Recent Runs
-            </div>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="loadReportData()" title="Refresh recent runs">
-                <i class="fas fa-rotate"></i> Refresh
-            </button>
-        </div>
+    <!-- Global Recent Runs Table (Shown on Recent Runs tab) -->
+    <section id="recent-runs-section" class="card" style="padding:0; overflow:hidden; {{ 'display:none;' if catalog_tab else '' }}">
         <div class="table-container">
             <table class="data-table" id="recent-runs-table">
                 <thead>
@@ -381,9 +385,12 @@
                     <span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>
                 </div>
                 <p style="margin:0; font-size:0.82rem; color:var(--text-secondary); flex:1;">Hourly container CPU usage, CPU/Memory quotas, and MAPID attribution collected from Thanos.</p>
-                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);">
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
                     <span>Built-in Report</span>
-                    <a href="/reports?tab=namespace-cpu" class="btn btn-secondary btn-sm" onclick="event.stopPropagation()">Open <i class="fas fa-arrow-right"></i></a>
+                    <div style="display:flex; gap:6px;">
+                        ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" style="padding:0.25rem 0.5rem;" onclick="openThanosQueryEditor()" title="Edit Thanos PromQL queries (Admin)"><i class="fas fa-pen"></i></button>` : ''}
+                        <a href="/reports?tab=namespace-cpu" class="btn btn-secondary btn-sm">Open <i class="fas fa-arrow-right"></i></a>
+                    </div>
                 </div>
             </div>`;
 
@@ -786,7 +793,83 @@
         await loadReportData();
         if (typeof showGlobalToast === 'function') showGlobalToast(`Saved "${name}" to Reports Catalog`);
     }
+
+    let _thanosDefaults = null;
+    async function openThanosQueryEditor() {
+        const modal = document.getElementById('thanos-query-editor-modal');
+        if (!modal) return;
+        modal.classList.add('open');
+        try {
+            const res = await fetch('/api/reporting/namespace-cpu/query-config');
+            if (!res.ok) throw new Error('Failed to load Thanos query config');
+            const data = await res.json();
+            _thanosDefaults = data.defaults || null;
+            document.getElementById('tq-usage').value = data.usage_query || '';
+            document.getElementById('tq-quota').value = data.quota_query || '';
+            document.getElementById('tq-memory').value = data.memory_usage_query || '';
+        } catch (e) {
+            alert(e.message);
+        }
+    }
+    function closeThanosQueryEditor() {
+        const modal = document.getElementById('thanos-query-editor-modal');
+        if (modal) modal.classList.remove('open');
+    }
+    function resetThanosQueryDefaults() {
+        if (!_thanosDefaults) return;
+        document.getElementById('tq-usage').value = _thanosDefaults.usage_query || '';
+        document.getElementById('tq-quota').value = _thanosDefaults.quota_query || '';
+        document.getElementById('tq-memory').value = _thanosDefaults.memory_usage_query || '';
+    }
+    async function saveThanosQueryConfig() {
+        const payload = {
+            usage_query: document.getElementById('tq-usage').value.trim(),
+            quota_query: document.getElementById('tq-quota').value.trim(),
+            memory_usage_query: document.getElementById('tq-memory').value.trim()
+        };
+        const res = await fetch('/api/reporting/namespace-cpu/query-config', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) { alert(data.detail || 'Unable to save Thanos queries.'); return; }
+        closeThanosQueryEditor();
+        if (typeof showGlobalToast === 'function') showGlobalToast('Updated Thanos Namespace CPU queries');
+    }
 </script>
+
+{% if user and user.is_admin %}
+<div id="thanos-query-editor-modal" class="modal" onclick="if(event.target===this) closeThanosQueryEditor()">
+    <div class="modal-content" style="max-width: 780px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-fire-flame-curved" style="color:#a855f7; margin-right:8px;"></i> Edit Namespace CPU (Thanos) Queries <span class="badge badge-blue" style="margin-left:6px; font-size:0.7rem;">Admin</span></h3>
+            <span class="close-btn" onclick="closeThanosQueryEditor()">&times;</span>
+        </div>
+        <div class="modal-body" style="padding:0;">
+            <div class="form-group">
+                <label class="form-label">Hourly CPU Usage Query (PromQL)</label>
+                <textarea id="tq-usage" class="form-input" rows="3" style="font-family:monospace; font-size:0.8rem;"></textarea>
+            </div>
+            <div class="form-group">
+                <label class="form-label">CPU Limit Quota Query (PromQL)</label>
+                <textarea id="tq-quota" class="form-input" rows="3" style="font-family:monospace; font-size:0.8rem;"></textarea>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">Hourly Memory Working Set Query (PromQL)</label>
+                <textarea id="tq-memory" class="form-input" rows="3" style="font-family:monospace; font-size:0.8rem;"></textarea>
+            </div>
+        </div>
+        <div class="modal-footer" style="padding:1rem 0 0; margin-top:1rem; border-top:1px solid var(--border-color); display:flex; justify-content:space-between; gap:0.6rem;">
+            <button type="button" class="btn btn-secondary" onclick="resetThanosQueryDefaults()"><i class="fas fa-rotate-left"></i> Reset Defaults</button>
+            <div style="display:flex; gap:0.6rem;">
+                <button type="button" class="btn btn-secondary" onclick="closeThanosQueryEditor()">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="saveThanosQueryConfig()"><i class="fas fa-save"></i> Save Queries</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
 
 {% if user and user.is_admin %}
 <div id="custom-query-modal" class="modal">

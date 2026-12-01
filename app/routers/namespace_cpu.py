@@ -14,8 +14,8 @@ from sqlmodel import Session, select
 
 from app.database import get_session
 from app.dependencies import get_current_user, operator_allowed
-from app.models import Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, User, utc_now
-from app.services.namespace_cpu import CollectionResult, collect_day, eastern_today, report_hours, retention_start
+from app.models import AppConfig, Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, User, utc_now
+from app.services.namespace_cpu import CollectionResult, MEMORY_QUERIES, QUOTA_QUERY, USAGE_QUERY, collect_day, eastern_today, report_hours, retention_start
 from app.services.page_access import require_page_access
 
 router = APIRouter(prefix="/api/reporting/namespace-cpu", tags=["reporting"])
@@ -602,3 +602,55 @@ def delete_mapid_mapping(
     session.delete(record)
     session.commit()
     return {"deleted": record.mapid}
+
+
+class ThanosQueryConfigPayload(BaseModel):
+    usage_query: str
+    quota_query: str
+    memory_usage_query: str
+
+
+@router.get("/query-config")
+def get_thanos_query_config(
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    default_mem = MEMORY_QUERIES["hourly_memory_usage"][1]
+    u = session.get(AppConfig, "NAMESPACE_CPU_USAGE_QUERY")
+    q = session.get(AppConfig, "NAMESPACE_CPU_QUOTA_QUERY")
+    m = session.get(AppConfig, "NAMESPACE_CPU_MEMORY_QUERY")
+    return {
+        "usage_query": (u.value if u and u.value else USAGE_QUERY),
+        "quota_query": (q.value if q and q.value else QUOTA_QUERY),
+        "memory_usage_query": (m.value if m and m.value else default_mem),
+        "defaults": {
+            "usage_query": USAGE_QUERY,
+            "quota_query": QUOTA_QUERY,
+            "memory_usage_query": default_mem,
+        },
+    }
+
+
+@router.put("/query-config")
+def update_thanos_query_config(
+    payload: ThanosQueryConfigPayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    if not user.is_admin:
+        raise HTTPException(403, "Only administrators can edit Thanos report queries.")
+    for key, val in {
+        "NAMESPACE_CPU_USAGE_QUERY": payload.usage_query.strip(),
+        "NAMESPACE_CPU_QUOTA_QUERY": payload.quota_query.strip(),
+        "NAMESPACE_CPU_MEMORY_QUERY": payload.memory_usage_query.strip(),
+    }.items():
+        if not val:
+            raise HTTPException(422, f"{key} cannot be empty.")
+        row = session.get(AppConfig, key)
+        if row:
+            row.value = val
+        else:
+            row = AppConfig(key=key, value=val)
+        session.add(row)
+    session.commit()
+    return {"ok": True}

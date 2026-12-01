@@ -14,7 +14,7 @@ from sqlmodel import Session, select
 
 from app.database import get_session
 from app.dependencies import get_current_user, operator_allowed
-from app.models import AppConfig, Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, User, utc_now
+from app.models import AppConfig, Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, ReportRun, User, utc_now
 from app.services.namespace_cpu import CollectionResult, MEMORY_QUERIES, QUOTA_QUERY, USAGE_QUERY, collect_day, eastern_today, report_hours, retention_start
 from app.services.page_access import require_page_access
 
@@ -654,3 +654,45 @@ def update_thanos_query_config(
         session.add(row)
     session.commit()
     return {"ok": True}
+
+
+class NamespaceCpuRecordRunPayload(BaseModel):
+    cluster_ids: list[int]
+    start: str
+    end: str
+    completed_clusters: int = 0
+    failed_clusters: int = 0
+    row_count: int = 0
+
+
+@router.post("/record-run")
+def record_namespace_cpu_run(
+    payload: NamespaceCpuRecordRunPayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(operator_allowed),
+):
+    now = utc_now()
+    status = "COMPLETED" if payload.failed_clusters == 0 else ("PARTIAL" if payload.completed_clusters > 0 else "FAILED")
+    run = ReportRun(
+        template_id=None,
+        template_name=f"Namespace Average vCPU by Hour ({payload.start} to {payload.end})",
+        report_type="namespace_cpu",
+        config_json=json.dumps({"start": payload.start, "end": payload.end}),
+        cluster_ids_json=json.dumps(payload.cluster_ids),
+        requested_by=(user.display_name or user.username).strip(),
+        status=status,
+        created_at=now,
+        started_at=now,
+        completed_at=now,
+        expires_at=now + timedelta(days=30),
+        summary_json=json.dumps({
+            "cluster_count": len(payload.cluster_ids),
+            "completed_clusters": payload.completed_clusters,
+            "failed_clusters": payload.failed_clusters,
+            "row_count": payload.row_count,
+        }),
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return {"ok": True, "id": run.id}

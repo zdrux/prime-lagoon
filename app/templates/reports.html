@@ -358,7 +358,7 @@
     }
 
     function reportTypeBadge(rt) {
-        if (rt === 'thanos_promql_query') return '<span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>';
+        if (rt === 'thanos_promql_query' || rt === 'namespace_cpu') return '<span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>';
         if (rt === 'k8s_resource_query') return '<span class="badge badge-blue" style="font-size:0.68rem;">K8s API Query</span>';
         return '<span class="badge badge-green" style="font-size:0.68rem;">RBAC (K8s API)</span>';
     }
@@ -379,7 +379,7 @@
         const catalog = document.getElementById('report-catalog-section');
         if (!catalog) return;
         const builtInCpuCard = `
-            <div class="report-catalog-card" onclick="window.location.href='/reports?tab=namespace-cpu'">
+            <div class="report-catalog-card" onclick="openNamespaceCpuRunModal()">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
                     <strong style="font-size:0.95rem;">Namespace Average vCPU by Hour</strong>
                     <span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>
@@ -389,7 +389,7 @@
                     <span>Built-in Report</span>
                     <div style="display:flex; gap:6px;">
                         ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" style="padding:0.25rem 0.5rem;" onclick="openThanosQueryEditor()" title="Edit Thanos PromQL queries (Admin)"><i class="fas fa-pen"></i></button>` : ''}
-                        <a href="/reports?tab=namespace-cpu" class="btn btn-secondary btn-sm">Open <i class="fas fa-arrow-right"></i></a>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="openNamespaceCpuRunModal()"><i class="fas fa-play"></i> Run</button>
                     </div>
                 </div>
             </div>`;
@@ -451,7 +451,7 @@
             return;
         }
         tbody.innerHTML = reportRuns.map(run => `
-            <tr style="cursor:pointer;" onclick="showReportRun(${run.id})">
+            <tr style="cursor:pointer;" onclick="${run.report_type === 'namespace_cpu' ? `window.location.href='/reports?tab=namespace-cpu'` : `showReportRun(${run.id})`}">
                 <td style="font-weight:600; color:var(--accent-color);">${escapeHtml(run.template_name)}</td>
                 <td>${reportTypeBadge(run.report_type)}</td>
                 <td style="color:var(--text-secondary);">${escapeHtml(run.requested_by)}</td>
@@ -837,7 +837,124 @@
         closeThanosQueryEditor();
         if (typeof showGlobalToast === 'function') showGlobalToast('Updated Thanos Namespace CPU queries');
     }
+
+    /* === Direct Namespace CPU Cluster & Date Picker Modal === */
+    let _nsCpuClusters = [];
+    async function openNamespaceCpuRunModal() {
+        const modal = document.getElementById('nscpu-quick-run-modal');
+        if (!modal) return;
+        modal.classList.add('open');
+        const listEl = document.getElementById('nscpu-cluster-list');
+        listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin"></i> Loading Thanos-enabled clusters...</div>';
+        document.getElementById('nscpu-run-status').textContent = '';
+        try {
+            const res = await fetch('/api/reporting/namespace-cpu/clusters');
+            if (!res.ok) throw new Error('Unable to load clusters');
+            _nsCpuClusters = (await res.json()).filter(c => c.collecting);
+            if (!_nsCpuClusters.length) {
+                listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);">No clusters have Namespace CPU (Thanos) collection enabled.</div>';
+                return;
+            }
+            listEl.innerHTML = _nsCpuClusters.map(c => `
+                <label style="display:flex; align-items:center; justify-content:space-between; padding:0.4rem 0.6rem; border-bottom:1px solid var(--border-color); cursor:pointer; font-size:0.84rem;">
+                    <span style="display:flex; align-items:center; gap:0.5rem;">
+                        <input type="checkbox" class="nscpu-cluster-cb" value="${c.id}" checked>
+                        <strong>${escapeHtml(c.name)}</strong>
+                    </span>
+                    <span style="font-size:0.74rem; color:var(--text-secondary);">${escapeHtml(c.environment || '')} / ${escapeHtml(c.datacenter || '')}</span>
+                </label>
+            `).join('');
+        } catch (e) {
+            listEl.innerHTML = `<div style="padding:1rem; color:var(--danger-color);">${escapeHtml(e.message)}</div>`;
+        }
+    }
+    function closeNamespaceCpuRunModal() {
+        const modal = document.getElementById('nscpu-quick-run-modal');
+        if (modal) modal.classList.remove('open');
+    }
+    function selectAllNsCpuClusters(checked) {
+        document.querySelectorAll('.nscpu-cluster-cb').forEach(cb => cb.checked = checked);
+    }
+    async function executeNamespaceCpuQuickRun() {
+        const ids = Array.from(document.querySelectorAll('.nscpu-cluster-cb:checked')).map(cb => Number(cb.value));
+        const start = document.getElementById('nscpu-start-date').value;
+        const end = document.getElementById('nscpu-end-date').value;
+        if (!ids.length) { alert('Select at least one cluster.'); return; }
+        if (!start || !end) { alert('Select a start and end date.'); return; }
+        const btn = document.getElementById('nscpu-launch-btn');
+        const statusEl = document.getElementById('nscpu-run-status');
+        btn.disabled = true;
+        let completed = 0, failed = 0;
+        for (let i = 0; i < ids.length; i++) {
+            const cid = ids[i];
+            const cname = (_nsCpuClusters.find(c => c.id === cid) || {}).name || `Cluster ${cid}`;
+            statusEl.innerHTML = `<i class="fas fa-circle-notch fa-spin" style="color:var(--accent-color); margin-right:6px;"></i> Collecting ${escapeHtml(cname)} (${i + 1}/${ids.length})...`;
+            try {
+                const startRes = await fetch(`/api/reporting/namespace-cpu/run-now/${cid}?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`, { method: 'POST' });
+                if (!startRes.ok) { failed++; continue; }
+                // Poll until finished
+                for (let tries = 0; tries < 90; tries++) {
+                    await new Promise(r => setTimeout(r, 1200));
+                    const pollRes = await fetch(`/api/reporting/namespace-cpu/run-now/${cid}?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
+                    if (!pollRes.ok) break;
+                    const st = await pollRes.json();
+                    if (st.status !== 'Running') {
+                        if (st.status === 'Failed') failed++; else completed++;
+                        break;
+                    }
+                }
+            } catch (_) {
+                failed++;
+            }
+        }
+        try {
+            await fetch('/api/reporting/namespace-cpu/record-run', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cluster_ids: ids, start, end, completed_clusters: completed, failed_clusters: failed, row_count: completed })
+            });
+        } catch (_) {}
+        btn.disabled = false;
+        closeNamespaceCpuRunModal();
+        window.location.href = '/reports?tab=namespace-cpu';
+    }
 </script>
+
+<!-- Direct Namespace CPU Cluster & Date Picker Modal -->
+<div id="nscpu-quick-run-modal" class="modal" onclick="if(event.target===this) closeNamespaceCpuRunModal()">
+    <div class="modal-content" style="max-width: 620px; width: 92vw;">
+        <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-microchip" style="color:#a855f7; margin-right:8px;"></i> Run Namespace Average vCPU by Hour</h3>
+            <span class="close-btn" onclick="closeNamespaceCpuRunModal()">&times;</span>
+        </div>
+        <div class="modal-body" style="padding:0;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <label class="form-label" style="margin:0;">Target Clusters (Thanos enabled)</label>
+                <div style="display:flex; gap:0.35rem;">
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.72rem;" onclick="selectAllNsCpuClusters(true)">All</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.72rem;" onclick="selectAllNsCpuClusters(false)">None</button>
+                </div>
+            </div>
+            <div id="nscpu-cluster-list" style="max-height:220px; overflow-y:auto; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:8px; margin-bottom:1rem;"></div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.85rem; margin-bottom:0.75rem;">
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">From (ET)</label>
+                    <input type="date" id="nscpu-start-date" class="form-input" value="{{ cpu_latest_day }}" max="{{ cpu_latest_day }}">
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">Through (ET)</label>
+                    <input type="date" id="nscpu-end-date" class="form-input" value="{{ cpu_latest_day }}" max="{{ cpu_latest_day }}">
+                </div>
+            </div>
+            <div id="nscpu-run-status" style="font-size:0.82rem; color:var(--text-secondary); min-height:1.2rem;"></div>
+        </div>
+        <div class="modal-footer" style="padding:1rem 0 0; margin-top:0.75rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
+            <button type="button" class="btn btn-secondary" onclick="closeNamespaceCpuRunModal()">Cancel</button>
+            <button type="button" class="btn btn-primary" id="nscpu-launch-btn" onclick="executeNamespaceCpuQuickRun()"><i class="fas fa-play"></i> Run Report</button>
+        </div>
+    </div>
+</div>
 
 {% if user and user.is_admin %}
 <div id="thanos-query-editor-modal" class="modal" onclick="if(event.target===this) closeThanosQueryEditor()">

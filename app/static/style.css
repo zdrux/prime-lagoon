@@ -1571,8 +1571,137 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .sidebar-v2.collapsed .nav-section-label,
 .sidebar-v2.collapsed .nav-label,
 .sidebar-v2.collapsed .nav-badge,
+.sidebar-v2.collapsed .fleet-drawer-toggle,
 .sidebar-v2.collapsed .user-meta {
     display: none;
+}
+
+.sidebar-v2 .nav-rail-split {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.sidebar-v2 .nav-rail-split > .nav-rail-link {
+    flex: 1;
+    min-width: 0;
+}
+
+.sidebar-v2 .fleet-drawer-toggle {
+    width: 28px;
+    height: 34px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.72rem;
+    transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.15s;
+}
+
+.sidebar-v2 .fleet-drawer-toggle:hover,
+.sidebar-v2 .fleet-drawer-toggle.open {
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--accent-color);
+    border-color: rgba(56, 189, 248, 0.28);
+}
+
+.sidebar-v2 .fleet-drawer-toggle.open i {
+    transform: rotate(180deg);
+}
+
+.fleet-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 950;
+    background: rgba(2, 6, 23, 0.35);
+    display: none;
+}
+
+.fleet-drawer-backdrop.open {
+    display: block;
+}
+
+.fleet-drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 236px;
+    width: 292px;
+    max-width: calc(100vw - 72px);
+    z-index: 960;
+    background: rgba(15, 23, 42, 0.97);
+    backdrop-filter: blur(12px);
+    border-right: 1px solid var(--border-color);
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    transform: translateX(-14px);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.fleet-drawer.open {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.fleet-drawer-header {
+    height: 56px;
+    padding: 0 0.85rem;
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+}
+
+.fleet-drawer-controls {
+    padding: 0.65rem 0.85rem;
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
+}
+
+.fleet-drawer-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.45rem 0.55rem;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.fleet-drawer-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    text-align: left;
+    padding: 0.48rem 0.65rem;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.82rem;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.fleet-drawer-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.fleet-drawer-item.active {
+    background: rgba(56, 189, 248, 0.13);
+    border-color: rgba(56, 189, 248, 0.3);
+    color: var(--accent-color);
 }
 
 .sidebar-v2 .sidebar-nav {

@@ -7275,12 +7275,131 @@ function renderUniversalSearchResults(data) {
     box.innerHTML = html || `<div style="padding:24px; text-align:center; color:var(--text-secondary);">No matching MAPIDs, clusters, projects, or nodes found.</div>`;
 }
 
+/* === Fleet Cluster Switcher Flyout Drawer === */
+const _fleetDrawerFilters = { env: new Set(), dc: new Set() };
+
+function positionFleetDrawer() {
+    const drawer = document.getElementById('fleet-drawer');
+    const sidebar = document.getElementById('app-sidebar');
+    if (drawer && sidebar) {
+        drawer.style.left = `${Math.round(sidebar.getBoundingClientRect().right)}px`;
+    }
+}
+
+function openFleetDrawer() {
+    const drawer = document.getElementById('fleet-drawer');
+    const backdrop = document.getElementById('fleet-drawer-backdrop');
+    const toggle = document.getElementById('fleet-drawer-toggle');
+    if (!drawer) return;
+    positionFleetDrawer();
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden', 'false');
+    if (backdrop) backdrop.classList.add('open');
+    if (toggle) {
+        toggle.classList.add('open');
+        toggle.setAttribute('aria-expanded', 'true');
+    }
+    renderFleetDrawerList();
+    const input = document.getElementById('fleet-drawer-search');
+    if (input) setTimeout(() => input.focus(), 60);
+}
+
+function closeFleetDrawer() {
+    const drawer = document.getElementById('fleet-drawer');
+    const backdrop = document.getElementById('fleet-drawer-backdrop');
+    const toggle = document.getElementById('fleet-drawer-toggle');
+    if (drawer) {
+        drawer.classList.remove('open');
+        drawer.setAttribute('aria-hidden', 'true');
+    }
+    if (backdrop) backdrop.classList.remove('open');
+    if (toggle) {
+        toggle.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+    }
+}
+
+function toggleFleetDrawer(event) {
+    if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+    }
+    const drawer = document.getElementById('fleet-drawer');
+    if (drawer && drawer.classList.contains('open')) closeFleetDrawer();
+    else openFleetDrawer();
+}
+
+function toggleFleetDrawerFilter(btn, group, val) {
+    const set = _fleetDrawerFilters[group];
+    if (set.has(val)) {
+        set.delete(val);
+        btn.classList.remove('active');
+    } else {
+        set.add(val);
+        btn.classList.add('active');
+    }
+    renderFleetDrawerList();
+}
+
+function selectFleetDrawerCluster(clusterId, clusterName) {
+    closeFleetDrawer();
+    const params = new URLSearchParams(window.location.search);
+    const activeTab = (window.location.pathname === '/dashboard' && params.get('cluster'))
+        ? (params.get('resource') || 'nodes')
+        : 'nodes';
+    openClusterWorkspace(clusterId, activeTab, clusterName);
+}
+
+function renderFleetDrawerList() {
+    const listEl = document.getElementById('fleet-drawer-list');
+    const countEl = document.getElementById('fleet-drawer-count');
+    if (!listEl) return;
+
+    const q = (document.getElementById('fleet-drawer-search')?.value || '').trim().toLowerCase();
+    const allClusters = [...(window.OCP_CLUSTERS || [])].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    const visible = allClusters.filter(c => {
+        if (_fleetDrawerFilters.env.size && !_fleetDrawerFilters.env.has((c.environment || '').toUpperCase())) return false;
+        if (_fleetDrawerFilters.dc.size && !_fleetDrawerFilters.dc.has((c.datacenter || '').toUpperCase())) return false;
+        if (q && !(c.name || '').toLowerCase().includes(q) && !(c.environment || '').toLowerCase().includes(q) && !(c.datacenter || '').toLowerCase().includes(q)) return false;
+        return true;
+    });
+
+    if (countEl) countEl.textContent = String(visible.length);
+
+    if (!visible.length) {
+        listEl.innerHTML = '<div style="padding:1.5rem 0.75rem; text-align:center; color:var(--text-secondary); font-size:0.82rem;">No matching clusters.</div>';
+        return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const activeClusterId = Number(params.get('cluster') || window.currentClusterId || 0);
+    const esc = v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+
+    listEl.innerHTML = visible.map(c => {
+        const isActive = activeClusterId === Number(c.id);
+        const safeName = String(c.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const env = (c.environment || '-').toUpperCase();
+        const envClass = env === 'PROD' ? 'badge-red' : (env === 'UAT' ? 'badge-orange' : 'badge-green');
+        return `
+            <button type="button" class="fleet-drawer-item ${isActive ? 'active' : ''}" onclick="selectFleetDrawerCluster(${c.id}, '${safeName}')">
+                <span style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(c.name)}</span>
+                <span style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                    <span class="badge ${envClass}" style="font-size:0.64rem; padding:1px 5px;">${esc(c.environment || '-')}</span>
+                    <span class="badge badge-blue" style="font-size:0.64rem; padding:1px 5px;">${esc(c.datacenter || '-')}</span>
+                </span>
+            </button>
+        `;
+    }).join('');
+}
+
 document.addEventListener('keydown', function(e) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        closeFleetDrawer();
         openUniversalSearch();
     } else if (e.key === 'Escape') {
         closeUniversalSearch();
+        closeFleetDrawer();
     }
 });
 

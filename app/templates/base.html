@@ -31,13 +31,18 @@
                 <div class="nav-section">
                     <div class="nav-section-label">Fleet</div>
                     {% if access.get('dashboard', true) %}
-                    <a href="/dashboard" class="nav-rail-link {% if page == 'dashboard' %}active{% endif %}">
-                        <i class="fas fa-th-large"></i>
-                        <span class="nav-label">All Clusters</span>
-                        {% if clusters is defined %}
-                        <span class="nav-badge">{{ clusters|length }}</span>
-                        {% endif %}
-                    </a>
+                    <div class="nav-rail-split {% if page == 'dashboard' %}active{% endif %}">
+                        <a href="/dashboard" class="nav-rail-link {% if page == 'dashboard' %}active{% endif %}">
+                            <i class="fas fa-th-large"></i>
+                            <span class="nav-label">All Clusters</span>
+                            {% if clusters is defined %}
+                            <span class="nav-badge">{{ clusters|length }}</span>
+                            {% endif %}
+                        </a>
+                        <button type="button" class="fleet-drawer-toggle" id="fleet-drawer-toggle" onclick="toggleFleetDrawer(event)" title="Open fleet cluster switcher" aria-expanded="false" aria-controls="fleet-drawer">
+                            <i class="fas fa-chevron-right"></i>
+                        </button>
+                    </div>
                     {% endif %}
                     {% if access.get('operators', user.is_operator if user else false) %}
                     <a href="/operators" class="nav-rail-link {% if page == 'operators' %}active{% endif %}">
@@ -175,6 +180,36 @@
             </main>
         </div>
     </div>
+
+    <!-- Fleet Cluster Switcher Flyout Drawer -->
+    <div id="fleet-drawer-backdrop" class="fleet-drawer-backdrop" onclick="closeFleetDrawer()"></div>
+    <aside id="fleet-drawer" class="fleet-drawer" aria-label="Fleet cluster switcher" aria-hidden="true">
+        <div class="fleet-drawer-header">
+            <div style="display:flex; align-items:center; gap:0.5rem;">
+                <i class="fas fa-server" style="color:var(--accent-color); font-size:0.85rem;"></i>
+                <strong style="font-size:0.9rem;">Fleet Clusters</strong>
+                <span class="badge badge-blue" id="fleet-drawer-count" style="font-size:0.68rem;">0</span>
+            </div>
+            <button type="button" class="btn-icon" onclick="closeFleetDrawer()" title="Close drawer">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="fleet-drawer-controls">
+            <div style="position:relative; margin-bottom:0.5rem;">
+                <i class="fas fa-search" style="position:absolute; left:9px; top:50%; transform:translateY(-50%); font-size:0.75rem; color:var(--text-secondary);"></i>
+                <input type="search" id="fleet-drawer-search" class="form-input" style="padding:0.35rem 0.6rem 0.35rem 1.75rem; font-size:0.8rem;" placeholder="Filter clusters..." oninput="renderFleetDrawerList()">
+            </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.25rem;">
+                <button type="button" class="filter-btn fleet-drawer-filter" style="font-size:0.68rem; padding:0.15rem 0.42rem;" onclick="toggleFleetDrawerFilter(this, 'env', 'DEV')">DEV</button>
+                <button type="button" class="filter-btn fleet-drawer-filter" style="font-size:0.68rem; padding:0.15rem 0.42rem;" onclick="toggleFleetDrawerFilter(this, 'env', 'UAT')">UAT</button>
+                <button type="button" class="filter-btn fleet-drawer-filter" style="font-size:0.68rem; padding:0.15rem 0.42rem;" onclick="toggleFleetDrawerFilter(this, 'env', 'PROD')">PROD</button>
+                <span style="width:1px; height:12px; background:var(--border-color); margin:0 2px;"></span>
+                <button type="button" class="filter-btn fleet-drawer-filter" style="font-size:0.68rem; padding:0.15rem 0.42rem;" onclick="toggleFleetDrawerFilter(this, 'dc', 'AZURE')">AZURE</button>
+                <button type="button" class="filter-btn fleet-drawer-filter" style="font-size:0.68rem; padding:0.15rem 0.42rem;" onclick="toggleFleetDrawerFilter(this, 'dc', 'HCI')">HCI</button>
+            </div>
+        </div>
+        <div id="fleet-drawer-list" class="fleet-drawer-list"></div>
+    </aside>
 
     <!-- Universal Hierarchical Search Modal (Ctrl+K) -->
     <div id="universal-search-modal" class="cmd-backdrop" onclick="if(event.target===this) closeUniversalSearch()">

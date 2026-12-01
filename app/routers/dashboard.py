@@ -6,7 +6,7 @@ from typing import Any, List, Dict, Optional
 from datetime import datetime, timedelta, timezone
 import json
 from app.database import get_session
-from app.models import Cluster, LicenseUsage, AppConfig, LicenseRule, ClusterSnapshot, User
+from app.models import Cluster, LicenseUsage, MapidLicenseUsage, AppConfig, LicenseRule, ClusterSnapshot, User
 from app.dependencies import get_current_user_optional
 from app.services.page_access import require_page_access
 from app.services.ocp import fetch_resources, get_cluster_stats, parse_cpu, get_detailed_stats, parse_memory_to_gb, get_dynamic_client, get_argocd_application_details, get_argocd_applicationset_details, get_val

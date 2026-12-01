@@ -16,7 +16,7 @@ from app.database import get_session
 from app.dependencies import get_current_user, operator_allowed
 from app.models import AppConfig, Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, ReportRun, User, utc_now
 from app.services.namespace_cpu import CollectionResult, MEMORY_QUERIES, QUOTA_QUERY, USAGE_QUERY, collect_day, eastern_today, report_hours, retention_start
-from app.services.page_access import require_page_access
+from app.services.page_access import require_page_access, require_page_edit_access
 
 router = APIRouter(prefix="/api/reporting/namespace-cpu", tags=["reporting"])
 logger = logging.getLogger(__name__)
@@ -486,8 +486,9 @@ def list_mapid_mappings(
 def upsert_mapid_mapping(
     payload: MapIdMappingPayload,
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_edit_access("mapid_mappings", user, session)
     mapid = payload.mapid.strip()
     app_name = payload.app_name.strip()
     lob = (payload.lob or "").strip() or None
@@ -523,8 +524,9 @@ def upsert_mapid_mapping(
 def bulk_upsert_mapid_mappings(
     payload: MapIdMappingBulkPayload,
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_edit_access("mapid_mappings", user, session)
     deduped: dict[str, tuple[str, str, str | None]] = {}
     skipped = 0
     conflicts: list[str] = []
@@ -591,8 +593,9 @@ def bulk_upsert_mapid_mappings(
 def delete_mapid_mapping(
     mapid: str,
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_edit_access("mapid_mappings", user, session)
     cleaned = mapid.strip()
     record = session.exec(
         select(MapIdAppMapping).where(func.lower(MapIdAppMapping.mapid) == cleaned.lower())

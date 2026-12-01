@@ -13,7 +13,15 @@ import json
 from app.models import Cluster, AppConfig, LicenseRule
 from app.services.ocp import fetch_resources
 from app.services.license import calculate_licenses
-from app.services.page_access import PAGE_DEFINITIONS, ROLE_LABELS, get_page_access_config, set_page_access_config, template_page_access
+from app.services.page_access import (
+    PAGE_DEFINITIONS,
+    ROLE_LABELS,
+    get_page_access_config,
+    get_page_edit_access_config,
+    set_page_access_config,
+    set_page_edit_access_config,
+    template_page_access,
+)
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 templates = Jinja2Templates(directory="app/templates")
@@ -26,6 +34,7 @@ class UserRoleUpdate(BaseModel):
 
 class PageAccessUpdate(BaseModel):
     access: dict[str, str]
+    edit_access: Optional[dict[str, str]] = None
 
 class LDAPConfig(BaseModel):
     host: str
@@ -68,6 +77,7 @@ def user_management_page(
         "active_tab": tab,
         "page_definitions": PAGE_DEFINITIONS,
         "page_access_config": get_page_access_config(session),
+        "page_edit_access_config": get_page_edit_access_config(session),
         "role_labels": ROLE_LABELS,
         "page_access": template_page_access(user, session),
         "clusters_by_dc": clusters_by_dc
@@ -178,7 +188,13 @@ def update_user_role(user_id: int, req: UserRoleUpdate, session: Session = Depen
 
 @router.post("/api/page-access")
 def update_page_access(req: PageAccessUpdate, session: Session = Depends(get_session), user: User = Depends(admin_required)):
-    return {"ok": True, "access": set_page_access_config(session, req.access)}
+    saved_view = set_page_access_config(session, req.access)
+    saved_edit = (
+        set_page_edit_access_config(session, req.edit_access, view_access=saved_view)
+        if req.edit_access is not None
+        else get_page_edit_access_config(session)
+    )
+    return {"ok": True, "access": saved_view, "edit_access": saved_edit}
 
 @router.post("/api/ldap")
 def update_ldap(config: LDAPConfig, session: Session = Depends(get_session), user: User = Depends(admin_required)):

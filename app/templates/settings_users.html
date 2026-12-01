@@ -32,7 +32,8 @@
                 <tr>
                     <th>Page</th>
                     <th>Description</th>
-                    <th style="width:180px;">Minimum Role</th>
+                    <th style="width:170px;">View Access</th>
+                    <th style="width:170px;">Edit / Manage</th>
                 </tr>
             </thead>
             <tbody>
@@ -41,13 +42,26 @@
                     <td style="font-weight:700;">{{ p.label }}</td>
                     <td style="color:var(--text-secondary); font-size:0.85rem;">{{ p.description }}</td>
                     <td>
-                        <select class="form-input page-access-select" data-page-key="{{ p.key }}" style="padding:0.35rem;">
+                        <select class="form-input page-access-select" data-page-key="{{ p.key }}" style="padding:0.35rem;" onchange="syncEditAccessFloor('{{ p.key }}')">
                             {% for role_key, role_label in role_labels.items() %}
                             {% if not p.get('minimum_role') or role_key != 'user' %}
                             <option value="{{ role_key }}" {% if page_access_config[p.key] == role_key %}selected{% endif %}>{{ role_label }}</option>
                             {% endif %}
                             {% endfor %}
                         </select>
+                    </td>
+                    <td>
+                        {% if p.get('edit_default_role') %}
+                        <select class="form-input page-edit-access-select" data-page-key="{{ p.key }}" style="padding:0.35rem;">
+                            {% for role_key, role_label in role_labels.items() %}
+                            {% if role_key != 'user' %}
+                            <option value="{{ role_key }}" {% if page_edit_access_config.get(p.key) == role_key %}selected{% endif %}>{{ role_label }}</option>
+                            {% endif %}
+                            {% endfor %}
+                        </select>
+                        {% else %}
+                        <span style="color:var(--text-secondary); opacity:0.55; font-size:0.82rem;">—</span>
+                        {% endif %}
                     </td>
                 </tr>
                 {% endfor %}
@@ -344,17 +358,31 @@
         }
     }
 
+    function syncEditAccessFloor(pageKey) {
+        const order = { user: 0, operator: 1, admin: 2 };
+        const viewSel = document.querySelector(`.page-access-select[data-page-key="${pageKey}"]`);
+        const editSel = document.querySelector(`.page-edit-access-select[data-page-key="${pageKey}"]`);
+        if (!viewSel || !editSel) return;
+        if ((order[editSel.value] ?? 0) < (order[viewSel.value] ?? 0)) {
+            editSel.value = viewSel.value;
+        }
+    }
+
     async function savePageAccess() {
         const access = {};
+        const edit_access = {};
         document.querySelectorAll('.page-access-select').forEach(select => {
             access[select.dataset.pageKey] = select.value;
+        });
+        document.querySelectorAll('.page-edit-access-select').forEach(select => {
+            edit_access[select.dataset.pageKey] = select.value;
         });
 
         try {
             const res = await fetch('/settings/api/page-access', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ access })
+                body: JSON.stringify({ access, edit_access })
             });
             const data = await res.json();
             if (!res.ok || data.error) throw new Error(data.detail || data.error || 'Failed to save page access');

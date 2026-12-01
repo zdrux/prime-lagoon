@@ -10,7 +10,7 @@ from app.database import get_session
 from app.models import Cluster, AuditRule, AuditBundle, User
 
 from app.dependencies import get_current_user_optional, is_ldap_enabled
-from app.services.page_access import require_page_access, template_page_access
+from app.services.page_access import require_page_access, template_page_access, user_can_edit_page
 from app.services.namespace_cpu import namespace_cpu_schedule_enabled
 import json
 
@@ -149,6 +149,7 @@ def reports_view(request: Request, session: Session = Depends(get_session), user
 def mapid_mappings_view(request: Request, session: Session = Depends(get_session), user: User = Depends(get_current_user_optional)):
     if is_ldap_enabled(session) and not user:
         return RedirectResponse(url="/login")
+    require_page_access("mapid_mappings", user, session)
     clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
     clusters_by_dc = _group_clusters_with_status(clusters, session)
     return templates.TemplateResponse(request, "mapid_mappings.html", {
@@ -157,7 +158,7 @@ def mapid_mappings_view(request: Request, session: Session = Depends(get_session
         "clusters": clusters,
         "clusters_by_dc": clusters_by_dc,
         "user": user,
-        "can_manage_mapids": bool(user and user.is_operator),
+        "can_manage_mapids": user_can_edit_page(user, "mapid_mappings", session),
         "page_access": template_page_access(user, session)
     })
 
@@ -365,8 +366,7 @@ def cluster_storage_analytics_view(cluster_id: int, request: Request, session: S
 def tools_view(request: Request, session: Session = Depends(get_session), user: User = Depends(get_current_user_optional)):
     if is_ldap_enabled(session) and not user:
         return RedirectResponse(url="/login")
-    if user and not (user.is_admin or user.is_operator):
-        return RedirectResponse(url="/dashboard")
+    require_page_access("tools", user, session)
 
     clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
     clusters_by_dc = _group_clusters_with_status(clusters, session)

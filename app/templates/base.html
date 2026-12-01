@@ -87,18 +87,20 @@
                         <span class="nav-label">Reports</span>
                     </a>
                     {% endif %}
+                    {% if access.get('mapid_mappings', true) %}
                     <a href="/mapid-mappings" class="nav-rail-link {% if page == 'mapid_mappings' %}active{% endif %}">
                         <i class="fas fa-tags"></i>
                         <span class="nav-label">MAPID Mappings</span>
                     </a>
+                    {% endif %}
                 </div>
                 {% endif %}
 
                 <!-- SYSTEM -->
-                {% if access.get('admin', user.is_operator if user else false) or (user and (user.is_admin or user.is_operator)) %}
+                {% if access.get('tools', user.is_operator if user else false) or access.get('admin', user.is_operator if user else false) or (user and user.is_admin) %}
                 <div class="nav-section">
                     <div class="nav-section-label">System</div>
-                    {% if user and (user.is_admin or user.is_operator) %}
+                    {% if access.get('tools', user.is_operator if user else false) %}
                     <a href="/tools" class="nav-rail-link {% if page == 'tools' %}active{% endif %}">
                         <i class="fas fa-wrench"></i>
                         <span class="nav-label">Tools</span>

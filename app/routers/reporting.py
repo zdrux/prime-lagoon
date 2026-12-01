@@ -12,7 +12,7 @@ from sqlmodel import Session, select
 from app.database import get_session
 from app.dependencies import get_current_user, operator_allowed
 from app.models import Cluster, ReportRun, ReportRunCluster, ReportTemplate, User
-from app.services.page_access import require_page_access
+from app.services.page_access import require_page_access, require_page_edit_access
 from app.services.reporting import (
     SUPPORTED_REPORT_TYPES,
     cleanup_expired_report_runs,
@@ -117,8 +117,7 @@ def create_report_template(
     user: User = Depends(operator_allowed),
 ):
     _require_reports(user, session)
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Only administrators can create report templates")
+    require_page_edit_access("reports", user, session)
     if payload.report_type not in SUPPORTED_REPORT_TYPES:
         raise HTTPException(status_code=400, detail="Unsupported report type")
     try:
@@ -154,8 +153,7 @@ def update_report_template(
     user: User = Depends(operator_allowed),
 ):
     _require_reports(user, session)
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Only administrators can edit report templates")
+    require_page_edit_access("reports", user, session)
     template = session.get(ReportTemplate, template_id)
     if not template or not template.is_active:
         raise HTTPException(status_code=404, detail="Report template not found")
@@ -195,8 +193,7 @@ def archive_report_template(
     user: User = Depends(operator_allowed),
 ):
     _require_reports(user, session)
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Only administrators can delete report templates")
+    require_page_edit_access("reports", user, session)
     template = session.get(ReportTemplate, template_id)
     if not template or not template.is_active:
         raise HTTPException(status_code=404, detail="Report template not found")

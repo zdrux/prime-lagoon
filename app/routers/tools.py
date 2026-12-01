@@ -5,8 +5,9 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 from app.database import get_session
-from app.dependencies import get_current_user, operator_allowed
+from app.dependencies import get_current_user
 from app.models import User
+from app.services.page_access import require_page_access
 from app.services.ldap_tools import (
     connect_ldap_session,
     disconnect_ldap_session,
@@ -50,8 +51,9 @@ class LdapDisconnectPayload(BaseModel):
 @router.get("/domains")
 def api_list_ldap_domains(
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_access("tools", user, session)
     domains = list_ldap_domains(session)
     result = []
     for d in domains:
@@ -76,8 +78,9 @@ def api_save_extra_ldap_domains(
 def api_connect_ldap(
     payload: LdapConnectPayload,
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_access("tools", user, session)
     domain = get_ldap_domain_by_id(session, payload.domain_id)
     if not domain:
         raise HTTPException(status_code=404, detail="LDAP domain not found.")
@@ -94,8 +97,10 @@ def api_connect_ldap(
 @router.post("/disconnect")
 def api_disconnect_ldap(
     payload: LdapDisconnectPayload,
-    user: User = Depends(operator_allowed),
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
 ):
+    require_page_access("tools", user, session)
     disconnect_ldap_session(user.username, payload.domain_id)
     return {"ok": True}
 
@@ -107,8 +112,9 @@ def api_search_ldap(
     mode: str = Query(default="all", pattern="^(all|users|groups)$"),
     limit: int = Query(default=50, ge=1, le=200),
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_access("tools", user, session)
     domain = get_ldap_domain_by_id(session, domain_id)
     if not domain:
         raise HTTPException(status_code=404, detail="LDAP domain not found.")
@@ -127,8 +133,9 @@ def api_group_members(
     domain_id: str = Query(...),
     dn: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_access("tools", user, session)
     domain = get_ldap_domain_by_id(session, domain_id)
     if not domain:
         raise HTTPException(status_code=404, detail="LDAP domain not found.")
@@ -147,8 +154,9 @@ def api_user_details(
     domain_id: str = Query(...),
     dn: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
-    user: User = Depends(operator_allowed),
+    user: User = Depends(get_current_user),
 ):
+    require_page_access("tools", user, session)
     domain = get_ldap_domain_by_id(session, domain_id)
     if not domain:
         raise HTTPException(status_code=404, detail="LDAP domain not found.")

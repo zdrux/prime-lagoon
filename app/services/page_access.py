@@ -8,6 +8,7 @@ from app.models import AppConfig, User
 
 
 PAGE_ACCESS_CONFIG_KEY = "PAGE_ACCESS_CONFIG"
+PAGE_EDIT_ACCESS_CONFIG_KEY = "PAGE_EDIT_ACCESS_CONFIG"
 
 ROLES = ["user", "operator", "admin"]
 ROLE_LABELS = {
@@ -40,6 +41,8 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "label": "Compliance Rules",
         "description": "Compliance rule library.",
         "default_role": "user",
+        "edit_default_role": "operator",
+        "edit_minimum_role": "operator",
     },
     {
         "key": "compliance",
@@ -53,6 +56,16 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "description": "Run saved or ad-hoc reports against selected clusters and view their results.",
         "default_role": "operator",
         "minimum_role": "operator",
+        "edit_default_role": "admin",
+        "edit_minimum_role": "operator",
+    },
+    {
+        "key": "mapid_mappings",
+        "label": "MAPID Mappings",
+        "description": "Central registry mapping Application MAPIDs to App Name and LOB.",
+        "default_role": "user",
+        "edit_default_role": "operator",
+        "edit_minimum_role": "operator",
     },
     {
         "key": "license_analytics",
@@ -73,10 +86,18 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "default_role": "operator",
     },
     {
+        "key": "tools",
+        "label": "Tools (LDAP Lookup)",
+        "description": "Search directory users, groups, and memberships across configured LDAP domains.",
+        "default_role": "operator",
+    },
+    {
         "key": "admin",
         "label": "Cluster Config and Snapshots",
         "description": "Cluster configuration, scheduler, snapshots, and DB stats.",
         "default_role": "operator",
+        "edit_default_role": "operator",
+        "edit_minimum_role": "operator",
     },
 ]
 
@@ -85,6 +106,16 @@ PAGE_MINIMUMS = {
     page["key"]: page["minimum_role"]
     for page in PAGE_DEFINITIONS
     if page.get("minimum_role")
+}
+PAGE_EDIT_DEFAULTS = {
+    page["key"]: page["edit_default_role"]
+    for page in PAGE_DEFINITIONS
+    if page.get("edit_default_role")
+}
+PAGE_EDIT_MINIMUMS = {
+    page["key"]: page["edit_minimum_role"]
+    for page in PAGE_DEFINITIONS
+    if page.get("edit_minimum_role")
 }
 
 
@@ -98,6 +129,17 @@ def enforce_minimum_role(page_key: str, role: str) -> str:
     minimum = PAGE_MINIMUMS.get(page_key)
     if minimum and ROLES.index(normalized) < ROLES.index(minimum):
         return minimum
+    return normalized
+
+
+def enforce_edit_minimum_role(page_key: str, role: str, view_role: str = "user") -> str:
+    normalized = normalize_role(role)
+    floor = PAGE_EDIT_MINIMUMS.get(page_key, "operator")
+    if ROLES.index(normalized) < ROLES.index(floor):
+        normalized = floor
+    v_norm = normalize_role(view_role)
+    if ROLES.index(normalized) < ROLES.index(v_norm):
+        normalized = v_norm
     return normalized
 
 
@@ -117,6 +159,23 @@ def get_page_access_config(session: Session) -> Dict[str, str]:
     return access
 
 
+def get_page_edit_access_config(session: Session) -> Dict[str, str]:
+    view_cfg = get_page_access_config(session)
+    config = session.get(AppConfig, PAGE_EDIT_ACCESS_CONFIG_KEY)
+    saved = {}
+    if config and config.value:
+        try:
+            saved = json.loads(config.value)
+        except json.JSONDecodeError:
+            saved = {}
+
+    edit_access: Dict[str, str] = {}
+    for key, default_edit in PAGE_EDIT_DEFAULTS.items():
+        raw = saved.get(key, default_edit)
+        edit_access[key] = enforce_edit_minimum_role(key, raw, view_cfg.get(key, "user"))
+    return edit_access
+
+
 def set_page_access_config(session: Session, access: Dict[str, str]) -> Dict[str, str]:
     clean = PAGE_DEFAULTS.copy()
     for key, value in access.items():
@@ -126,6 +185,24 @@ def set_page_access_config(session: Session, access: Dict[str, str]) -> Dict[str
     config = session.get(AppConfig, PAGE_ACCESS_CONFIG_KEY)
     if not config:
         config = AppConfig(key=PAGE_ACCESS_CONFIG_KEY)
+    config.value = json.dumps(clean, sort_keys=True)
+    session.add(config)
+    session.commit()
+    return clean
+
+
+def set_page_edit_access_config(
+    session: Session, edit_access: Dict[str, str], view_access: Dict[str, str] | None = None
+) -> Dict[str, str]:
+    view_cfg = view_access if view_access is not None else get_page_access_config(session)
+    clean: Dict[str, str] = {}
+    for key, default_edit in PAGE_EDIT_DEFAULTS.items():
+        raw = edit_access.get(key, default_edit)
+        clean[key] = enforce_edit_minimum_role(key, raw, view_cfg.get(key, "user"))
+
+    config = session.get(AppConfig, PAGE_EDIT_ACCESS_CONFIG_KEY)
+    if not config:
+        config = AppConfig(key=PAGE_EDIT_ACCESS_CONFIG_KEY)
     config.value = json.dumps(clean, sort_keys=True)
     session.add(config)
     session.commit()
@@ -144,9 +221,23 @@ def user_can_access_page(user: User, page_key: str, session: Session) -> bool:
     return role_allows(user, required_role)
 
 
+def user_can_edit_page(user: User, page_key: str, session: Session) -> bool:
+    if not user_can_access_page(user, page_key, session):
+        return False
+    required_role = get_page_edit_access_config(session).get(page_key, PAGE_EDIT_DEFAULTS.get(page_key, "admin"))
+    return role_allows(user, required_role)
+
+
 def require_page_access(page_key: str, user: User, session: Session) -> User:
     if not user_can_access_page(user, page_key, session):
         required = ROLE_LABELS[get_page_access_config(session).get(page_key, PAGE_DEFAULTS.get(page_key, "user"))]
+        raise HTTPException(status_code=403, detail=f"{required} permissions required")
+    return user
+
+
+def require_page_edit_access(page_key: str, user: User, session: Session) -> User:
+    if not user_can_edit_page(user, page_key, session):
+        required = ROLE_LABELS[get_page_edit_access_config(session).get(page_key, PAGE_EDIT_DEFAULTS.get(page_key, "admin"))]
         raise HTTPException(status_code=403, detail=f"{required} permissions required")
     return user
 
@@ -155,4 +246,11 @@ def template_page_access(user: User, session: Session) -> Dict[str, bool]:
     return {
         page["key"]: user_can_access_page(user, page["key"], session)
         for page in PAGE_DEFINITIONS
+    }
+
+
+def template_page_edit_access(user: User, session: Session) -> Dict[str, bool]:
+    return {
+        key: user_can_edit_page(user, key, session)
+        for key in PAGE_EDIT_DEFAULTS
     }

@@ -1833,14 +1833,32 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     top: 56px;
     right: 0;
     bottom: 0;
-    width: 680px;
-    max-width: 96vw;
+    width: 820px;
+    min-width: 520px;
+    max-width: 94vw;
     background: #0f172a;
     border-left: 1px solid var(--border-color);
     box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
     z-index: 60;
     display: none;
     flex-direction: column;
+}
+
+.sm-traces-resizer {
+    position: absolute;
+    top: 0;
+    left: -3px;
+    bottom: 0;
+    width: 7px;
+    cursor: ew-resize;
+    z-index: 65;
+    background: transparent;
+    transition: background 0.15s ease;
+}
+
+.sm-traces-resizer:hover,
+.sm-traces-resizer.dragging {
+    background: rgba(56, 189, 248, 0.45);
 }
 
 .sm-traces-drawer.open {
@@ -1910,10 +1928,10 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 .sm-span-row {
     display: grid;
-    grid-template-columns: 210px 1fr 58px;
+    grid-template-columns: minmax(280px, 46%) 1fr 62px;
     align-items: center;
-    gap: 0.5rem;
-    padding: 3px 0;
+    gap: 0.6rem;
+    padding: 4px 0;
     font-size: 0.72rem;
     border-bottom: 1px solid rgba(51, 65, 85, 0.35);
 }

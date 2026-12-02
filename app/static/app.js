@@ -7292,10 +7292,51 @@ function openSmTracesDrawer(serviceName = '') {
     window._smTracesState.service = serviceName || '';
     const drawer = document.getElementById('sm-traces-drawer');
     if (!drawer) return;
+    try {
+        const savedW = Number(localStorage.getItem('ocp_sm_traces_width'));
+        if (savedW >= 520 && savedW <= window.innerWidth * 0.94) {
+            drawer.style.width = `${savedW}px`;
+        }
+    } catch (_) {}
+    initSmTracesResizer();
     drawer.classList.add('open');
     const titleEl = document.getElementById('sm-traces-title');
     if (titleEl) titleEl.textContent = `Tempo Traces — ${ns}`;
     loadSmTraces(true);
+}
+
+function initSmTracesResizer() {
+    const handle = document.getElementById('sm-traces-resizer');
+    const drawer = document.getElementById('sm-traces-drawer');
+    if (!handle || !drawer || handle.dataset.bound) return;
+    handle.dataset.bound = '1';
+    let resizing = false;
+
+    handle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        resizing = true;
+        handle.classList.add('dragging');
+        document.body.style.cursor = 'ew-resize';
+        document.body.style.userSelect = 'none';
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!resizing) return;
+        const maxW = Math.round(window.innerWidth * 0.94);
+        const nextW = Math.max(520, Math.min(maxW, Math.round(window.innerWidth - e.clientX)));
+        drawer.style.width = `${nextW}px`;
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (!resizing) return;
+        resizing = false;
+        handle.classList.remove('dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        try {
+            localStorage.setItem('ocp_sm_traces_width', String(parseInt(drawer.style.width, 10) || 820));
+        } catch (_) {}
+    });
 }
 
 function closeSmTracesDrawer() {
@@ -7806,6 +7847,7 @@ function renderServiceMeshPage(clusterData, meshData) {
                     <div class="sm-graph-inspector" id="sm-graph-inspector"></div>
                 </div>
                 <div class="sm-traces-drawer" id="sm-traces-drawer">
+                    <div class="sm-traces-resizer" id="sm-traces-resizer" title="Drag to resize"></div>
                     <div class="sm-traces-header">
                         <div style="display:flex; align-items:center; gap:0.55rem;">
                             <i class="fas fa-wave-square" style="color:var(--accent-color);"></i>

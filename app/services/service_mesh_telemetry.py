@@ -295,10 +295,65 @@ def get_namespace_mesh_metrics(
         ]
 
         result["available"] = True
+        result["mode"] = "prometheus"
         result["source"] = source_label
         result["services"] = clean_services
         result["outbound_edges"] = outbound_edges
         return result
+
+    # Fallback: derive live service latency / error / sampled call counts from Tempo traces
+    # (works for both OSSM 2 via Service Proxy and OSSM 3 without PodMonitor!)
+    tempo_lb = "15m" if win in ("5m", "15m") else "1h"
+    try:
+        tempo_res = get_namespace_tempo_traces(cluster, ns, service=None, lookback=tempo_lb, limit=40, errors_only=False)
+        traces = tempo_res.get("traces") or []
+        if tempo_res.get("available") and traces:
+            ns_suffix = f".{ns.lower()}"
+            svc_stats: Dict[str, Dict[str, Any]] = {}
+            for tr in traces:
+                seen_in_trace = set()
+                for sp in (tr.get("spans") or []):
+                    raw_svc = str(sp.get("service") or "")
+                    if not raw_svc.lower().endswith(ns_suffix):
+                        continue
+                    short_svc = raw_svc.split(".")[0]
+                    if not short_svc:
+                        continue
+                    st = svc_stats.setdefault(short_svc, {"durations": [], "errors": 0, "traces": 0})
+                    st["durations"].append(float(sp.get("duration_ms") or 0.0))
+                    if sp.get("is_error"):
+                        st["errors"] += 1
+                    if short_svc not in seen_in_trace:
+                        seen_in_trace.add(short_svc)
+                        st["traces"] += 1
+
+            if svc_stats:
+                tempo_services: Dict[str, Dict[str, Any]] = {}
+                for k, st in svc_stats.items():
+                    durs = sorted(st["durations"])
+                    p95_idx = min(len(durs) - 1, int(round(0.95 * (len(durs) - 1)))) if durs else 0
+                    p95_ms = round(durs[p95_idx], 1) if durs else None
+                    total_spans = len(durs)
+                    err_cnt = st["errors"]
+                    err_pct = round((err_cnt / total_spans * 100.0), 1) if total_spans > 0 else 0.0
+                    tempo_services[k] = {
+                        "rps": None,
+                        "trace_count": st["traces"],
+                        "span_count": total_spans,
+                        "error_count": err_cnt,
+                        "err5xx_pct": err_pct,
+                        "err4xx_pct": 0.0,
+                        "p95_ms": p95_ms,
+                    }
+
+                result["available"] = True
+                result["mode"] = "tempo"
+                result["source"] = f"Tempo ({tempo_res.get('source') or 'auto'})"
+                result["window"] = tempo_lb
+                result["services"] = tempo_services
+                return result
+    except Exception:
+        pass
 
     if forbidden_ossm2:
         result["note"] = (
@@ -306,7 +361,7 @@ def get_namespace_mesh_metrics(
             "OSSM 3 namespaces use OpenShift Thanos automatically."
         )
     else:
-        result["note"] = f"No live istio_requests_total traffic recorded for '{ns}' in the last {win}."
+        result["note"] = f"No live Prometheus metrics or Tempo traces recorded for '{ns}' in the last {win}."
     return result
 
 

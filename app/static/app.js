@@ -7223,8 +7223,12 @@ function applySmLiveMetricsToGraph(ns, data) {
         return;
     }
 
+    const isTempo = data.mode === 'tempo';
     const svcCount = Object.keys(data.services || {}).length;
-    setStatusBadge(`<span class="badge badge-green" style="font-size:0.66rem;" title="Source: ${_smEsc(data.source || 'Thanos')} (${svcCount} active services)"><i class="fas fa-wave-square" style="margin-right:3px;"></i> Live (${_smEsc(data.window || '15m')})</span>`);
+    setStatusBadge(isTempo
+        ? `<span class="badge badge-blue" style="font-size:0.66rem;" title="Derived from ${_smEsc(data.source || 'Tempo')} (${svcCount} active services)"><i class="fas fa-wave-square" style="margin-right:3px;"></i> Tempo (${_smEsc(data.window || '1h')})</span>`
+        : `<span class="badge badge-green" style="font-size:0.66rem;" title="Source: ${_smEsc(data.source || 'Thanos')} (${svcCount} active services)"><i class="fas fa-wave-square" style="margin-right:3px;"></i> Live (${_smEsc(data.window || '15m')})</span>`
+    );
 
     const svg = document.getElementById('sm-mesh-svg');
     const st = window._smGraphState;
@@ -7237,17 +7241,36 @@ function applySmLiveMetricsToGraph(ns, data) {
         const m = metricsBySvc[shortName];
         if (!m) return;
 
-        const rpsStr = m.rps >= 10 ? `${m.rps.toFixed(0)} rps` : (m.rps >= 0.1 ? `${m.rps.toFixed(1)} rps` : `${m.rps.toFixed(2)} rps`);
         const p95Str = m.p95_ms != null ? `${Math.round(m.p95_ms)}ms` : '';
-        const has5xx = (m.err5xx_pct || 0) > 0;
-        const pillText = has5xx ? `${rpsStr} · 5xx ${m.err5xx_pct.toFixed(1)}%` : (p95Str ? `${rpsStr} · ${p95Str}` : rpsStr);
+        let pillText = '';
+        let hasErr = false;
 
-        n.meta = {
-            ...(n.meta || {}),
-            LiveTraffic: `${rpsStr}${p95Str ? ` · p95 ${p95Str}` : ''}`,
-            Errors: `5xx: ${m.err5xx_pct}% · 4xx: ${m.err4xx_pct}%`,
-            MetricsSource: data.source || 'Thanos',
-        };
+        if (isTempo) {
+            const cnt = m.trace_count ?? m.span_count ?? 0;
+            const errCnt = m.error_count || 0;
+            hasErr = errCnt > 0;
+            pillText = hasErr
+                ? `${cnt} tr · ${errCnt} err`
+                : (p95Str ? `${cnt} tr · p95 ${p95Str}` : `${cnt} traces`);
+            n.meta = {
+                ...(n.meta || {}),
+                SampledTraces: `${cnt} trace(s) / ${m.span_count ?? cnt} span(s) in ${data.window || '1h'}`,
+                p95Latency: p95Str || '-',
+                Errors: errCnt > 0 ? `${errCnt} error span(s) (${m.err5xx_pct}%)` : '0 errors',
+                MetricsSource: data.source || 'Tempo',
+            };
+        } else {
+            const rpsVal = Number(m.rps || 0);
+            const rpsStr = rpsVal >= 10 ? `${rpsVal.toFixed(0)} rps` : (rpsVal >= 0.1 ? `${rpsVal.toFixed(1)} rps` : `${rpsVal.toFixed(2)} rps`);
+            hasErr = (m.err5xx_pct || 0) > 0;
+            pillText = hasErr ? `${rpsStr} · 5xx ${m.err5xx_pct.toFixed(1)}%` : (p95Str ? `${rpsStr} · ${p95Str}` : rpsStr);
+            n.meta = {
+                ...(n.meta || {}),
+                LiveTraffic: `${rpsStr}${p95Str ? ` · p95 ${p95Str}` : ''}`,
+                Errors: `5xx: ${m.err5xx_pct}% · 4xx: ${m.err4xx_pct}%`,
+                MetricsSource: data.source || 'Thanos',
+            };
+        }
 
         const g = svg.querySelector(`.sm-svg-node[data-id="${CSS.escape(n.id)}"]`);
         if (!g) return;
@@ -7258,8 +7281,8 @@ function applySmLiveMetricsToGraph(ns, data) {
         const badgeW = Math.min(p.w - 16, Math.max(76, pillText.length * 5.2 + 14));
         const bx = p.w - badgeW - 6;
         const by = p.h - 15;
-        const bg = has5xx ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.2)';
-        const fg = has5xx ? '#fca5a5' : '#7dd3fc';
+        const bg = hasErr ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.2)';
+        const fg = hasErr ? '#fca5a5' : '#7dd3fc';
 
         const nsSvg = 'http://www.w3.org/2000/svg';
         const grp = document.createElementNS(nsSvg, 'g');

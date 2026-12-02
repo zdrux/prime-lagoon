@@ -6733,7 +6733,7 @@ function renderSmTopologyGraph() {
     const hasEgressCol = nodes.some(n => n.col === 5);
     const activeCols = hasEgressCol ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3];
     const colTitles = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'EGRESS RAIL', 'EXTERNAL EGRESS'];
-    const nodeW = 220, railW = 152, nodeH = 50, colGap = 60, rowGap = 20;
+    const nodeW = 220, railW = 176, nodeH = 50, colGap = 60, rowGap = 20;
     const colWidths = cIdx => (cIdx === 4 ? railW : nodeW);
     const colX = [];
     let curX = 28;
@@ -7014,7 +7014,8 @@ function updateSmGraphIssuesDropdown(ns, nodes) {
                 severity: isCrit ? 'critical' : 'warn',
                 badge: badgeMap[si.code] || si.code,
                 badgeClass: isCrit ? 'badge-red' : 'badge-orange',
-                title: `${si.name} (${si.host})`,
+                title: si.name,
+                subtitle: si.host,
                 detail: si.detail,
                 nodeId: `se:${si.name}`,
             });
@@ -7091,11 +7092,12 @@ function updateSmGraphIssuesDropdown(ns, nodes) {
             const onClick = it.nodeId ? `onclick="focusSmGraphNode('${safeNode}')"` : '';
             return `
             <div class="sm-graph-issue-row" ${onClick}>
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem;">
-                    <code style="font-weight:600; color:var(--text-primary);">${_smEsc(it.title)}</code>
-                    <span class="badge ${it.badgeClass}" style="font-size:0.62rem;">${it.badge}</span>
+                <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:0.65rem;">
+                    <code style="font-weight:600; color:var(--text-primary); font-size:0.75rem; line-height:1.35; min-width:0; overflow-wrap:anywhere;">${_smEsc(it.title)}</code>
+                    <span class="badge ${it.badgeClass}" style="font-size:0.62rem; white-space:nowrap; flex-shrink:0; border-radius:4px; padding:2px 6px;">${it.badge}</span>
                 </div>
-                <div style="color:var(--text-secondary); font-size:0.72rem;">${_smEsc(it.detail)}</div>
+                ${it.subtitle ? `<div style="font-family:monospace; font-size:0.71rem; color:var(--accent-color); overflow-wrap:anywhere; line-height:1.3;">${_smEsc(it.subtitle)}</div>` : ''}
+                <div style="color:var(--text-secondary); font-size:0.72rem; line-height:1.35; overflow-wrap:anywhere;">${_smEsc(it.detail)}</div>
             </div>`;
         }).join('')}
     `;

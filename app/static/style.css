@@ -1791,9 +1791,9 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    width: 360px;
+    width: 440px;
     max-width: calc(100vw - 40px);
-    max-height: 320px;
+    max-height: 360px;
     overflow-y: auto;
     background: rgba(15, 23, 42, 0.97);
     border: 1px solid var(--border-color);
@@ -1808,12 +1808,12 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 .sm-graph-issue-row {
-    padding: 0.5rem 0.75rem;
+    padding: 0.6rem 0.8rem;
     border-bottom: 1px solid var(--border-color);
     font-size: 0.76rem;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     cursor: pointer;
 }
 

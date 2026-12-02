@@ -6732,14 +6732,14 @@ function renderSmTopologyGraph() {
 
     const hasEgressCol = nodes.some(n => n.col === 5);
     const activeCols = hasEgressCol ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3];
-    const colTitles = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'EGRESS RAIL', 'EXTERNAL EGRESS'];
-    const nodeW = 220, railW = 176, nodeH = 50, colGap = 60, rowGap = 20;
+    const colTitles = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'MESH BOUNDARY', 'EXTERNAL EGRESS'];
+    const nodeW = 220, railW = 144, nodeH = 50, colGap = 60, rowGap = 20;
     const colWidths = cIdx => (cIdx === 4 ? railW : nodeW);
     const colX = [];
     let curX = 28;
     activeCols.forEach((cIdx, idx) => {
         colX.push(curX);
-        const gap = (cIdx === 3 || cIdx === 4) ? 52 : colGap;
+        const gap = (cIdx === 3 || cIdx === 4) ? 50 : colGap;
         curX += colWidths(cIdx) + gap;
     });
     const totalW = curX - colGap + 40;
@@ -6760,8 +6760,14 @@ function renderSmTopologyGraph() {
     });
 
     const headerSvg = activeCols.map((cIdx, posIdx) =>
-        `<text x="${colX[posIdx] + colWidths(cIdx) / 2}" y="24" text-anchor="middle" fill="${cIdx === 4 ? '#f59e0b' : '#64748b'}" font-size="11" font-weight="700" letter-spacing="0.08em">${colTitles[cIdx]}</text>`
+        `<text x="${colX[posIdx] + colWidths(cIdx) / 2}" y="24" text-anchor="middle" fill="${cIdx === 4 ? '#475569' : '#64748b'}" font-size="${cIdx === 4 ? '9.5' : '11'}" font-weight="700" letter-spacing="0.08em">${colTitles[cIdx]}</text>`
     ).join('');
+
+    // Subtle vertical dashed boundary spine behind the logical egress divider
+    const railPos = pos['egress:rail'];
+    const boundarySpineSvg = railPos
+        ? `<line x1="${railPos.x + railPos.w / 2}" y1="36" x2="${railPos.x + railPos.w / 2}" y2="${canvasH - 16}" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 5" />`
+        : '';
 
     const edgesSvg = edges.map(e => {
         const a = pos[e.from], b = pos[e.to];
@@ -6772,8 +6778,8 @@ function renderSmTopologyGraph() {
         const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
         const stroke = e.missing ? '#ef4444' : (e.dashed ? '#f59e0b' : (e.railIn ? '#64748b' : '#475569'));
         const dash = (e.dashed || e.missing || e.railIn) ? 'stroke-dasharray="5 4"' : '';
-        const opacity = e.railIn ? 'opacity="0.55"' : '';
-        return `<path class="sm-svg-edge" data-from="${_smEsc(e.from)}" data-to="${_smEsc(e.to)}" data-base-stroke="${stroke}" d="${d}" stroke="${stroke}" stroke-width="${e.railIn ? '1.4' : '1.8'}" ${dash} ${opacity} />`;
+        const opacity = e.railIn ? 'opacity="0.5"' : '';
+        return `<path class="sm-svg-edge" data-from="${_smEsc(e.from)}" data-to="${_smEsc(e.to)}" data-base-stroke="${stroke}" d="${d}" stroke="${stroke}" stroke-width="${e.railIn ? '1.35' : '1.8'}" ${dash} ${opacity} />`;
     }).join('');
 
     const nodesSvg = nodes.map(n => {
@@ -6782,8 +6788,17 @@ function renderSmTopologyGraph() {
         const c = _SM_GRAPH_COLORS[n.type] || _SM_GRAPH_COLORS.service;
         const w = p.w;
         const isRail = n.type === 'egress_rail';
-        const isDashedRect = n.type === 'unused_gw' || isRail;
-        const fill = isRail ? 'rgba(245, 158, 11, 0.10)' : '#1e293b';
+        if (isRail) {
+            const isStrict = String(n.label || '').toUpperCase() === 'REGISTRY_ONLY';
+            const modeColor = isStrict ? '#4ade80' : '#fbbf24';
+            return `
+                <g class="sm-svg-node" data-id="${_smEsc(n.id)}" transform="translate(${p.x}, ${p.y})">
+                    <rect x="0" y="5" width="${w}" height="${p.h - 10}" rx="20" fill="#0f172a" stroke="#475569" stroke-width="1.25" stroke-dasharray="3 3" />
+                    <text x="${w / 2}" y="20" text-anchor="middle" fill="#64748b" font-size="8" font-weight="700" letter-spacing="0.08em">OUTBOUND POLICY</text>
+                    <text x="${w / 2}" y="35" text-anchor="middle" fill="${modeColor}" font-size="10.5" font-weight="700" letter-spacing="0.04em">${_smEsc(n.label)}</text>
+                </g>`;
+        }
+        const isDashedRect = n.type === 'unused_gw';
         let pillSvg = '';
         if (n.pill && n.pill.text) {
             const pText = String(n.pill.text);
@@ -6794,14 +6809,13 @@ function renderSmTopologyGraph() {
                 <text x="${pillX + pillW / 2}" y="15.8" text-anchor="middle" fill="${n.pill.color}" font-size="8.2" font-weight="700" letter-spacing="0.04em">${_smEsc(pText)}</text>
             `;
         }
-        const labelMax = isRail ? 16 : 27;
         return `
             <g class="sm-svg-node" data-id="${_smEsc(n.id)}" transform="translate(${p.x}, ${p.y})">
-                <rect width="${w}" height="${p.h}" rx="8" fill="${fill}" stroke="${c.stroke}" stroke-width="1.5" ${isDashedRect ? 'stroke-dasharray="4 3"' : ''} />
+                <rect width="${w}" height="${p.h}" rx="8" fill="#1e293b" stroke="${c.stroke}" stroke-width="1.5" ${isDashedRect ? 'stroke-dasharray="4 3"' : ''} />
                 <rect width="5" height="${p.h}" rx="2" fill="${c.stroke}" />
                 <text x="13" y="17" fill="${c.stroke}" font-size="9" font-weight="700" letter-spacing="0.06em">${c.tag}</text>
                 ${pillSvg}
-                <text x="13" y="36" fill="#f8fafc" font-size="${isRail ? '11' : '12'}" font-weight="600">${_smEsc(_smTrunc(n.label, labelMax))}</text>
+                <text x="13" y="36" fill="#f8fafc" font-size="12" font-weight="600">${_smEsc(_smTrunc(n.label, 27))}</text>
             </g>`;
     }).join('');
 
@@ -6831,7 +6845,7 @@ function renderSmTopologyGraph() {
     const initialScale = Math.min(1, Math.max(0.72, Math.min(fitW, fitH)));
     const startX = Math.max(14, Math.round((wrap.clientWidth - totalW * initialScale) / 2));
     window._smGraphState = { scale: initialScale, x: startX, y: 14, dragging: false, sx: 0, sy: 0, nodes, edges, pos, nodeW, nodeH, totalW, canvasH };
-    svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(${startX}, 14) scale(${initialScale})">${headerSvg}${edgesSvg}${nodesSvg}</g>`;
+    svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(${startX}, 14) scale(${initialScale})">${headerSvg}${boundarySpineSvg}${edgesSvg}${nodesSvg}</g>`;
     updateSmGraphIssuesDropdown(ns, nodes);
 
     svg.querySelectorAll('.sm-svg-node').forEach(g => {

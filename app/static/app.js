@@ -6438,6 +6438,7 @@ const _SM_GRAPH_COLORS = {
     unused_gw: { stroke: '#f59e0b', tag: 'UNUSED GW' },
     missing_gw: { stroke: '#ef4444', tag: 'MISSING GW' },
     vs: { stroke: '#a855f7', tag: 'VIRTUALSERVICE' },
+    vs_mismatch: { stroke: '#ef4444', tag: 'VIRTUALSERVICE' },
     service: { stroke: '#22c55e', tag: 'BACKEND SERVICE' },
     egress_rail: { stroke: '#f59e0b', tag: 'NAMESPACE EGRESS' },
     egress: { stroke: '#f59e0b', tag: 'EGRESS (SE)' },
@@ -6464,6 +6465,10 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     const gwFullSet = new Set(allGws.map(g => `${g.namespace}/${g.name}`));
     const gwShortSet = new Set(allGws.map(g => g.name));
     const unusedGwSet = new Set(issues.unused_gateways || []);
+    const hostMismatchByVs = new Map();
+    (issues.host_mismatches || []).forEach(hm => {
+        if (hm.virtual_service) hostMismatchByVs.set(hm.virtual_service, hm);
+    });
     const drByHost = new Map();
     destRules.forEach(dr => {
         if (dr.host) {
@@ -6521,6 +6526,8 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     nsVS.forEach(v => {
         const vsId = `vs:${v.name}`;
         const vsRoutes = v.routes || [];
+        const hm = hostMismatchByVs.get(`${v.namespace}/${v.name}`);
+        const unmatchedHostSet = new Set(hm ? (hm.unmatched_hosts || []) : []);
         const routeSummaries = vsRoutes.slice(0, 6).map(rt => {
             const p = rt.port ? `:${rt.port}` : '';
             const rw = rt.rewrite ? ` [rewrite→${rt.rewrite}]` : '';
@@ -6529,16 +6536,22 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
         if (vsRoutes.length > 6) routeSummaries.push(`+${vsRoutes.length - 6} more`);
         const hasSplit = vsRoutes.some(rt => rt.weight != null && Number(rt.weight) > 0 && Number(rt.weight) < 100);
         let vsPill = null;
-        if (vsRoutes.length === 0) {
+        if (hm) {
+            vsPill = { text: 'HOST MISMATCH', bg: 'rgba(239,68,68,0.22)', color: '#f87171' };
+        } else if (vsRoutes.length === 0) {
             vsPill = { text: '0 RULES', bg: 'rgba(245,158,11,0.2)', color: '#fbbf24' };
         } else if (hasSplit) {
             vsPill = { text: 'SPLIT', bg: 'rgba(168,85,247,0.22)', color: '#c084fc' };
         }
-        addNode(vsId, 2, 'vs', v.name, `${v.namespace}/${v.name}`, {
+        const vsMeta = {
             Hosts: (v.hosts || []).join(', ') || '-',
             Gateways: (v.gateways || []).join(', ') || 'mesh',
             Rules: routeSummaries.length ? routeSummaries.join(' ; ') : '0 rules',
-        }, vsPill);
+        };
+        if (hm) {
+            vsMeta.HostMismatch = `Unmatched: ${(hm.unmatched_hosts || []).join(', ')} (Gateway hosts: ${(hm.gateway_hosts || []).join(', ') || 'none'})`;
+        }
+        addNode(vsId, 2, hm ? 'vs_mismatch' : 'vs', v.name, `${v.namespace}/${v.name}`, vsMeta, vsPill);
 
         const vGws = (v.gateways || []).length ? v.gateways : ['mesh'];
         vGws.forEach(ref => {
@@ -6561,13 +6574,17 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
                     Status: exists ? 'Cross-namespace Gateway' : 'Missing Gateway reference!',
                 }, exists ? { text: 'CROSS-NS', bg: 'rgba(129,140,248,0.18)', color: '#a5b4fc' } : { text: 'MISSING', bg: 'rgba(239,68,68,0.22)', color: '#f87171' });
             }
-            addEdge(gwId, vsId, { missing: !exists });
+            addEdge(gwId, vsId, { missing: !exists || Boolean(hm) });
             (v.hosts || []).forEach(h => {
                 const hId = `host:${h}`;
+                const isHostUnmatched = unmatchedHostSet.has(h);
                 if (!nodeMap.has(hId)) {
-                    addNode(hId, 0, 'host', h, h, { Namespace: ns });
+                    addNode(hId, 0, 'host', h, h, {
+                        Namespace: ns,
+                        ...(isHostUnmatched ? { Warning: `Host not matched by bound Gateway (${(hm.gateway_hosts || []).join(', ') || 'none'})` } : {}),
+                    }, isHostUnmatched ? { text: 'UNMATCHED', bg: 'rgba(239,68,68,0.22)', color: '#f87171' } : null);
                 }
-                addEdge(hId, gwId, { missing: !exists });
+                addEdge(hId, gwId, { missing: !exists || isHostUnmatched });
             });
         });
 
@@ -6933,6 +6950,21 @@ function updateSmGraphIssuesDropdown(ns, nodes) {
         }
     });
 
+    // 1b. Host / Gateway Mismatches in this namespace
+    (issues.host_mismatches || []).forEach(hm => {
+        if ((hm.virtual_service || '').startsWith(ns + '/')) {
+            const shortVs = hm.virtual_service.split('/').pop();
+            items.push({
+                severity: 'critical',
+                badge: 'HOST MISMATCH',
+                badgeClass: 'badge-red',
+                title: shortVs,
+                detail: `Unmatched host(s): ${(hm.unmatched_hosts || []).join(', ')} (GW: ${(hm.gateway_hosts || []).join(', ') || 'none'})`,
+                nodeId: `vs:${shortVs}`,
+            });
+        }
+    });
+
     // 2. Unused Gateways in this namespace
     (issues.unused_gateways || []).forEach(u => {
         if (u.startsWith(ns + '/')) {
@@ -7095,6 +7127,7 @@ function renderServiceMeshPage(clusterData, meshData) {
     const missingGws = issues.missing_gateways || [];
     const unusedGws = issues.unused_gateways || [];
     const driftedNs = issues.drifted_namespaces || [];
+    const hostMismatches = issues.host_mismatches || [];
     const meshSize = meshData.summary ? meshData.summary.mesh_size : 0;
 
     const allNamespaces = new Set([...members]);
@@ -7120,7 +7153,7 @@ function renderServiceMeshPage(clusterData, meshData) {
         if (cpName) cpNsCounts[cpName] = (cpNsCounts[cpName] || 0) + 1;
     });
 
-    const totalIssues = missingGws.length + driftedNs.length;
+    const totalIssues = missingGws.length + driftedNs.length + hostMismatches.length;
 
     const mtlsBadge = (mode) => {
         if (!mode || mode === 'INHERIT' || mode === 'UNSET') return '';
@@ -7151,7 +7184,7 @@ function renderServiceMeshPage(clusterData, meshData) {
             <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid ${totalIssues > 0 ? 'var(--warning-color)' : 'var(--success-color)'};">
                 <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Health &amp; Drift</div>
                 <div style="font-size:1.2rem; font-weight:700; margin-top:4px; color:${totalIssues > 0 ? 'var(--warning-color)' : 'var(--success-color)'};">
-                    ${totalIssues > 0 ? `${driftedNs.length} Drift · ${missingGws.length} Broken` : '<i class="fas fa-check-circle" style="font-size:0.95rem; margin-right:4px;"></i> Healthy'}
+                    ${totalIssues > 0 ? `${driftedNs.length} Drift · ${missingGws.length + hostMismatches.length} Broken` : '<i class="fas fa-check-circle" style="font-size:0.95rem; margin-right:4px;"></i> Healthy'}
                 </div>
             </div>
         </div>
@@ -7196,7 +7229,7 @@ function renderServiceMeshPage(clusterData, meshData) {
                 <i class="fas fa-shield-halved"></i> Connectivity &amp; Security (${authPolicies.length + serviceEntries.length})
             </button>
             <button type="button" class="ocp-tab-btn sm-subtab-btn" onclick="switchSmSubtab('issues', this)">
-                <i class="fas fa-triangle-exclamation"></i> Health &amp; Drift (${driftedNs.length + missingGws.length + unusedGws.length})
+                <i class="fas fa-triangle-exclamation"></i> Health &amp; Drift (${driftedNs.length + missingGws.length + hostMismatches.length + unusedGws.length})
             </button>
         </div>
         </div>
@@ -7508,6 +7541,27 @@ function renderServiceMeshPage(clusterData, meshData) {
                                         <td><span class="badge badge-green" style="font-size:0.7rem;">${_smEsc(d.expected)}</span></td>
                                         <td><span class="badge badge-orange" style="font-size:0.7rem;">${_smEsc((d.running || []).join(', '))}</span></td>
                                     </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:1rem; color:var(--success-color);"><i class="fas fa-check-circle"></i> All running istio-proxy sidecars match their control plane version.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="card" style="padding:0; overflow:hidden; margin:0;">
+                    <div style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+                        <strong style="font-size:0.88rem;"><i class="fas fa-shuffle" style="color:var(--danger-color); margin-right:6px;"></i> Host / Gateway Mismatches</strong>
+                        <span class="badge ${hostMismatches.length ? 'badge-red' : 'badge-green'}" style="font-size:0.72rem;">${hostMismatches.length}</span>
+                    </div>
+                    <div class="table-container" style="max-height:280px; overflow-y:auto;">
+                        <table class="data-table" style="margin:0; font-size:0.8rem;">
+                            <thead><tr><th>VirtualService</th><th>Bound Gateway(s)</th><th>Unmatched VS Host(s)</th><th>Gateway Server Hosts</th></tr></thead>
+                            <tbody>
+                                ${hostMismatches.length ? hostMismatches.map(hm => `
+                                    <tr>
+                                        <td style="font-weight:600;"><code>${_smEsc(hm.virtual_service)}</code></td>
+                                        <td><code>${_smEsc((hm.gateways || []).join(', '))}</code></td>
+                                        <td><span class="badge badge-red" style="font-size:0.7rem;">${_smEsc((hm.unmatched_hosts || []).join(', '))}</span></td>
+                                        <td style="font-family:monospace; font-size:0.74rem; color:var(--text-secondary);">${_smEsc((hm.gateway_hosts || []).join(', ') || '-')}</td>
+                                    </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:1rem; color:var(--success-color);"><i class="fas fa-check-circle"></i> All VirtualService hosts match their bound Gateway server hosts.</td></tr>'}
                             </tbody>
                         </table>
                     </div>

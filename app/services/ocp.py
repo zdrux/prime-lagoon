@@ -637,6 +637,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
             "missing_gateways": [],
             "unused_gateways": [],
             "drifted_namespaces": [],
+            "host_mismatches": [],
         },
         "summary": {
             "mesh_size": 0,
@@ -1023,33 +1024,80 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 "mtls_mode": ns_mtls.get(ns, "INHERIT"),
             }
 
-        # Detect missing/unused Gateways
+        # Detect missing/unused Gateways & Host/Gateway mismatches
         gw_keys = set()
+        gw_by_full = {}
         gw_by_short = {}
         for g in mesh_data["traffic"]["gateways"]:
             full = f"{g['namespace']}/{g['name']}"
             gw_keys.add(full)
+            gw_by_full[full] = g
             gw_by_short.setdefault(g["name"], set()).add(full)
+
+        def _gw_host_matches(gw_host_raw: str, gw_ns: str, vs_host_raw: str, vs_ns: str) -> bool:
+            gh = str(gw_host_raw or "").strip().lower()
+            vh = str(vs_host_raw or "").strip().lower()
+            if not gh or not vh:
+                return False
+            # Handle optional Istio namespace prefix on Gateway server host: "<ns>/<host>", "./<host>", "*/<host>"
+            if "/" in gh:
+                prefix, gh = gh.split("/", 1)
+                if prefix == "." and gw_ns != vs_ns:
+                    return False
+                elif prefix not in ("*", ".") and prefix != vs_ns:
+                    return False
+            if gh == "*" or vh == "*" or gh == vh:
+                return True
+            if gh.startswith("*.") and vh.endswith(gh[1:]):
+                return True
+            if vh.startswith("*.") and gh.endswith(vh[1:]):
+                return True
+            return False
 
         referenced_gws = set()
         missing_gws = []
+        host_mismatches = []
         for vs in mesh_data["traffic"]["virtual_services"]:
+            bound_gw_objs = []
             for ref in (vs.get("gateways") or []):
                 if ref == "mesh":
                     continue
                 if "/" in ref:
                     if ref in gw_keys:
                         referenced_gws.add(ref)
+                        bound_gw_objs.append(gw_by_full[ref])
                     else:
                         missing_gws.append({"virtual_service": f"{vs['namespace']}/{vs['name']}", "gateway": ref})
                 else:
                     same_ns = f"{vs['namespace']}/{ref}"
                     if same_ns in gw_keys:
                         referenced_gws.add(same_ns)
+                        bound_gw_objs.append(gw_by_full[same_ns])
                     elif ref in gw_by_short:
                         referenced_gws.update(gw_by_short[ref])
+                        for full_ref in gw_by_short[ref]:
+                            bound_gw_objs.append(gw_by_full[full_ref])
                     else:
                         missing_gws.append({"virtual_service": f"{vs['namespace']}/{vs['name']}", "gateway": ref})
+
+            # Check if VS hosts match at least one server host on its bound Gateway(s)
+            if bound_gw_objs and (vs.get("hosts") or []):
+                gw_host_pairs = []
+                for g_obj in bound_gw_objs:
+                    for srv in (g_obj.get("servers") or []):
+                        for h in (srv.get("hosts") or []):
+                            gw_host_pairs.append((h, g_obj["namespace"]))
+                unmatched = [
+                    vh for vh in (vs.get("hosts") or [])
+                    if not any(_gw_host_matches(gh, g_ns, vh, vs["namespace"]) for gh, g_ns in gw_host_pairs)
+                ]
+                if unmatched:
+                    host_mismatches.append({
+                        "virtual_service": f"{vs['namespace']}/{vs['name']}",
+                        "gateways": [f"{g['namespace']}/{g['name']}" for g in bound_gw_objs],
+                        "unmatched_hosts": unmatched,
+                        "gateway_hosts": sorted({str(h) for h, _ in gw_host_pairs})[:6],
+                    })
 
         unused_gws = [
             f"{g['namespace']}/{g['name']}"
@@ -1061,6 +1109,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
             "missing_gateways": missing_gws,
             "unused_gateways": sorted(unused_gws),
             "drifted_namespaces": drifted_namespaces,
+            "host_mismatches": host_mismatches,
         }
 
         mesh_data["summary"]["mesh_size"] = count

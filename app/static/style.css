@@ -1827,6 +1827,117 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     border-bottom: 0;
 }
 
+/* Service Mesh Tempo Traces Drawer & Span Waterfall */
+.sm-traces-drawer {
+    position: fixed;
+    top: 56px;
+    right: 0;
+    bottom: 0;
+    width: 680px;
+    max-width: 96vw;
+    background: #0f172a;
+    border-left: 1px solid var(--border-color);
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
+    z-index: 60;
+    display: none;
+    flex-direction: column;
+}
+
+.sm-traces-drawer.open {
+    display: flex;
+}
+
+.sm-traces-header {
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: rgba(30, 41, 59, 0.7);
+}
+
+.sm-traces-filters {
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    background: rgba(15, 23, 42, 0.85);
+}
+
+.sm-traces-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.75rem 1rem;
+}
+
+.sm-trace-card {
+    background: #1e293b;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    margin-bottom: 0.6rem;
+    overflow: hidden;
+}
+
+.sm-trace-card.has-error {
+    border-left: 3px solid #ef4444;
+}
+
+.sm-trace-summary {
+    padding: 0.55rem 0.75rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    cursor: pointer;
+}
+
+.sm-trace-summary:hover {
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.sm-trace-waterfall {
+    border-top: 1px solid var(--border-color);
+    background: rgba(15, 23, 42, 0.65);
+    padding: 0.55rem 0.75rem;
+    display: none;
+}
+
+.sm-trace-card.expanded .sm-trace-waterfall {
+    display: block;
+}
+
+.sm-span-row {
+    display: grid;
+    grid-template-columns: 210px 1fr 58px;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 3px 0;
+    font-size: 0.72rem;
+    border-bottom: 1px solid rgba(51, 65, 85, 0.35);
+}
+
+.sm-span-row:last-child {
+    border-bottom: 0;
+}
+
+.sm-span-track {
+    position: relative;
+    height: 14px;
+    background: rgba(51, 65, 85, 0.35);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.sm-span-bar {
+    position: absolute;
+    top: 2px;
+    height: 10px;
+    min-width: 3px;
+    border-radius: 2px;
+}
+
 .sidebar-v2 .sidebar-nav {
     flex: 1;
     overflow-y: auto;

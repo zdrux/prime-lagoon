@@ -2166,3 +2166,51 @@ def universal_fleet_search(
         "nodes": nodes_matches,
         "clusters": matched_clusters,
     }
+
+
+@router.get("/{cluster_id}/servicemesh/metrics")
+def get_servicemesh_metrics_endpoint(
+    cluster_id: int,
+    namespace: str = Query(..., min_length=1),
+    window: str = Query("15m"),
+    cp_namespace: Optional[str] = Query(None),
+    cp_type: Optional[str] = Query(None),
+    session: Session = Depends(get_session),
+):
+    from app.services.service_mesh_telemetry import get_namespace_mesh_metrics
+
+    cluster = session.get(Cluster, cluster_id)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    return get_namespace_mesh_metrics(
+        cluster,
+        namespace=namespace,
+        window=window,
+        cp_namespace=cp_namespace,
+        cp_type=cp_type,
+    )
+
+
+@router.get("/{cluster_id}/servicemesh/traces")
+def get_servicemesh_traces_endpoint(
+    cluster_id: int,
+    namespace: str = Query(..., min_length=1),
+    service: Optional[str] = Query(None),
+    lookback: str = Query("1h"),
+    limit: int = Query(20, ge=1, le=50),
+    errors_only: bool = Query(False),
+    session: Session = Depends(get_session),
+):
+    from app.services.service_mesh_telemetry import get_namespace_tempo_traces
+
+    cluster = session.get(Cluster, cluster_id)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    return get_namespace_tempo_traces(
+        cluster,
+        namespace=namespace,
+        service=service,
+        lookback=lookback,
+        limit=limit,
+        errors_only=errors_only,
+    )

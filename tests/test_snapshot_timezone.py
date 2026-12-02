@@ -66,3 +66,14 @@ def test_poller_commits_snapshot_with_utc_timestamp(engine, monkeypatch, stamp):
 
 def test_snapshot_default_is_aware():
     assert ClusterSnapshot(cluster_id=1, data_json="{}").timestamp.utcoffset() == timedelta(0)
+
+
+def test_operator_matrix_snapshot_time_is_valid_iso_utc(engine):
+    from app.routers.operators import get_operator_matrix
+
+    stamp = datetime(2026, 12, 2, 15, 30, 0, tzinfo=timezone.utc)
+    with Session(engine) as session:
+        session.add(ClusterSnapshot(cluster_id=1, timestamp=stamp, status="Success", data_json='{"csvs": [], "subscriptions": []}'))
+        session.commit()
+        data = get_operator_matrix(session=session)
+        assert data["snapshot_time"] == "2026-12-02T15:30:00Z"

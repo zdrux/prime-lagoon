@@ -1,4 +1,4 @@
-from app.time_utils import parse_snapshot_time
+from app.time_utils import as_utc, parse_snapshot_time
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from typing import List, Dict, Any, Optional
@@ -131,8 +131,10 @@ def get_operator_matrix(snapshot_time: Optional[str] = None, session: Session = 
         
         # Result is a tuple: (timestamp, csvs_json, subscriptions_json, errors_json) or None
         
-        if result and (not latest_ts or result[0] > latest_ts):
-            latest_ts = result[0]
+        if result and result[0] is not None:
+            row_ts = as_utc(result[0])
+            if not latest_ts or row_ts > latest_ts:
+                latest_ts = row_ts
             
         cluster_info = {
             "id": cluster.id,
@@ -273,5 +275,5 @@ def get_operator_matrix(snapshot_time: Optional[str] = None, session: Session = 
             "operator_count": len(upgrade_summary["operators"]),
             "cluster_count": len(upgrade_summary["clusters"]),
         },
-        "snapshot_time": (latest_ts.isoformat() + "Z") if latest_ts else None
+        "snapshot_time": as_utc(latest_ts).isoformat().replace("+00:00", "Z") if latest_ts else None
     }

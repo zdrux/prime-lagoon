@@ -6435,9 +6435,11 @@ function openSmNamespaceGraph(nsName, ev) {
 const _SM_GRAPH_COLORS = {
     host: { stroke: '#38bdf8', tag: 'HOST' },
     gateway: { stroke: '#818cf8', tag: 'GATEWAY' },
+    unused_gw: { stroke: '#f59e0b', tag: 'UNUSED GW' },
     missing_gw: { stroke: '#ef4444', tag: 'MISSING GW' },
     vs: { stroke: '#a855f7', tag: 'VIRTUALSERVICE' },
     service: { stroke: '#22c55e', tag: 'BACKEND SERVICE' },
+    egress_rail: { stroke: '#f59e0b', tag: 'NAMESPACE EGRESS' },
     egress: { stroke: '#f59e0b', tag: 'EGRESS (SE)' },
 };
 
@@ -6451,6 +6453,8 @@ function _smTrunc(str, maxLen = 27) {
 function buildSmNamespaceGraphData(ns, includeEgress = true) {
     const meshData = window._currentServiceMeshData || {};
     const traffic = meshData.traffic || {};
+    const issues = meshData.issues || {};
+    const nsMeta = (meshData.namespace_meta || {})[ns] || {};
     const allGws = traffic.gateways || [];
     const nsGws = allGws.filter(g => g.namespace === ns);
     const nsVS = (traffic.virtual_services || []).filter(v => v.namespace === ns);
@@ -6459,6 +6463,7 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
 
     const gwFullSet = new Set(allGws.map(g => `${g.namespace}/${g.name}`));
     const gwShortSet = new Set(allGws.map(g => g.name));
+    const unusedGwSet = new Set(issues.unused_gateways || []);
     const drByHost = new Map();
     destRules.forEach(dr => {
         if (dr.host) {
@@ -6470,8 +6475,8 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     const nodeMap = new Map();
     const edges = [];
     const edgeSeen = new Set();
-    const addNode = (id, col, type, label, full, meta) => {
-        if (!nodeMap.has(id)) nodeMap.set(id, { id, col, type, label: _smTrunc(label), full, meta });
+    const addNode = (id, col, type, label, full, meta, pill = null) => {
+        if (!nodeMap.has(id)) nodeMap.set(id, { id, col, type, label: _smTrunc(label), full, meta, pill });
     };
     const addEdge = (from, to, opts = {}) => {
         const key = `${from}->${to}`;
@@ -6483,11 +6488,22 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     // Gateways in namespace
     nsGws.forEach(g => {
         const gwId = `gw:${g.name}`;
+        const isUnused = unusedGwSet.has(`${g.namespace}/${g.name}`);
         const servers = (g.servers || []).map(s => `${s.port?.number || ''}/${s.port?.protocol || ''} [${(s.hosts || []).join(', ')}]`).join('; ');
-        addNode(gwId, 1, 'gateway', g.name, `${g.namespace}/${g.name}`, {
+        const protos = (g.servers || []).map(s => String(s.port?.protocol || '').toUpperCase()).filter(Boolean);
+        let gwPill = null;
+        if (isUnused) {
+            gwPill = { text: 'UNUSED', bg: 'rgba(245,158,11,0.2)', color: '#fbbf24' };
+        } else if (protos.some(p => p === 'HTTPS' || p === 'TLS')) {
+            gwPill = { text: protos.includes('HTTPS') ? 'HTTPS' : 'TLS', bg: 'rgba(34,197,94,0.16)', color: '#4ade80' };
+        } else if (protos.includes('HTTP')) {
+            gwPill = { text: 'HTTP', bg: 'rgba(245,158,11,0.16)', color: '#fbbf24' };
+        }
+        addNode(gwId, 1, isUnused ? 'unused_gw' : 'gateway', g.name, `${g.namespace}/${g.name}`, {
+            Status: isUnused ? 'Unused Gateway (no VirtualService bound)' : 'Bound',
             Selector: Object.entries(g.selector || {}).map(([k, v]) => `${k}=${v}`).join(', ') || '-',
             Servers: servers || '-',
-        });
+        }, gwPill);
         (g.servers || []).forEach(s => {
             (s.hosts || []).forEach(h => {
                 const hId = `host:${h}`;
@@ -6504,17 +6520,25 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     const svcIds = [];
     nsVS.forEach(v => {
         const vsId = `vs:${v.name}`;
-        const routeSummaries = (v.routes || []).slice(0, 6).map(rt => {
+        const vsRoutes = v.routes || [];
+        const routeSummaries = vsRoutes.slice(0, 6).map(rt => {
             const p = rt.port ? `:${rt.port}` : '';
             const rw = rt.rewrite ? ` [rewrite→${rt.rewrite}]` : '';
             return `${rt.match || '/*'} → ${(rt.destination || '').split('.')[0]}${p}${rw}`;
         });
-        if ((v.routes || []).length > 6) routeSummaries.push(`+${v.routes.length - 6} more`);
+        if (vsRoutes.length > 6) routeSummaries.push(`+${vsRoutes.length - 6} more`);
+        const hasSplit = vsRoutes.some(rt => rt.weight != null && Number(rt.weight) > 0 && Number(rt.weight) < 100);
+        let vsPill = null;
+        if (vsRoutes.length === 0) {
+            vsPill = { text: '0 RULES', bg: 'rgba(245,158,11,0.2)', color: '#fbbf24' };
+        } else if (hasSplit) {
+            vsPill = { text: 'SPLIT', bg: 'rgba(168,85,247,0.22)', color: '#c084fc' };
+        }
         addNode(vsId, 2, 'vs', v.name, `${v.namespace}/${v.name}`, {
             Hosts: (v.hosts || []).join(', ') || '-',
             Gateways: (v.gateways || []).join(', ') || 'mesh',
             Rules: routeSummaries.length ? routeSummaries.join(' ; ') : '0 rules',
-        });
+        }, vsPill);
 
         const vGws = (v.gateways || []).length ? v.gateways : ['mesh'];
         vGws.forEach(ref => {
@@ -6535,7 +6559,7 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
             if (!nodeMap.has(gwId)) {
                 addNode(gwId, 1, exists ? 'gateway' : 'missing_gw', shortRef, ref, {
                     Status: exists ? 'Cross-namespace Gateway' : 'Missing Gateway reference!',
-                });
+                }, exists ? { text: 'CROSS-NS', bg: 'rgba(129,140,248,0.18)', color: '#a5b4fc' } : { text: 'MISSING', bg: 'rgba(239,68,68,0.22)', color: '#f87171' });
             }
             addEdge(gwId, vsId, { missing: !exists });
             (v.hosts || []).forEach(h => {
@@ -6547,11 +6571,23 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
             });
         });
 
-        (v.routes || []).forEach(rt => {
+        vsRoutes.forEach(rt => {
             if (!rt.destination) return;
             const destLabel = rt.port ? `${rt.destination.split('.')[0]} :${rt.port}` : rt.destination.split('.')[0];
             const svcId = `svc:${rt.destination}:${rt.port || ''}`;
             const dr = drByHost.get(`${ns}/${rt.destination}`) || drByHost.get(rt.destination);
+            const tlsMode = dr ? String(dr.tls_mode || 'DEFAULT').toUpperCase() : 'DEFAULT';
+            const mtlsMismatch = tlsMode === 'DISABLE' && nsMeta.mtls_mode === 'STRICT';
+            let svcPill = null;
+            if (mtlsMismatch) {
+                svcPill = { text: 'mTLS CONFLICT', bg: 'rgba(239,68,68,0.22)', color: '#f87171' };
+            } else if (tlsMode === 'DISABLE') {
+                svcPill = { text: 'TLS: OFF', bg: 'rgba(245,158,11,0.18)', color: '#fbbf24' };
+            } else if (tlsMode === 'ISTIO_MUTUAL' || tlsMode === 'MUTUAL') {
+                svcPill = { text: 'mTLS', bg: 'rgba(34,197,94,0.16)', color: '#4ade80' };
+            } else if (tlsMode === 'SIMPLE') {
+                svcPill = { text: 'TLS', bg: 'rgba(56,189,248,0.16)', color: '#38bdf8' };
+            }
             const matchEntry = `${rt.match || '/*'}${rt.rewrite ? ` (rewrite→${rt.rewrite})` : ''}`;
             if (nodeMap.has(svcId)) {
                 const existing = nodeMap.get(svcId);
@@ -6562,36 +6598,63 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
                 addNode(svcId, 3, 'service', destLabel, `${rt.destination}${rt.port ? ':' + rt.port : ''}`, {
                     Matches: matchEntry,
                     Weight: `${rt.weight ?? 100}%`,
-                    TLS: dr ? dr.tls_mode : 'DEFAULT',
-                });
+                    TLS: mtlsMismatch ? 'DISABLE (conflicts with STRICT namespace mTLS!)' : tlsMode,
+                }, svcPill);
             }
             if (!svcIds.includes(svcId)) svcIds.push(svcId);
             addEdge(vsId, svcId);
         });
     });
 
-    // Optional External Egress (ServiceEntries)
+    // Optional External Egress (ServiceEntries) via shared Namespace Egress rail
     if (includeEgress && nsSE.length > 0) {
+        const outboundMode = (nsMeta.outbound_traffic_policy || 'ALLOW_ANY').toUpperCase();
+        const railId = 'egress:rail';
+        const railPill = outboundMode === 'REGISTRY_ONLY'
+            ? { text: 'STRICT', bg: 'rgba(34,197,94,0.18)', color: '#4ade80' }
+            : { text: 'OPEN', bg: 'rgba(245,158,11,0.2)', color: '#fbbf24' };
+        addNode(railId, 4, 'egress_rail', outboundMode, `Namespace Egress Rail (${ns})`, {
+            OutboundPolicy: outboundMode === 'REGISTRY_ONLY'
+                ? 'REGISTRY_ONLY (only listed ServiceEntries allowed)'
+                : 'ALLOW_ANY (other external hosts also reachable unless blocked by firewall)',
+            ControlPlane: nsMeta.control_plane || '-',
+            NamespaceMTLS: nsMeta.mtls_mode || 'INHERIT',
+            ServiceEntries: String(nsSE.length),
+        }, railPill);
+
+        const anchorIds = svcIds.length ? svcIds : nsVS.map(v => `vs:${v.name}`);
+        anchorIds.forEach(aId => {
+            addEdge(aId, railId, { railIn: true });
+        });
+
         const capped = nsSE.slice(0, 12);
-        const anchorIds = svcIds.length ? svcIds : (nsVS.length ? [`vs:${nsVS[0].name}`] : []);
-        capped.forEach((se, idx) => {
+        capped.forEach(se => {
             const firstHost = (se.hosts || [])[0] || se.name;
             const firstPort = (se.ports || [])[0] || '';
             const seId = `se:${se.name}`;
-            addNode(seId, 4, 'egress', `${firstHost}${firstPort ? ' ' + firstPort : ''}`, `${se.name} (${(se.hosts || []).join(', ')})`, {
+            const exp = se.export_to || [];
+            const isLocal = exp.length === 1 && exp[0] === '.';
+            const isWildcard = (se.hosts || []).some(h => String(h).includes('*'));
+            let sePill = isLocal
+                ? { text: 'LOCAL', bg: 'rgba(148,163,184,0.16)', color: '#cbd5e1' }
+                : { text: 'MESH-WIDE', bg: 'rgba(245,158,11,0.18)', color: '#fbbf24' };
+            if (isWildcard) {
+                sePill = { text: 'WILDCARD', bg: 'rgba(245,158,11,0.22)', color: '#fbbf24' };
+            }
+            addNode(seId, 5, 'egress', `${firstHost}${firstPort ? ' ' + firstPort : ''}`, `${se.name} (${(se.hosts || []).join(', ')})`, {
                 Ports: (se.ports || []).join(', ') || '-',
                 Location: se.location || 'MESH_EXTERNAL',
-            });
-            if (anchorIds.length) {
-                addEdge(anchorIds[idx % anchorIds.length], seId, { dashed: true });
-            }
+                Resolution: se.resolution || 'NONE',
+                ExportScope: isLocal ? 'Namespace-only (exportTo: ["."])' : `Mesh-wide (${exp.length ? exp.join(', ') : '*'})`,
+            }, sePill);
+            addEdge(railId, seId, { dashed: true });
         });
         if (nsSE.length > 12) {
             const moreId = 'se:__more__';
-            addNode(moreId, 4, 'egress', `+${nsSE.length - 12} more ServiceEntries`, `${nsSE.length} total ServiceEntries in ${ns}`, {
+            addNode(moreId, 5, 'egress', `+${nsSE.length - 12} more ServiceEntries`, `${nsSE.length} total ServiceEntries in ${ns}`, {
                 Note: 'View full list in Connectivity & Security tab',
             });
-            if (anchorIds.length) addEdge(anchorIds[anchorIds.length - 1], moreId, { dashed: true });
+            addEdge(railId, moreId, { dashed: true });
         }
     }
 
@@ -6619,14 +6682,21 @@ function renderSmTopologyGraph() {
         return;
     }
 
-    const hasEgressCol = nodes.some(n => n.col === 4);
-    const activeCols = hasEgressCol ? [0, 1, 2, 3, 4] : [0, 1, 2, 3];
-    const colTitles = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'EXTERNAL EGRESS'];
-    const nodeW = 220, nodeH = 48, colGap = 64, rowGap = 22;
-    const colX = activeCols.map((_, idx) => 28 + idx * (nodeW + colGap));
-    const totalW = colX[colX.length - 1] + nodeW + 40;
+    const hasEgressCol = nodes.some(n => n.col === 5);
+    const activeCols = hasEgressCol ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3];
+    const colTitles = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'EGRESS RAIL', 'EXTERNAL EGRESS'];
+    const nodeW = 220, railW = 152, nodeH = 50, colGap = 60, rowGap = 20;
+    const colWidths = cIdx => (cIdx === 4 ? railW : nodeW);
+    const colX = [];
+    let curX = 28;
+    activeCols.forEach((cIdx, idx) => {
+        colX.push(curX);
+        const gap = (cIdx === 3 || cIdx === 4) ? 52 : colGap;
+        curX += colWidths(cIdx) + gap;
+    });
+    const totalW = curX - colGap + 40;
 
-    const cols = [[], [], [], [], []];
+    const cols = [[], [], [], [], [], []];
     nodes.forEach(n => cols[n.col].push(n));
     const maxRows = Math.max(1, ...cols.map(c => c.length));
     const canvasH = Math.max(480, maxRows * (nodeH + rowGap) + 60);
@@ -6637,38 +6707,72 @@ function renderSmTopologyGraph() {
         const totalH = list.length * (nodeH + rowGap) - rowGap;
         const startY = Math.max(46, (canvasH - totalH) / 2);
         list.forEach((n, i) => {
-            pos[n.id] = { x: colX[posIdx], y: startY + i * (nodeH + rowGap) };
+            pos[n.id] = { x: colX[posIdx], y: startY + i * (nodeH + rowGap), w: colWidths(cIdx), h: nodeH };
         });
     });
 
     const headerSvg = activeCols.map((cIdx, posIdx) =>
-        `<text x="${colX[posIdx] + nodeW / 2}" y="24" text-anchor="middle" fill="#64748b" font-size="11" font-weight="700" letter-spacing="0.08em">${colTitles[cIdx]}</text>`
+        `<text x="${colX[posIdx] + colWidths(cIdx) / 2}" y="24" text-anchor="middle" fill="${cIdx === 4 ? '#f59e0b' : '#64748b'}" font-size="11" font-weight="700" letter-spacing="0.08em">${colTitles[cIdx]}</text>`
     ).join('');
 
     const edgesSvg = edges.map(e => {
         const a = pos[e.from], b = pos[e.to];
         if (!a || !b) return '';
-        const x1 = a.x + nodeW, y1 = a.y + nodeH / 2;
-        const x2 = b.x, y2 = b.y + nodeH / 2;
-        const dx = Math.max(36, (x2 - x1) * 0.5);
+        const x1 = a.x + a.w, y1 = a.y + a.h / 2;
+        const x2 = b.x, y2 = b.y + b.h / 2;
+        const dx = Math.max(30, (x2 - x1) * 0.5);
         const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-        const stroke = e.missing ? '#ef4444' : (e.dashed ? '#f59e0b' : '#475569');
-        const dash = (e.dashed || e.missing) ? 'stroke-dasharray="5 4"' : '';
-        return `<path class="sm-svg-edge" data-from="${_smEsc(e.from)}" data-to="${_smEsc(e.to)}" data-base-stroke="${stroke}" d="${d}" stroke="${stroke}" stroke-width="1.8" ${dash} />`;
+        const stroke = e.missing ? '#ef4444' : (e.dashed ? '#f59e0b' : (e.railIn ? '#64748b' : '#475569'));
+        const dash = (e.dashed || e.missing || e.railIn) ? 'stroke-dasharray="5 4"' : '';
+        const opacity = e.railIn ? 'opacity="0.55"' : '';
+        return `<path class="sm-svg-edge" data-from="${_smEsc(e.from)}" data-to="${_smEsc(e.to)}" data-base-stroke="${stroke}" d="${d}" stroke="${stroke}" stroke-width="${e.railIn ? '1.4' : '1.8'}" ${dash} ${opacity} />`;
     }).join('');
 
     const nodesSvg = nodes.map(n => {
         const p = pos[n.id];
         if (!p) return '';
         const c = _SM_GRAPH_COLORS[n.type] || _SM_GRAPH_COLORS.service;
+        const w = p.w;
+        const isRail = n.type === 'egress_rail';
+        const isDashedRect = n.type === 'unused_gw' || isRail;
+        const fill = isRail ? 'rgba(245, 158, 11, 0.10)' : '#1e293b';
+        let pillSvg = '';
+        if (n.pill && n.pill.text) {
+            const pText = String(n.pill.text);
+            const pillW = Math.max(38, pText.length * 5.6 + 12);
+            const pillX = w - pillW - 7;
+            pillSvg = `
+                <rect x="${pillX}" y="6" width="${pillW}" height="14" rx="4" fill="${n.pill.bg}" />
+                <text x="${pillX + pillW / 2}" y="15.8" text-anchor="middle" fill="${n.pill.color}" font-size="8.2" font-weight="700" letter-spacing="0.04em">${_smEsc(pText)}</text>
+            `;
+        }
+        const labelMax = isRail ? 16 : 27;
         return `
             <g class="sm-svg-node" data-id="${_smEsc(n.id)}" transform="translate(${p.x}, ${p.y})">
-                <rect width="${nodeW}" height="${nodeH}" rx="8" fill="#1e293b" stroke="${c.stroke}" stroke-width="1.5" />
-                <rect width="5" height="${nodeH}" rx="2" fill="${c.stroke}" />
-                <text x="14" y="17" fill="${c.stroke}" font-size="9.5" font-weight="700" letter-spacing="0.06em">${c.tag}</text>
-                <text x="14" y="34" fill="#f8fafc" font-size="12" font-weight="600">${_smEsc(n.label)}</text>
+                <rect width="${w}" height="${p.h}" rx="8" fill="${fill}" stroke="${c.stroke}" stroke-width="1.5" ${isDashedRect ? 'stroke-dasharray="4 3"' : ''} />
+                <rect width="5" height="${p.h}" rx="2" fill="${c.stroke}" />
+                <text x="13" y="17" fill="${c.stroke}" font-size="9" font-weight="700" letter-spacing="0.06em">${c.tag}</text>
+                ${pillSvg}
+                <text x="13" y="36" fill="#f8fafc" font-size="${isRail ? '11' : '12'}" font-weight="600">${_smEsc(_smTrunc(n.label, labelMax))}</text>
             </g>`;
     }).join('');
+
+    // Update toolbar namespace context pills (Control Plane, Outbound Policy, mTLS)
+    const ctxEl = document.getElementById('sm-graph-ns-context');
+    if (ctxEl) {
+        const meshData = window._currentServiceMeshData || {};
+        const nsMeta = (meshData.namespace_meta || {})[ns] || {};
+        const cpName = nsMeta.control_plane || '';
+        const outMode = (nsMeta.outbound_traffic_policy || 'ALLOW_ANY').toUpperCase();
+        const mtls = nsMeta.mtls_mode || 'INHERIT';
+        const outBadgeClass = outMode === 'REGISTRY_ONLY' ? 'badge-green' : 'badge-orange';
+        const mtlsBadgeClass = mtls === 'STRICT' ? 'badge-green' : (mtls === 'PERMISSIVE' ? 'badge-orange' : (mtls === 'DISABLE' ? 'badge-red' : 'badge-gray'));
+        ctxEl.innerHTML = `
+            ${cpName ? `<span class="badge ${nsMeta.control_plane_type === 'Istio v3' ? 'badge-blue' : 'badge-purple'}" style="font-size:0.68rem;">${_smEsc(cpName)}</span>` : ''}
+            <span class="badge ${outBadgeClass}" style="font-size:0.68rem;" title="Control Plane outboundTrafficPolicy.mode">Egress: ${_smEsc(outMode)}</span>
+            ${mtls !== 'INHERIT' ? `<span class="badge ${mtlsBadgeClass}" style="font-size:0.68rem;" title="Namespace PeerAuthentication mTLS">mTLS: ${_smEsc(mtls)}</span>` : ''}
+        `;
+    }
 
     const fitW = (wrap.clientWidth - 28) / totalW;
     const fitH = (wrap.clientHeight - 28) / canvasH;
@@ -6856,6 +6960,29 @@ function updateSmGraphIssuesDropdown(ns, nodes) {
         });
     }
 
+    // 4. mTLS Conflicts & 0-rule VirtualServices from graph nodes
+    (nodes || []).forEach(n => {
+        if (n.pill && n.pill.text === 'mTLS CONFLICT') {
+            items.push({
+                severity: 'critical',
+                badge: 'mTLS CONFLICT',
+                badgeClass: 'badge-red',
+                title: n.label,
+                detail: 'DestinationRule disables TLS while namespace PeerAuthentication is STRICT',
+                nodeId: n.id,
+            });
+        } else if (n.pill && n.pill.text === '0 RULES') {
+            items.push({
+                severity: 'warn',
+                badge: '0 RULES',
+                badgeClass: 'badge-orange',
+                title: n.label,
+                detail: 'VirtualService defines no HTTP/TLS/TCP routing rules',
+                nodeId: n.id,
+            });
+        }
+    });
+
     if (!items.length) {
         wrap.style.display = 'none';
         return;
@@ -7037,19 +7164,22 @@ function renderServiceMeshPage(clusterData, meshData) {
             <div class="table-container">
                 <table class="data-table" style="margin:0;">
                     <thead>
-                        <tr><th>Engine</th><th>Name</th><th>Namespace</th><th>Version</th><th>Namespaces</th><th>Status</th></tr>
+                        <tr><th>Engine</th><th>Name</th><th>Namespace</th><th>Version</th><th>Outbound Egress</th><th>Namespaces</th><th>Status</th></tr>
                     </thead>
                     <tbody>
-                        ${cps.map(cp => `
+                        ${cps.map(cp => {
+                            const outPol = String(cp.outbound_traffic_policy || 'ALLOW_ANY').toUpperCase();
+                            return `
                             <tr>
                                 <td style="font-weight:600;">${_smEsc(cp.type)}</td>
                                 <td><code>${_smEsc(cp.name)}</code></td>
                                 <td><code>${_smEsc(cp.namespace || '-')}</code></td>
                                 <td style="font-family:monospace; font-weight:600;">${_smEsc(cp.version || '-')}</td>
+                                <td><span class="badge ${outPol === 'REGISTRY_ONLY' ? 'badge-green' : 'badge-orange'}" style="font-size:0.7rem;">${_smEsc(outPol)}</span></td>
                                 <td><span class="badge badge-blue" style="font-size:0.72rem;">${cpNsCounts[cp.name] || 0}</span></td>
                                 <td><span class="badge ${['Active', 'Healthy', 'Installed'].includes(cp.status) ? 'badge-green' : 'badge-orange'}">${_smEsc(cp.status)}</span></td>
                             </tr>
-                        `).join('')}
+                        `; }).join('')}
                     </tbody>
                 </table>
             </div>
@@ -7249,6 +7379,7 @@ function renderServiceMeshPage(clusterData, meshData) {
                         <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.78rem; color:var(--text-secondary); cursor:pointer;">
                             <input type="checkbox" id="sm-graph-include-egress" checked onchange="renderSmTopologyGraph()"> External Egress
                         </label>
+                        <div id="sm-graph-ns-context" style="display:inline-flex; align-items:center; gap:0.35rem; flex-wrap:wrap;"></div>
                     </div>
                     <div style="display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;">
                         <div class="sm-graph-issues-wrap" id="sm-graph-issues-wrap">

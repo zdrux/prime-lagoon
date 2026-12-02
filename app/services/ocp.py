@@ -692,12 +692,20 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
 
         # Process v2
         for smcp in v2_cp_list:
+            smcp_spec = smcp.spec.to_dict() if hasattr(smcp.spec, 'to_dict') else (dict(smcp.spec) if getattr(smcp, 'spec', None) else {})
+            v2_outbound = (
+                ((smcp_spec.get('proxy') or {}).get('networking') or {}).get('trafficControl', {}).get('outbound', {}).get('policy')
+                or ((smcp_spec.get('techPreview') or {}).get('meshConfig') or {}).get('outboundTrafficPolicy', {}).get('mode')
+                or (smcp_spec.get('meshConfig') or {}).get('outboundTrafficPolicy', {}).get('mode')
+                or 'ALLOW_ANY'
+            )
             cp_obj = {
                 "type": "Maistra v2",
                 "name": smcp.metadata.name,
                 "namespace": smcp.metadata.namespace,
                 "version": smcp.status.get('chartVersion', 'Unknown'),
                 "status": smcp.status.get('conditions', [{}])[0].get('type', 'Unknown'),
+                "outbound_traffic_policy": str(v2_outbound).upper(),
                 "components": [c for c in smcp.status.get('readiness', {}).get('components', {}).keys()]
             }
             mesh_data["control_planes"].append(cp_obj)
@@ -707,13 +715,20 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
 
         # Process v3
         for istio in v3_cp_list:
-            spec_ns = istio.spec.get('namespace') if hasattr(istio, 'spec') and istio.spec else None
+            istio_spec = istio.spec.to_dict() if hasattr(istio.spec, 'to_dict') else (dict(istio.spec) if getattr(istio, 'spec', None) else {})
+            spec_ns = istio_spec.get('namespace')
+            v3_outbound = (
+                (((istio_spec.get('values') or {}).get('meshConfig') or {}).get('outboundTrafficPolicy') or {}).get('mode')
+                or ((istio_spec.get('meshConfig') or {}).get('outboundTrafficPolicy') or {}).get('mode')
+                or 'ALLOW_ANY'
+            )
             cp_obj = {
                 "type": "Istio v3",
                 "name": istio.metadata.name,
                 "namespace": istio.metadata.namespace or spec_ns or "-",
-                "version": istio.spec.get('version', 'Unknown'),
+                "version": istio_spec.get('version', 'Unknown'),
                 "status": (istio.status.get('state') if getattr(istio, 'status', None) else None) or "Active",
+                "outbound_traffic_policy": str(v3_outbound).upper(),
             }
             mesh_data["control_planes"].append(cp_obj)
             cp_by_name[cp_obj["name"]] = cp_obj
@@ -892,6 +907,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                     "ports": ports,
                     "location": spec.get('location') or 'MESH_EXTERNAL',
                     "resolution": spec.get('resolution') or 'NONE',
+                    "export_to": list(spec.get('exportTo') or []),
                 })
         except Exception:
             pass
@@ -999,6 +1015,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 "control_plane": owner_cp["name"] if owner_cp else "",
                 "control_plane_type": owner_cp["type"] if owner_cp else "",
                 "control_plane_version": owner_cp["version"] if owner_cp else "",
+                "outbound_traffic_policy": owner_cp.get("outbound_traffic_policy", "ALLOW_ANY") if owner_cp else "ALLOW_ANY",
                 "mapid": ns_mapids.get(ns, ""),
                 "pod_count": ns_pod_counts.get(ns, 0),
                 "proxy_versions": p_vers,

@@ -6416,6 +6416,9 @@ function switchSmSubtab(tabId, btn) {
     if (chrome) chrome.style.display = (tabId === 'graph') ? 'none' : 'block';
     if (tabId === 'graph') {
         setTimeout(() => renderSmTopologyGraph(), 20);
+    } else {
+        const insp = document.getElementById('sm-graph-inspector');
+        if (insp) insp.style.display = 'none';
     }
 }
 

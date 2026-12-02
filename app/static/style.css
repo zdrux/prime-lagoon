@@ -1707,8 +1707,8 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 /* Service Mesh Native SVG Topology Canvas */
 .sm-graph-wrap {
     position: relative;
-    height: calc(100vh - 215px);
-    min-height: 520px;
+    height: calc(100vh - 245px);
+    min-height: 460px;
     width: 100%;
     overflow: hidden;
     background: radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
@@ -1717,19 +1717,21 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 .sm-graph-inspector {
-    position: absolute;
-    right: 14px;
-    bottom: 14px;
-    width: 320px;
-    max-width: calc(100% - 28px);
-    background: rgba(15, 23, 42, 0.95);
+    position: fixed;
+    right: 24px;
+    bottom: 20px;
+    width: 350px;
+    max-width: calc(100vw - 48px);
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+    background: rgba(15, 23, 42, 0.97);
     border: 1px solid var(--border-color);
     border-radius: 8px;
     padding: 0.75rem 0.9rem;
     font-size: 0.78rem;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
     display: none;
-    z-index: 5;
+    z-index: 40;
 }
 
 .sm-svg-node {

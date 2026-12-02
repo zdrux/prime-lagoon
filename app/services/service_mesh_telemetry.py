@@ -179,8 +179,15 @@ def get_namespace_mesh_metrics(
         candidates.append(("Thanos (OpenShift Monitoring)", endpoints["thanos_url"]))
     if cp_type == "Maistra v2" and cp_namespace and cluster.api_url:
         cp_ns_safe = _safe_ns(cp_namespace)
-        proxy_prom = f"{cluster.api_url.rstrip('/')}/api/v1/namespaces/{cp_ns_safe}/services/prometheus:9090/proxy"
-        candidates.append((f"OSSM 2 Prometheus ({cp_ns_safe})", proxy_prom))
+        # Maistra v2 Prometheus serves HTTPS on :9090 (service-serving cert); fall back to plain HTTP if needed
+        candidates.append((
+            f"OSSM 2 Prometheus ({cp_ns_safe})",
+            f"{cluster.api_url.rstrip('/')}/api/v1/namespaces/{cp_ns_safe}/services/https:prometheus:9090/proxy",
+        ))
+        candidates.append((
+            f"OSSM 2 Prometheus ({cp_ns_safe})",
+            f"{cluster.api_url.rstrip('/')}/api/v1/namespaces/{cp_ns_safe}/services/prometheus:9090/proxy",
+        ))
 
     if not candidates:
         result["note"] = "No Thanos or Prometheus endpoint discovered on this cluster."
@@ -431,6 +438,8 @@ def get_namespace_tempo_traces(
         candidates.append((f"{rt['namespace']}/{rt['name']}", rt["url"], {}))
     for st in endpoints.get("tempo_proxy_stacks", []):
         candidates.append((f"{st['namespace']}/{st['name']} (proxy)", st["jaeger_proxy_url"], {"Authorization": f"Bearer {token}"}))
+        https_jaeger = st["jaeger_proxy_url"].replace(f"/services/tempo-{st['name']}-query-frontend:", f"/services/https:tempo-{st['name']}-query-frontend:")
+        candidates.append((f"{st['namespace']}/{st['name']} (proxy-tls)", https_jaeger, {"Authorization": f"Bearer {token}"}))
 
     if not candidates:
         return {

@@ -638,6 +638,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
             "unused_gateways": [],
             "drifted_namespaces": [],
             "host_mismatches": [],
+            "service_entry_issues": [],
         },
         "summary": {
             "mesh_size": 0,
@@ -691,6 +692,9 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
         cp_by_name = {}
         default_v3_cp = None
 
+        def _is_truthy_meta(val) -> bool:
+            return str(val or "").strip().lower() in ("true", "1", "yes", "on")
+
         # Process v2
         for smcp in v2_cp_list:
             smcp_spec = smcp.spec.to_dict() if hasattr(smcp.spec, 'to_dict') else (dict(smcp.spec) if getattr(smcp, 'spec', None) else {})
@@ -700,6 +704,14 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 or (smcp_spec.get('meshConfig') or {}).get('outboundTrafficPolicy', {}).get('mode')
                 or 'ALLOW_ANY'
             )
+            v2_env = (((smcp_spec.get('proxy') or {}).get('runtime') or {}).get('container') or {}).get('env') or {}
+            v2_pm = (
+                (((smcp_spec.get('techPreview') or {}).get('meshConfig') or {}).get('defaultConfig') or {}).get('proxyMetadata')
+                or (((smcp_spec.get('meshConfig') or {}).get('defaultConfig') or {}).get('proxyMetadata'))
+                or {}
+            )
+            v2_dns_cap = _is_truthy_meta(v2_env.get('ISTIO_META_DNS_CAPTURE') or v2_pm.get('ISTIO_META_DNS_CAPTURE'))
+            v2_dns_auto = _is_truthy_meta(v2_env.get('ISTIO_META_DNS_AUTO_ALLOCATE') or v2_pm.get('ISTIO_META_DNS_AUTO_ALLOCATE'))
             cp_obj = {
                 "type": "Maistra v2",
                 "name": smcp.metadata.name,
@@ -707,6 +719,8 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 "version": smcp.status.get('chartVersion', 'Unknown'),
                 "status": smcp.status.get('conditions', [{}])[0].get('type', 'Unknown'),
                 "outbound_traffic_policy": str(v2_outbound).upper(),
+                "dns_capture": v2_dns_cap,
+                "dns_auto_allocate": v2_dns_auto,
                 "components": [c for c in smcp.status.get('readiness', {}).get('components', {}).keys()]
             }
             mesh_data["control_planes"].append(cp_obj)
@@ -718,11 +732,11 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
         for istio in v3_cp_list:
             istio_spec = istio.spec.to_dict() if hasattr(istio.spec, 'to_dict') else (dict(istio.spec) if getattr(istio, 'spec', None) else {})
             spec_ns = istio_spec.get('namespace')
-            v3_outbound = (
-                (((istio_spec.get('values') or {}).get('meshConfig') or {}).get('outboundTrafficPolicy') or {}).get('mode')
-                or ((istio_spec.get('meshConfig') or {}).get('outboundTrafficPolicy') or {}).get('mode')
-                or 'ALLOW_ANY'
-            )
+            v3_mc = (istio_spec.get('values') or {}).get('meshConfig') or istio_spec.get('meshConfig') or {}
+            v3_outbound = (v3_mc.get('outboundTrafficPolicy') or {}).get('mode') or 'ALLOW_ANY'
+            v3_pm = (v3_mc.get('defaultConfig') or {}).get('proxyMetadata') or {}
+            v3_dns_cap = _is_truthy_meta(v3_pm.get('ISTIO_META_DNS_CAPTURE'))
+            v3_dns_auto = _is_truthy_meta(v3_pm.get('ISTIO_META_DNS_AUTO_ALLOCATE'))
             cp_obj = {
                 "type": "Istio v3",
                 "name": istio.metadata.name,
@@ -730,6 +744,8 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 "version": istio_spec.get('version', 'Unknown'),
                 "status": (istio.status.get('state') if getattr(istio, 'status', None) else None) or "Active",
                 "outbound_traffic_policy": str(v3_outbound).upper(),
+                "dns_capture": v3_dns_cap,
+                "dns_auto_allocate": v3_dns_auto,
             }
             mesh_data["control_planes"].append(cp_obj)
             cp_by_name[cp_obj["name"]] = cp_obj
@@ -909,6 +925,8 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                     "location": spec.get('location') or 'MESH_EXTERNAL',
                     "resolution": spec.get('resolution') or 'NONE',
                     "export_to": list(spec.get('exportTo') or []),
+                    "addresses": list(spec.get('addresses') or []),
+                    "endpoints_count": len(spec.get('endpoints') or []),
                 })
         except Exception:
             pass
@@ -1017,6 +1035,8 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
                 "control_plane_type": owner_cp["type"] if owner_cp else "",
                 "control_plane_version": owner_cp["version"] if owner_cp else "",
                 "outbound_traffic_policy": owner_cp.get("outbound_traffic_policy", "ALLOW_ANY") if owner_cp else "ALLOW_ANY",
+                "dns_capture": bool(owner_cp.get("dns_capture", False)) if owner_cp else False,
+                "dns_auto_allocate": bool(owner_cp.get("dns_auto_allocate", False)) if owner_cp else False,
                 "mapid": ns_mapids.get(ns, ""),
                 "pod_count": ns_pod_counts.get(ns, 0),
                 "proxy_versions": p_vers,
@@ -1105,11 +1125,97 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
             if f"{g['namespace']}/{g['name']}" not in referenced_gws
         ]
 
+        # Detect ServiceEntry / DNS Proxy misconfigurations (255.* VIPs, wildcard+DNS, STATIC w/o endpoints, mesh-wide duplicates)
+        service_entry_issues = []
+        se_by_host: Dict[str, list] = {}
+        for se in mesh_data["traffic"]["service_entries"]:
+            se_full = f"{se['namespace']}/{se['name']}"
+            res = str(se.get("resolution") or "NONE").upper()
+            addrs = [str(a).strip() for a in (se.get("addresses") or []) if a]
+            hosts = [str(h).strip() for h in (se.get("hosts") or []) if h]
+            ep_count = int(se.get("endpoints_count") or 0)
+
+            bad_addrs = [a for a in addrs if a.startswith("255.") or a in ("0.0.0.0", "0.0.0.0/0")]
+            if bad_addrs:
+                service_entry_issues.append({
+                    "severity": "critical",
+                    "code": "INVALID_VIP",
+                    "service_entry": se_full,
+                    "namespace": se["namespace"],
+                    "name": se["name"],
+                    "host": ", ".join(hosts[:3]) or se["name"],
+                    "detail": f"Invalid/placeholder address(es) configured: {', '.join(bad_addrs)}",
+                })
+
+            wildcard_hosts = [h for h in hosts if "*" in h]
+            if wildcard_hosts and res != "NONE":
+                service_entry_issues.append({
+                    "severity": "critical",
+                    "code": "WILDCARD_RESOLUTION",
+                    "service_entry": se_full,
+                    "namespace": se["namespace"],
+                    "name": se["name"],
+                    "host": ", ".join(wildcard_hosts[:3]),
+                    "detail": f"Wildcard host uses resolution={res} (Istio requires resolution=NONE; breaks DNS proxy/auto-VIP)",
+                })
+
+            if res == "STATIC" and ep_count == 0:
+                service_entry_issues.append({
+                    "severity": "critical",
+                    "code": "STATIC_NO_ENDPOINTS",
+                    "service_entry": se_full,
+                    "namespace": se["namespace"],
+                    "name": se["name"],
+                    "host": ", ".join(hosts[:3]) or se["name"],
+                    "detail": "resolution=STATIC has 0 endpoints defined (DNS/routing cannot resolve a target IP)",
+                })
+
+            for h in hosts:
+                se_by_host.setdefault(h.lower(), []).append(se)
+
+        for host_lc, entries in se_by_host.items():
+            if len(entries) < 2:
+                continue
+            # Only flag if at least one entry is exported mesh-wide (or multiple in same namespace)
+            mesh_wide_entries = [
+                e for e in entries
+                if not (e.get("export_to")) or "*" in (e.get("export_to") or [])
+            ]
+            ns_counts: Dict[str, int] = {}
+            for e in entries:
+                ns_counts[e["namespace"]] = ns_counts.get(e["namespace"], 0) + 1
+            same_ns_dup = any(c > 1 for c in ns_counts.values())
+            if not mesh_wide_entries and not same_ns_dup:
+                continue
+            resolutions = {str(e.get("resolution") or "NONE").upper() for e in entries}
+            addr_sets = {tuple(sorted(str(a) for a in (e.get("addresses") or []))) for e in entries}
+            has_conflict = len(resolutions) > 1 or len(addr_sets) > 1
+            peers = [f"{e['namespace']}/{e['name']}" for e in entries]
+            for e in entries:
+                is_e_mesh_wide = not (e.get("export_to")) or "*" in (e.get("export_to") or [])
+                if not is_e_mesh_wide and not mesh_wide_entries and ns_counts.get(e["namespace"], 0) < 2:
+                    continue
+                other_peers = [p for p in peers if p != f"{e['namespace']}/{e['name']}"][:4]
+                service_entry_issues.append({
+                    "severity": "critical" if has_conflict else "warn",
+                    "code": "DUPLICATE_HOST",
+                    "service_entry": f"{e['namespace']}/{e['name']}",
+                    "namespace": e["namespace"],
+                    "name": e["name"],
+                    "host": host_lc,
+                    "detail": (
+                        f"Conflicting mesh-wide ServiceEntry host (resolutions: {', '.join(sorted(resolutions))}) also in {', '.join(other_peers)}"
+                        if has_conflict
+                        else f"Duplicate mesh-wide ServiceEntry host without exportTo:['.'] also in {', '.join(other_peers)}"
+                    ),
+                })
+
         mesh_data["issues"] = {
             "missing_gateways": missing_gws,
             "unused_gateways": sorted(unused_gws),
             "drifted_namespaces": drifted_namespaces,
             "host_mismatches": host_mismatches,
+            "service_entry_issues": service_entry_issues,
         }
 
         mesh_data["summary"]["mesh_size"] = count

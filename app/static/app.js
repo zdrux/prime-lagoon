@@ -6442,6 +6442,7 @@ const _SM_GRAPH_COLORS = {
     service: { stroke: '#22c55e', tag: 'BACKEND SERVICE' },
     egress_rail: { stroke: '#f59e0b', tag: 'NAMESPACE EGRESS' },
     egress: { stroke: '#f59e0b', tag: 'EGRESS (SE)' },
+    egress_issue: { stroke: '#ef4444', tag: 'EGRESS ISSUE' },
 };
 
 window._smGraphState = { scale: 1, x: 20, y: 20, dragging: false, sx: 0, sy: 0, nodes: [], edges: [], totalW: 1320 };
@@ -6468,6 +6469,13 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
     const hostMismatchByVs = new Map();
     (issues.host_mismatches || []).forEach(hm => {
         if (hm.virtual_service) hostMismatchByVs.set(hm.virtual_service, hm);
+    });
+    const seIssuesByKey = new Map();
+    (issues.service_entry_issues || []).forEach(si => {
+        if (si.service_entry) {
+            if (!seIssuesByKey.has(si.service_entry)) seIssuesByKey.set(si.service_entry, []);
+            seIssuesByKey.get(si.service_entry).push(si);
+        }
     });
     const drByHost = new Map();
     destRules.forEach(dr => {
@@ -6645,6 +6653,12 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
         });
 
         const capped = nsSE.slice(0, 12);
+        const _seCodePill = {
+            INVALID_VIP: 'BAD VIP',
+            WILDCARD_RESOLUTION: 'WILDCARD+DNS',
+            STATIC_NO_ENDPOINTS: 'NO ENDPOINTS',
+            DUPLICATE_HOST: 'DUP HOST',
+        };
         capped.forEach(se => {
             const firstHost = (se.hosts || [])[0] || se.name;
             const firstPort = (se.ports || [])[0] || '';
@@ -6652,19 +6666,36 @@ function buildSmNamespaceGraphData(ns, includeEgress = true) {
             const exp = se.export_to || [];
             const isLocal = exp.length === 1 && exp[0] === '.';
             const isWildcard = (se.hosts || []).some(h => String(h).includes('*'));
+            const seIssueList = seIssuesByKey.get(`${se.namespace}/${se.name}`) || [];
+            const hasCriticalSe = seIssueList.some(i => i.severity === 'critical');
             let sePill = isLocal
                 ? { text: 'LOCAL', bg: 'rgba(148,163,184,0.16)', color: '#cbd5e1' }
                 : { text: 'MESH-WIDE', bg: 'rgba(245,158,11,0.18)', color: '#fbbf24' };
             if (isWildcard) {
                 sePill = { text: 'WILDCARD', bg: 'rgba(245,158,11,0.22)', color: '#fbbf24' };
             }
-            addNode(seId, 5, 'egress', `${firstHost}${firstPort ? ' ' + firstPort : ''}`, `${se.name} (${(se.hosts || []).join(', ')})`, {
+            if (seIssueList.length) {
+                const topIssue = seIssueList.find(i => i.severity === 'critical') || seIssueList[0];
+                sePill = {
+                    text: _seCodePill[topIssue.code] || 'SE ISSUE',
+                    bg: hasCriticalSe ? 'rgba(239,68,68,0.22)' : 'rgba(245,158,11,0.22)',
+                    color: hasCriticalSe ? '#f87171' : '#fbbf24',
+                };
+            }
+            const seMeta = {
                 Ports: (se.ports || []).join(', ') || '-',
                 Location: se.location || 'MESH_EXTERNAL',
                 Resolution: se.resolution || 'NONE',
                 ExportScope: isLocal ? 'Namespace-only (exportTo: ["."])' : `Mesh-wide (${exp.length ? exp.join(', ') : '*'})`,
-            }, sePill);
-            addEdge(railId, seId, { dashed: true });
+            };
+            if ((se.addresses || []).length) {
+                seMeta.Addresses = (se.addresses || []).join(', ');
+            }
+            if (seIssueList.length) {
+                seMeta.DNSIssue = seIssueList.map(i => `[${i.code}] ${i.detail}`).join(' ; ');
+            }
+            addNode(seId, 5, hasCriticalSe ? 'egress_issue' : 'egress', `${firstHost}${firstPort ? ' ' + firstPort : ''}`, `${se.name} (${(se.hosts || []).join(', ')})`, seMeta, sePill);
+            addEdge(railId, seId, { dashed: true, missing: hasCriticalSe });
         });
         if (nsSE.length > 12) {
             const moreId = 'se:__more__';
@@ -6784,9 +6815,13 @@ function renderSmTopologyGraph() {
         const mtls = nsMeta.mtls_mode || 'INHERIT';
         const outBadgeClass = outMode === 'REGISTRY_ONLY' ? 'badge-green' : 'badge-orange';
         const mtlsBadgeClass = mtls === 'STRICT' ? 'badge-green' : (mtls === 'PERMISSIVE' ? 'badge-orange' : (mtls === 'DISABLE' ? 'badge-red' : 'badge-gray'));
+        const dnsBadge = nsMeta.dns_capture
+            ? `<span class="badge badge-blue" style="font-size:0.68rem;" title="Istio DNS Proxy enabled on Control Plane">DNS Proxy: ${nsMeta.dns_auto_allocate ? 'Capture+AutoVIP' : 'Capture'}</span>`
+            : '';
         ctxEl.innerHTML = `
             ${cpName ? `<span class="badge ${nsMeta.control_plane_type === 'Istio v3' ? 'badge-blue' : 'badge-purple'}" style="font-size:0.68rem;">${_smEsc(cpName)}</span>` : ''}
             <span class="badge ${outBadgeClass}" style="font-size:0.68rem;" title="Control Plane outboundTrafficPolicy.mode">Egress: ${_smEsc(outMode)}</span>
+            ${dnsBadge}
             ${mtls !== 'INHERIT' ? `<span class="badge ${mtlsBadgeClass}" style="font-size:0.68rem;" title="Namespace PeerAuthentication mTLS">mTLS: ${_smEsc(mtls)}</span>` : ''}
         `;
     }
@@ -6965,6 +7000,27 @@ function updateSmGraphIssuesDropdown(ns, nodes) {
         }
     });
 
+    // 1c. ServiceEntry / DNS Proxy issues in this namespace
+    (issues.service_entry_issues || []).forEach(si => {
+        if (si.namespace === ns) {
+            const isCrit = si.severity === 'critical';
+            const badgeMap = {
+                INVALID_VIP: 'BAD VIP',
+                WILDCARD_RESOLUTION: 'WILDCARD+DNS',
+                STATIC_NO_ENDPOINTS: 'NO ENDPOINTS',
+                DUPLICATE_HOST: 'DUP SE HOST',
+            };
+            items.push({
+                severity: isCrit ? 'critical' : 'warn',
+                badge: badgeMap[si.code] || si.code,
+                badgeClass: isCrit ? 'badge-red' : 'badge-orange',
+                title: `${si.name} (${si.host})`,
+                detail: si.detail,
+                nodeId: `se:${si.name}`,
+            });
+        }
+    });
+
     // 2. Unused Gateways in this namespace
     (issues.unused_gateways || []).forEach(u => {
         if (u.startsWith(ns + '/')) {
@@ -7128,6 +7184,8 @@ function renderServiceMeshPage(clusterData, meshData) {
     const unusedGws = issues.unused_gateways || [];
     const driftedNs = issues.drifted_namespaces || [];
     const hostMismatches = issues.host_mismatches || [];
+    const seIssues = issues.service_entry_issues || [];
+    const criticalSeIssues = seIssues.filter(i => i.severity === 'critical');
     const meshSize = meshData.summary ? meshData.summary.mesh_size : 0;
 
     const allNamespaces = new Set([...members]);
@@ -7153,7 +7211,7 @@ function renderServiceMeshPage(clusterData, meshData) {
         if (cpName) cpNsCounts[cpName] = (cpNsCounts[cpName] || 0) + 1;
     });
 
-    const totalIssues = missingGws.length + driftedNs.length + hostMismatches.length;
+    const totalIssues = missingGws.length + driftedNs.length + hostMismatches.length + seIssues.length;
 
     const mtlsBadge = (mode) => {
         if (!mode || mode === 'INHERIT' || mode === 'UNSET') return '';
@@ -7184,7 +7242,7 @@ function renderServiceMeshPage(clusterData, meshData) {
             <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid ${totalIssues > 0 ? 'var(--warning-color)' : 'var(--success-color)'};">
                 <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Health &amp; Drift</div>
                 <div style="font-size:1.2rem; font-weight:700; margin-top:4px; color:${totalIssues > 0 ? 'var(--warning-color)' : 'var(--success-color)'};">
-                    ${totalIssues > 0 ? `${driftedNs.length} Drift · ${missingGws.length + hostMismatches.length} Broken` : '<i class="fas fa-check-circle" style="font-size:0.95rem; margin-right:4px;"></i> Healthy'}
+                    ${totalIssues > 0 ? `${driftedNs.length} Drift · ${missingGws.length + hostMismatches.length + criticalSeIssues.length} Broken` : '<i class="fas fa-check-circle" style="font-size:0.95rem; margin-right:4px;"></i> Healthy'}
                 </div>
             </div>
         </div>
@@ -7197,11 +7255,13 @@ function renderServiceMeshPage(clusterData, meshData) {
             <div class="table-container">
                 <table class="data-table" style="margin:0;">
                     <thead>
-                        <tr><th>Engine</th><th>Name</th><th>Namespace</th><th>Version</th><th>Outbound Egress</th><th>Namespaces</th><th>Status</th></tr>
+                        <tr><th>Engine</th><th>Name</th><th>Namespace</th><th>Version</th><th>Outbound Egress</th><th>DNS Proxy</th><th>Namespaces</th><th>Status</th></tr>
                     </thead>
                     <tbody>
                         ${cps.map(cp => {
                             const outPol = String(cp.outbound_traffic_policy || 'ALLOW_ANY').toUpperCase();
+                            const dnsLabel = cp.dns_capture ? (cp.dns_auto_allocate ? 'Capture + Auto-VIP' : 'Capture Only') : 'Default (Off)';
+                            const dnsClass = cp.dns_capture ? 'badge-blue' : 'badge-gray';
                             return `
                             <tr>
                                 <td style="font-weight:600;">${_smEsc(cp.type)}</td>
@@ -7209,6 +7269,7 @@ function renderServiceMeshPage(clusterData, meshData) {
                                 <td><code>${_smEsc(cp.namespace || '-')}</code></td>
                                 <td style="font-family:monospace; font-weight:600;">${_smEsc(cp.version || '-')}</td>
                                 <td><span class="badge ${outPol === 'REGISTRY_ONLY' ? 'badge-green' : 'badge-orange'}" style="font-size:0.7rem;">${_smEsc(outPol)}</span></td>
+                                <td><span class="badge ${dnsClass}" style="font-size:0.7rem;">${dnsLabel}</span></td>
                                 <td><span class="badge badge-blue" style="font-size:0.72rem;">${cpNsCounts[cp.name] || 0}</span></td>
                                 <td><span class="badge ${['Active', 'Healthy', 'Installed'].includes(cp.status) ? 'badge-green' : 'badge-orange'}">${_smEsc(cp.status)}</span></td>
                             </tr>
@@ -7229,7 +7290,7 @@ function renderServiceMeshPage(clusterData, meshData) {
                 <i class="fas fa-shield-halved"></i> Connectivity &amp; Security (${authPolicies.length + serviceEntries.length})
             </button>
             <button type="button" class="ocp-tab-btn sm-subtab-btn" onclick="switchSmSubtab('issues', this)">
-                <i class="fas fa-triangle-exclamation"></i> Health &amp; Drift (${driftedNs.length + missingGws.length + hostMismatches.length + unusedGws.length})
+                <i class="fas fa-triangle-exclamation"></i> Health &amp; Drift (${driftedNs.length + missingGws.length + hostMismatches.length + seIssues.length + unusedGws.length})
             </button>
         </div>
         </div>
@@ -7541,6 +7602,27 @@ function renderServiceMeshPage(clusterData, meshData) {
                                         <td><span class="badge badge-green" style="font-size:0.7rem;">${_smEsc(d.expected)}</span></td>
                                         <td><span class="badge badge-orange" style="font-size:0.7rem;">${_smEsc((d.running || []).join(', '))}</span></td>
                                     </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:1rem; color:var(--success-color);"><i class="fas fa-check-circle"></i> All running istio-proxy sidecars match their control plane version.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="card" style="padding:0; overflow:hidden; margin:0;">
+                    <div style="padding:0.65rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
+                        <strong style="font-size:0.88rem;"><i class="fas fa-globe" style="color:var(--danger-color); margin-right:6px;"></i> ServiceEntry / DNS Proxy Misconfigurations</strong>
+                        <span class="badge ${seIssues.length ? (criticalSeIssues.length ? 'badge-red' : 'badge-orange') : 'badge-green'}" style="font-size:0.72rem;">${seIssues.length}</span>
+                    </div>
+                    <div class="table-container" style="max-height:300px; overflow-y:auto;">
+                        <table class="data-table" style="margin:0; font-size:0.8rem;">
+                            <thead><tr><th>Issue</th><th>ServiceEntry</th><th>Host(s)</th><th>Details</th></tr></thead>
+                            <tbody>
+                                ${seIssues.length ? seIssues.map(si => `
+                                    <tr>
+                                        <td><span class="badge ${si.severity === 'critical' ? 'badge-red' : 'badge-orange'}" style="font-size:0.68rem;">${_smEsc(si.code)}</span></td>
+                                        <td style="font-weight:600;"><code>${_smEsc(si.service_entry)}</code></td>
+                                        <td style="font-family:monospace; font-size:0.74rem;">${_smEsc(si.host)}</td>
+                                        <td style="font-size:0.76rem; color:var(--text-secondary);">${_smEsc(si.detail)}</td>
+                                    </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:1rem; color:var(--success-color);"><i class="fas fa-check-circle"></i> No ServiceEntry / DNS proxy conflicts or invalid VIPs detected.</td></tr>'}
                             </tbody>
                         </table>
                     </div>

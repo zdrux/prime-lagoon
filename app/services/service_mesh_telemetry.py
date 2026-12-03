@@ -171,6 +171,7 @@ def get_namespace_mesh_metrics(
     q_err = f'sum by (destination_service_name, destination_canonical_service, response_code) (rate(istio_requests_total{{destination_workload_namespace="{ns}",response_code=~"4..|5.."}}[{win}]))'
     q_p95 = f'histogram_quantile(0.95, sum by (le, destination_service_name, destination_canonical_service) (rate(istio_request_duration_milliseconds_bucket{{destination_workload_namespace="{ns}"}}[{win}])))'
     q_out = f'sum by (source_canonical_service, destination_service, destination_service_name, response_code) (rate(istio_requests_total{{source_workload_namespace="{ns}"}}[{win}]))'
+    q_tcp = f'sum by (destination_service_name, destination_canonical_service) (rate(istio_tcp_connections_opened_total{{destination_workload_namespace="{ns}"}}[{win}]))'
 
     forbidden_ossm2 = False
     for source_label, base_url in candidates:
@@ -181,10 +182,10 @@ def get_namespace_mesh_metrics(
         if rps_rows is None:
             continue
 
-        # Even if destination traffic is 0, check outbound traffic before moving on
+        # Also check TCP (L4) connections and outbound traffic before deciding Thanos has no data
+        tcp_rows, _, _ = _prom_instant_query(base_url, token, q_tcp)
         out_rows, _, _ = _prom_instant_query(base_url, token, q_out)
-        if not rps_rows and not (out_rows or []):
-            # Try next candidate (e.g. OSSM 2 Prometheus if Thanos had no data for this Maistra v2 namespace)
+        if not rps_rows and not (tcp_rows or []) and not (out_rows or []):
             continue
 
         err_rows, _, _ = _prom_instant_query(base_url, token, q_err)
@@ -236,11 +237,33 @@ def get_namespace_mesh_metrics(
             err5_pct = (s["err5xx_rps"] / rps * 100.0) if rps > 0 else 0.0
             err4_pct = (s["err4xx_rps"] / rps * 100.0) if rps > 0 else 0.0
             clean_services[k] = {
+                "protocol": "http",
                 "rps": round(rps, 3),
                 "err5xx_pct": round(err5_pct, 2),
                 "err4xx_pct": round(err4_pct, 2),
                 "p95_ms": s["p95_ms"],
             }
+
+        # Merge TCP (L4) connection rates for services without HTTP/gRPC metrics (e.g. Postgres, Redis, Kafka)
+        tcp_by_svc: Dict[str, float] = {}
+        for row in (tcp_rows or []):
+            k = _svc_key(row.get("metric") or {})
+            if not k:
+                continue
+            val = float((row.get("value") or [0, 0])[1] or 0)
+            tcp_by_svc[k] = tcp_by_svc.get(k, 0.0) + val
+        for k, cps in tcp_by_svc.items():
+            if k not in clean_services:
+                clean_services[k] = {
+                    "protocol": "tcp",
+                    "tcp_cps": round(cps, 3),
+                    "rps": None,
+                    "err5xx_pct": 0.0,
+                    "err4xx_pct": 0.0,
+                    "p95_ms": None,
+                }
+            else:
+                clean_services[k]["tcp_cps"] = round(cps, 3)
 
         # Aggregate observed outbound edges
         edge_map: Dict[Tuple[str, str], Dict[str, Any]] = {}

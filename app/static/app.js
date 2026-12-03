@@ -7267,6 +7267,7 @@ function applySmLiveMetricsToGraph(ns, data) {
         const m = metricsBySvc[shortName];
         if (!m) return;
 
+        const isTcpOnly = m.protocol === 'tcp';
         const p95Num = m.p95_ms != null ? Math.round(Number(m.p95_ms)) : null;
         const p95Str = p95Num != null ? `${p95Num}ms` : '-';
         let topLine = p95Str;
@@ -7274,7 +7275,18 @@ function applySmLiveMetricsToGraph(ns, data) {
         let hasErr = false;
         let isSlow = false;
 
-        if (isTempo) {
+        if (isTcpOnly) {
+            const cpsVal = Number(m.tcp_cps || 0);
+            const cpsStr = cpsVal >= 10 ? `${cpsVal.toFixed(0)} c/s` : (cpsVal >= 0.1 ? `${cpsVal.toFixed(1)} c/s` : `${cpsVal.toFixed(2)} c/s`);
+            topLine = 'TCP';
+            subLine = cpsStr;
+            n.meta = {
+                ...(n.meta || {}),
+                Protocol: 'TCP (L4)',
+                TCPConnections: `${cpsVal.toFixed(3)} conn/s`,
+                MetricsSource: data.source || 'Thanos',
+            };
+        } else if (isTempo) {
             const cnt = m.trace_count ?? m.span_count ?? 0;
             const errCnt = m.error_count || 0;
             hasErr = errCnt > 0;
@@ -7317,10 +7329,10 @@ function applySmLiveMetricsToGraph(ns, data) {
         const r = 8;
         const flapPath = `M ${fx},1 L ${fx + flapW - r},1 Q ${fx + flapW},1 ${fx + flapW},${1 + r} L ${fx + flapW},${fh - 1 - r} Q ${fx + flapW},${fh - 1} ${fx + flapW - r},${fh - 1} L ${fx},${fh - 1} Z`;
 
-        const fill = hasErr ? '#3b1117' : (isSlow ? '#2b2111' : '#0c233a');
-        const stroke = hasErr ? '#ef4444' : (isSlow ? '#f59e0b' : '#38bdf8');
-        const topFg = hasErr ? '#fca5a5' : (isSlow ? '#fcd34d' : '#f0f9ff');
-        const subFg = hasErr ? '#f87171' : (isSlow ? '#fbbf24' : '#7dd3fc');
+        const fill = hasErr ? '#3b1117' : (isSlow ? '#2b2111' : (isTcpOnly ? '#0d292a' : '#0c233a'));
+        const stroke = hasErr ? '#ef4444' : (isSlow ? '#f59e0b' : (isTcpOnly ? '#2dd4bf' : '#38bdf8'));
+        const topFg = hasErr ? '#fca5a5' : (isSlow ? '#fcd34d' : (isTcpOnly ? '#ccfbf1' : '#f0f9ff'));
+        const subFg = hasErr ? '#f87171' : (isSlow ? '#fbbf24' : (isTcpOnly ? '#5eead4' : '#7dd3fc'));
 
         const nsSvg = 'http://www.w3.org/2000/svg';
         const grp = document.createElementNS(nsSvg, 'g');
@@ -7759,31 +7771,6 @@ function renderServiceMeshPage(clusterData, meshData) {
 
     const html = `
         <div id="sm-overview-chrome">
-        <div style="display:grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap:0.75rem; margin-bottom:1rem;">
-            <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid var(--accent-color);">
-                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Namespaces</div>
-                <div style="font-size:1.45rem; font-weight:700; margin-top:2px;">${sortedMembers.length}</div>
-            </div>
-            <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid var(--success-color);">
-                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Proxied Pods</div>
-                <div style="font-size:1.45rem; font-weight:700; margin-top:2px;">${meshSize}</div>
-            </div>
-            <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid #818cf8;">
-                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Traffic Rules</div>
-                <div style="font-size:1.2rem; font-weight:700; margin-top:4px;">${gateways.length} <span style="font-size:0.75rem; font-weight:500; color:var(--text-secondary);">GW</span> · ${vservices.length} <span style="font-size:0.75rem; font-weight:500; color:var(--text-secondary);">VS</span></div>
-            </div>
-            <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid #a855f7;">
-                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Policies &amp; Egress</div>
-                <div style="font-size:1.2rem; font-weight:700; margin-top:4px;">${authPolicies.length} <span style="font-size:0.75rem; font-weight:500; color:var(--text-secondary);">AuthZ</span> · ${serviceEntries.length} <span style="font-size:0.75rem; font-weight:500; color:var(--text-secondary);">SE</span></div>
-            </div>
-            <div class="card" style="margin:0; padding:0.7rem 0.95rem; border-top:2px solid ${totalIssues > 0 ? 'var(--warning-color)' : 'var(--success-color)'};">
-                <div style="font-size:0.68rem; text-transform:uppercase; color:var(--text-secondary); letter-spacing:0.05em;">Health &amp; Drift</div>
-                <div style="font-size:1.2rem; font-weight:700; margin-top:4px; color:${totalIssues > 0 ? 'var(--warning-color)' : 'var(--success-color)'};">
-                    ${totalIssues > 0 ? `${driftedNs.length} Drift · ${missingGws.length + hostMismatches.length + criticalSeIssues.length} Broken` : '<i class="fas fa-check-circle" style="font-size:0.95rem; margin-right:4px;"></i> Healthy'}
-                </div>
-            </div>
-        </div>
-
         <div class="card" style="padding:0; overflow:hidden; margin-bottom:1rem;">
             <div style="padding:0.55rem 1rem; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
                 <span style="font-weight:700; font-size:0.88rem; color:var(--accent-color);"><i class="fas fa-tower-broadcast" style="margin-right:6px;"></i> Control Planes (${cps.length})</span>

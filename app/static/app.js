@@ -3056,106 +3056,88 @@ function updateSidebarHighlighting(clusterId, resourceType) {
 
 
 
+function _parseSortableValue(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text || text === '-' || text === '—' || text.toLowerCase() === 'n/a' || text.toLowerCase() === 'none') {
+        return { kind: 'empty', val: '' };
+    }
+
+    // ISO-8601 date/timestamp (e.g. 2026-05-27T16:17:54Z or 2026-05-27 16:17:54)
+    if (/^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(text)) {
+        const ts = Date.parse(text);
+        if (!Number.isNaN(ts)) return { kind: 'num', val: ts };
+    }
+
+    // Pure number with optional commas, decimal, and optional known unit (%, GB, GiB, TiB, vCPU, Cores, etc.)
+    const numMatch = text.match(/^([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%|kib|kb|mib|mb|gib|gb|tib|tb|vcpu|vcpus|cores?|ms|s|rps|pods?|nodes?|items?)?$/i);
+    if (numMatch) {
+        let num = parseFloat(numMatch[1].replace(/,/g, ''));
+        const unit = (numMatch[2] || '').toLowerCase();
+        const storageScale = { kb: 1e3, kib: 1024, mb: 1e6, mib: 1024 ** 2, gb: 1e9, gib: 1024 ** 3, tb: 1e12, tib: 1024 ** 4 };
+        if (unit && storageScale[unit]) {
+            num *= storageScale[unit];
+        }
+        if (!Number.isNaN(num)) return { kind: 'num', val: num };
+    }
+
+    return { kind: 'str', val: text };
+}
+
 function sortTable(tableId, colIndex) {
-
     const table = document.getElementById(tableId);
-
     if (!table) return;
 
-
-
     const tbody = table.querySelector('tbody');
+    if (!tbody) return;
 
     const rows = Array.from(tbody.querySelectorAll('tr'));
+    if (rows.length <= 1) return;
 
     const isAsc = table.dataset.sortCol == colIndex && table.dataset.sortDir === 'asc';
-
     const direction = isAsc ? -1 : 1;
+    const nextDir = isAsc ? 'desc' : 'asc';
 
-
-
-    // Reset icons
-
-    table.querySelectorAll('.sort-icon').forEach(icon => {
-
+    // Reset icons (works with both .sort-icon and plain .fa-sort icons)
+    table.querySelectorAll('th .sort-icon, th i.fa-sort, th i.fa-sort-up, th i.fa-sort-down').forEach(icon => {
         icon.className = 'fas fa-sort sort-icon';
-
         icon.style.opacity = '0.3';
-
     });
 
+    // Set active header icon (guard if header has no icon)
+    const activeHeader = table.querySelectorAll('thead th')[colIndex] || table.querySelectorAll('th')[colIndex];
+    const activeIcon = activeHeader ? activeHeader.querySelector('.sort-icon, i.fa-sort, i.fa-sort-up, i.fa-sort-down') : null;
+    if (activeIcon) {
+        activeIcon.className = nextDir === 'asc' ? 'fas fa-sort-up sort-icon' : 'fas fa-sort-down sort-icon';
+        activeIcon.style.opacity = '1';
+    }
 
-
-    // Set new icon
-
-    const activeHeader = table.querySelectorAll('th')[colIndex];
-
-    const activeIcon = activeHeader.querySelector('.sort-icon');
-
-    activeIcon.className = isAsc ? 'fas fa-sort-up sort-icon' : 'fas fa-sort-down sort-icon';
-
-    activeIcon.style.opacity = '1';
-
-
-
-    // Sort rows
-
+    // Sort rows cleanly (keep any colspan empty-state rows untouched at the end)
     const sortedRows = rows.sort((a, b) => {
-
         const aCol = a.querySelectorAll('td')[colIndex];
-
         const bCol = b.querySelectorAll('td')[colIndex];
+        if (!aCol && !bCol) return 0;
+        if (!aCol) return 1;
+        if (!bCol) return -1;
 
+        const aParsed = _parseSortableValue(aCol.dataset.sortVal ?? aCol.innerText);
+        const bParsed = _parseSortableValue(bCol.dataset.sortVal ?? bCol.innerText);
 
+        if (aParsed.kind === 'empty' && bParsed.kind === 'empty') return 0;
+        if (aParsed.kind === 'empty') return 1;
+        if (bParsed.kind === 'empty') return -1;
 
-        // Try to get raw value if it's a progress bar or badge
-
-        let aVal = aCol.innerText.trim();
-
-        let bVal = bCol.innerText.trim();
-
-
-
-        // Handle numeric sorting (strip non-numeric chars like %, GB, version dots)
-
-        const isNumeric = !isNaN(parseFloat(aVal.replace(/[^0-9.-]/g, ''))) && !isNaN(parseFloat(bVal.replace(/[^0-9.-]/g, '')));
-
-
-
-        if (isNumeric && !aVal.includes('.') && !bVal.includes('.')) {
-
-            // Plain number sorting
-
-            const aNum = parseFloat(aVal.replace(/[^0-9.-]/g, ''));
-
-            const bNum = parseFloat(bVal.replace(/[^0-9.-]/g, ''));
-
-            return (aNum - bNum) * direction;
-
+        if (aParsed.kind === 'num' && bParsed.kind === 'num') {
+            if (aParsed.val !== bParsed.val) return (aParsed.val - bParsed.val) * direction;
+            return 0;
         }
 
-
-
-        // Default string sorting
-
-        return aVal.localeCompare(bVal, undefined, { numeric: true, sensitivity: 'base' }) * direction;
-
+        return String(aParsed.val).localeCompare(String(bParsed.val), undefined, { numeric: true, sensitivity: 'base' }) * direction;
     });
 
-
-
-    // Update table data attributes
-
     table.dataset.sortCol = colIndex;
-
-    table.dataset.sortDir = isAsc ? 'desc' : 'asc';
-
-
-
-    // Re-append rows
+    table.dataset.sortDir = nextDir;
 
     tbody.append(...sortedRows);
-
 }
 
 
@@ -8970,11 +8952,11 @@ async function loadClusterStorageInline(clusterId, clusterName) {
                     <table class="data-table" id="inline-storage-table">
                         <thead>
                             <tr>
-                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 0)">Namespace</th>
-                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 1)">MAPID</th>
-                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 2)">PVC</th>
-                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 3)">PV</th>
-                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 4)">Capacity GB</th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 0)">Namespace <i class="fas fa-sort sort-icon" style="opacity:0.3;"></i></th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 1)">MAPID <i class="fas fa-sort sort-icon" style="opacity:0.3;"></i></th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 2)">PVC <i class="fas fa-sort sort-icon" style="opacity:0.3;"></i></th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 3)">PV <i class="fas fa-sort sort-icon" style="opacity:0.3;"></i></th>
+                                <th class="sortable-header" onclick="sortTable('inline-storage-table', 4)">Capacity GB <i class="fas fa-sort sort-icon" style="opacity:0.3;"></i></th>
                                 <th>Access Modes</th>
                                 <th>StorageClass</th>
                                 <th>PV/PVC Phase</th>

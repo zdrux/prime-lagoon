@@ -26,6 +26,7 @@ EXPOSE 8000
 
 # Set default environment variables
 ENV DATABASE_URL=sqlite:////app/data/ocp_inventory.db
+ENV PYTHONUNBUFFERED=1
 
 # Command to run the application
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

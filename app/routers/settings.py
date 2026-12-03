@@ -247,32 +247,42 @@ def test_ldap(req: LDAPTestRequest, session: Session = Depends(get_session), use
     # Let's refactor authenticate_ldap to accept optional override config.
     # For now, I'll just write the test logic here to keep it simple.
     
-    from ldap3 import Server, Connection, ALL, Tls, NTLM
+    from ldap3 import Server, Connection, NONE, Tls, NTLM
     import ssl
-    
+
+    conn = None
     try:
-        tls = None
-        if req.use_ssl:
-            tls = Tls(validate=ssl.CERT_NONE)
-        server = Server(req.host, port=req.port, use_ssl=req.use_ssl, tls=tls, get_info=ALL)
-        
-        user_str = req.test_username
-        if req.domain_prefix:
-            user_str = f"{req.domain_prefix}\\{req.test_username}"
-            
-        auth_type = req.auth_type
-        
+        tls = Tls(validate=ssl.CERT_NONE) if req.use_ssl else None
+        server = Server(req.host, port=req.port, use_ssl=req.use_ssl, tls=tls, get_info=NONE, connect_timeout=10)
+
+        user_str = req.test_username.strip()
+        prefix = (req.domain_prefix or "").strip()
+        if prefix and "\\" not in user_str and "@" not in user_str and "=" not in user_str:
+            user_str = f"{prefix}\\{user_str}"
+
+        auth_type = (req.auth_type or "SIMPLE").upper()
+        conn_kwargs = {
+            "user": user_str,
+            "password": req.test_password,
+            "receive_timeout": 15,
+            "auto_referrals": False,
+        }
         if auth_type == "NTLM":
-            conn = Connection(server, user=user_str, password=req.test_password, authentication=NTLM)
-        else:
-            conn = Connection(server, user=user_str, password=req.test_password)
-            
+            conn_kwargs["authentication"] = NTLM
+        conn = Connection(server, **conn_kwargs)
+
         if conn.bind():
             return {"ok": True}
         else:
             return {"ok": False, "error": "Invalid test credentials (direct bind)."}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+    finally:
+        if conn is not None:
+            try:
+                conn.unbind()
+            except Exception:
+                pass
 
 # --- License Settings ---
 

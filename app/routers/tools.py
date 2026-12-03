@@ -13,6 +13,7 @@ from app.services.ldap_tools import (
     disconnect_ldap_session,
     get_group_members,
     get_ldap_domain_by_id,
+    get_ldap_tools_timeout_seconds,
     get_session_status,
     get_user_details,
     list_ldap_domains,
@@ -87,7 +88,8 @@ def api_connect_ldap(
     if not payload.username.strip() or not payload.password:
         raise HTTPException(status_code=422, detail="Username and password are required.")
     try:
-        return connect_ldap_session(user.username, domain, payload.username, payload.password)
+        ttl_s = get_ldap_tools_timeout_seconds(session)
+        return connect_ldap_session(user.username, domain, payload.username, payload.password, ttl_seconds=ttl_s)
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:

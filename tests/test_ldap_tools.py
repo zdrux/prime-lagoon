@@ -98,3 +98,44 @@ def test_ldap_tools_domains_and_ephemeral_sessions(tmp_path, monkeypatch):
         ldap_tools.disconnect_ldap_session("tools-admin")
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_seed_primary_session_sliding_ttl_and_configurable_timeouts(tmp_path):
+    from app.dependencies import get_login_session_timeout_seconds
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ldap_timeouts.db'}")
+    SQLModel.metadata.create_all(engine)
+
+    try:
+        with Session(engine) as session:
+            session.add(AppConfig(key="LDAP_HOST", value="ad.example.corp"))
+            session.add(AppConfig(key="LDAP_USER_SEARCH_BASE", value="OU=Users,DC=example,DC=corp"))
+            session.add(AppConfig(key="LDAP_TOOLS_SESSION_TIMEOUT_HOURS", value="12"))
+            session.add(AppConfig(key="LOGIN_SESSION_TIMEOUT_HOURS", value="24"))
+            session.commit()
+
+            assert get_login_session_timeout_seconds(session) == 24 * 3600
+            assert ldap_tools.get_ldap_tools_timeout_seconds(session) == 12 * 3600
+
+            seeded = ldap_tools.seed_primary_ldap_session("alice", "alice", "my-pass", session)
+            assert seeded is True
+
+        st = ldap_tools.get_session_status("alice", "primary")
+        assert st["connected"] is True
+        assert st["bind_user"] == "alice"
+        assert st["search_base"] == "OU=Users,DC=example,DC=corp"
+        assert 12 * 3600 - 10 <= st["expires_in_seconds"] <= 12 * 3600
+
+        # Simulate time passing, then verify sliding TTL refreshes expires_at on active use
+        with ldap_tools._sessions_lock:
+            ldap_tools._ldap_sessions[("alice", "primary")]["expires_at"] -= 3600
+        st_before = ldap_tools.get_session_status("alice", "primary")
+        assert st_before["expires_in_seconds"] < 11 * 3600 + 10
+
+        u, p, base = ldap_tools._get_active_creds("alice", "primary")
+        assert (u, p, base) == ("alice", "my-pass", "OU=Users,DC=example,DC=corp")
+        st_after = ldap_tools.get_session_status("alice", "primary")
+        assert st_after["expires_in_seconds"] > 11 * 3600 + 3500
+    finally:
+        ldap_tools.disconnect_ldap_session("alice")
+        engine.dispose()

@@ -16,9 +16,25 @@ from app.services.auth import get_ldap_config
 
 logger = logging.getLogger(__name__)
 
-LDAP_TOOLS_SESSION_TTL_SECONDS = 30 * 60  # 30 minutes
+DEFAULT_LDAP_TOOLS_TIMEOUT_HOURS = 8
+MIN_LDAP_TOOLS_TIMEOUT_HOURS = 1
+MAX_LDAP_TOOLS_TIMEOUT_HOURS = 72
+LDAP_TOOLS_SESSION_TTL_SECONDS = DEFAULT_LDAP_TOOLS_TIMEOUT_HOURS * 60 * 60  # 8 hours (sliding)
 EXTRA_DOMAINS_CONFIG_KEY = "LDAP_TOOLS_DOMAINS"
 DEFAULT_LDAP_SEARCH_TIMEOUT = 30
+
+
+def get_ldap_tools_timeout_hours(session: Session) -> int:
+    cfg = get_ldap_config(session)
+    try:
+        hours = int(cfg.get("LDAP_TOOLS_SESSION_TIMEOUT_HOURS") or DEFAULT_LDAP_TOOLS_TIMEOUT_HOURS)
+    except (ValueError, TypeError):
+        hours = DEFAULT_LDAP_TOOLS_TIMEOUT_HOURS
+    return max(MIN_LDAP_TOOLS_TIMEOUT_HOURS, min(MAX_LDAP_TOOLS_TIMEOUT_HOURS, hours))
+
+
+def get_ldap_tools_timeout_seconds(session: Session) -> int:
+    return get_ldap_tools_timeout_hours(session) * 3600
 
 # Ephemeral process-local key — vanishes on server restart, never written to disk/DB
 _EPHEMERAL_KEY = secrets.token_bytes(32)
@@ -200,7 +216,13 @@ def _resolve_search_base(server: Server, domain: Dict[str, Any]) -> str:
     return ""
 
 
-def connect_ldap_session(app_username: str, domain: Dict[str, Any], bind_user: str, bind_password: str) -> Dict[str, Any]:
+def connect_ldap_session(
+    app_username: str,
+    domain: Dict[str, Any],
+    bind_user: str,
+    bind_password: str,
+    ttl_seconds: Optional[int] = None,
+) -> Dict[str, Any]:
     need_dsa = not bool((domain.get("search_base") or "").strip())
     server, conn = _open_connection(domain, bind_user, bind_password, need_dsa_info=need_dsa)
     try:
@@ -211,9 +233,10 @@ def connect_ldap_session(app_username: str, domain: Dict[str, Any], bind_user: s
         except Exception:
             pass
 
+    ttl = max(60, int(ttl_seconds or LDAP_TOOLS_SESSION_TTL_SECONDS))
     blob, nonce = _seal(bind_password)
     now = time.time()
-    expires_at = now + LDAP_TOOLS_SESSION_TTL_SECONDS
+    expires_at = now + ttl
     with _sessions_lock:
         _prune_expired_locked(now)
         _ldap_sessions[(app_username.lower(), domain["id"])] = {
@@ -221,6 +244,7 @@ def connect_ldap_session(app_username: str, domain: Dict[str, Any], bind_user: s
             "secret_blob": blob,
             "nonce": nonce,
             "search_base": search_base,
+            "ttl_seconds": ttl,
             "expires_at": expires_at,
         }
     return {
@@ -228,8 +252,41 @@ def connect_ldap_session(app_username: str, domain: Dict[str, Any], bind_user: s
         "domain_id": domain["id"],
         "bind_user": bind_user.strip(),
         "search_base": search_base,
-        "expires_in_seconds": LDAP_TOOLS_SESSION_TTL_SECONDS,
+        "expires_in_seconds": ttl,
     }
+
+
+def seed_primary_ldap_session(
+    app_username: str,
+    bind_user: str,
+    bind_password: str,
+    session: Session,
+) -> bool:
+    """
+    Auto-seed the ephemeral RAM-only 'primary' LDAP Tools session right after
+    a successful /login LDAP bind so the user does not have to re-enter credentials
+    on /tools. Never written to cookies, disk, or SQLite.
+    """
+    if not app_username or not bind_user or not bind_password:
+        return False
+    cfg = get_ldap_config(session)
+    if not (cfg.get("LDAP_HOST") or "").strip():
+        return False
+    ttl = get_ldap_tools_timeout_seconds(session)
+    search_base = (cfg.get("LDAP_USER_SEARCH_BASE") or "").strip()
+    blob, nonce = _seal(bind_password)
+    now = time.time()
+    with _sessions_lock:
+        _prune_expired_locked(now)
+        _ldap_sessions[(app_username.lower(), "primary")] = {
+            "bind_user": bind_user.strip(),
+            "secret_blob": blob,
+            "nonce": nonce,
+            "search_base": search_base,
+            "ttl_seconds": ttl,
+            "expires_at": now + ttl,
+        }
+    return True
 
 
 def get_session_status(app_username: str, domain_id: str) -> Dict[str, Any]:
@@ -266,6 +323,9 @@ def _get_active_creds(app_username: str, domain_id: str) -> tuple[str, str, str]
         rec = _ldap_sessions.get((app_username.lower(), domain_id))
         if not rec:
             raise PermissionError("LDAP session expired or not connected. Please connect first.")
+        # Sliding TTL: keep active sessions alive through the workday
+        ttl = int(rec.get("ttl_seconds") or LDAP_TOOLS_SESSION_TTL_SECONDS)
+        rec["expires_at"] = now + ttl
         return rec["bind_user"], _unseal(rec["secret_blob"], rec["nonce"]), rec.get("search_base") or ""
 
 

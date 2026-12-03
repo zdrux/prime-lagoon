@@ -5,7 +5,12 @@ from sqlmodel import Session, select
 from app.database import get_session
 from app.models import User, AppConfig
 from app.services.auth import authenticate_ldap, authenticate_ldap_with_profile
-from app.dependencies import serializer, is_ldap_enabled
+from app.dependencies import (
+    get_login_session_timeout_seconds,
+    is_ldap_enabled,
+    serializer,
+    timed_serializer,
+)
 import os
 
 router = APIRouter(tags=["auth"])
@@ -45,12 +50,20 @@ def login(
             session.add(db_user)
             session.commit()
             
-        token = serializer.dumps(username)
+        # Auto-seed ephemeral RAM-only LDAP Tools session for Primary domain (never stored in cookie/DB)
+        try:
+            from app.services.ldap_tools import seed_primary_ldap_session
+            seed_primary_ldap_session(username, username, password, session)
+        except Exception:
+            pass
+
+        max_age = get_login_session_timeout_seconds(session)
+        token = timed_serializer.dumps(username)
         response = RedirectResponse(url="/", status_code=303)
         response.set_cookie(
             key="session_id",
             value=token,
-            max_age=SESSION_COOKIE_MAX_AGE_SECONDS,
+            max_age=max_age,
             httponly=True,
         )
         return response
@@ -61,13 +74,20 @@ def login(
 def logout(request: Request):
     token = request.cookies.get("session_id")
     if token:
+        username = None
         try:
-            username = serializer.loads(token)
-            if username:
+            username = timed_serializer.loads(token)
+        except Exception:
+            try:
+                username = serializer.loads(token)
+            except Exception:
+                username = None
+        if username:
+            try:
                 from app.services.ldap_tools import disconnect_ldap_session
                 disconnect_ldap_session(str(username))
-        except Exception:
-            pass
+            except Exception:
+                pass
     response = RedirectResponse(url="/login")
     response.delete_cookie("session_id")
     return response

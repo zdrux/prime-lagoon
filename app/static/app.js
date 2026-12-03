@@ -6745,7 +6745,7 @@ function renderSmTopologyGraph() {
     let curX = 28;
     activeCols.forEach((cIdx, idx) => {
         colX.push(curX);
-        const gap = (cIdx === 3) ? 96 : ((cIdx === 4) ? 52 : colGap);
+        const gap = (cIdx === 1 || cIdx === 3) ? 96 : ((cIdx === 4) ? 52 : colGap);
         curX += colWidths(cIdx) + gap;
     });
     const totalW = curX - colGap + 40;
@@ -7258,8 +7258,12 @@ function applySmLiveMetricsToGraph(ns, data) {
 
     const metricsBySvc = data.services || {};
     st.nodes.forEach(n => {
-        if (n.type !== 'service') return;
-        const shortName = String(n.full || n.label || '').split('.')[0].split(':')[0].trim();
+        const isSvcNode = n.type === 'service';
+        const isGwNode = n.type === 'gateway' && n.id !== 'gw:mesh';
+        if (!isSvcNode && !isGwNode) return;
+        const shortName = isSvcNode
+            ? String(n.full || n.label || '').split('.')[0].split(':')[0].trim()
+            : 'istio-ingressgateway';
         const m = metricsBySvc[shortName];
         if (!m) return;
 
@@ -7361,17 +7365,19 @@ function applySmLiveMetricsToGraph(ns, data) {
         grp.appendChild(txtSub);
         g.appendChild(grp);
 
-        // Shift outgoing egress rail edge so it flows cleanly from the right edge of the flap
-        const railEdge = svg.querySelector(`.sm-svg-edge[data-from="${CSS.escape(n.id)}"][data-to="egress:rail"]`);
-        const railPos = st.pos['egress:rail'];
-        if (railEdge && railPos) {
+        // Shift outgoing edges from this node so they flow cleanly from the right edge of the flap
+        const outEdges = svg.querySelectorAll(`.sm-svg-edge[data-from="${CSS.escape(n.id)}"]`);
+        outEdges.forEach(edgeEl => {
+            const toId = edgeEl.dataset.to;
+            const targetPos = st.pos[toId];
+            if (!targetPos) return;
             const nx1 = p.x + p.w + flapW - 2;
             const ny1 = p.y + p.h / 2;
-            const nx2 = railPos.x;
-            const ny2 = railPos.y + railPos.h / 2;
+            const nx2 = targetPos.x;
+            const ny2 = targetPos.y + targetPos.h / 2;
             const ndx = Math.max(24, (nx2 - nx1) * 0.5);
-            railEdge.setAttribute('d', `M ${nx1} ${ny1} C ${nx1 + ndx} ${ny1}, ${nx2 - ndx} ${ny2}, ${nx2} ${ny2}`);
-        }
+            edgeEl.setAttribute('d', `M ${nx1} ${ny1} C ${nx1 + ndx} ${ny1}, ${nx2 - ndx} ${ny2}, ${nx2} ${ny2}`);
+        });
     });
 
     // Instrument SVG edge links directly with latency (p95 ms) & failure rate (%) pills
@@ -7398,8 +7404,6 @@ function applySmLiveMetricsToGraph(ns, data) {
             const targetNode = nodeById.get(e.to);
             const shortName = targetNode ? String(targetNode.full || targetNode.label || '').split('.')[0].split(':')[0].trim() : '';
             metric = metricsBySvc[shortName] || null;
-        } else if (e.from.startsWith('gw:') && e.from !== 'gw:mesh' && e.to.startsWith('vs:')) {
-            metric = metricsBySvc['istio-ingressgateway'] || null;
         } else if (e.from === 'egress:rail' && e.to.startsWith('se:')) {
             const seNode = nodeById.get(e.to);
             const seFull = String(seNode?.full || '').toLowerCase();

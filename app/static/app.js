@@ -6862,6 +6862,10 @@ function renderSmTopologyGraph() {
     } else if (!_isOssm3) {
         closeSmTracesDrawer();
     }
+    const _tracesDrawer = document.getElementById('sm-traces-drawer');
+    if (_isOssm3 && _tracesDrawer && _tracesDrawer.classList.contains('open') && window._smTracesState.ns !== ns) {
+        openSmTracesDrawer('');
+    }
 
     svg.querySelectorAll('.sm-svg-node').forEach(g => {
         const id = g.dataset.id;

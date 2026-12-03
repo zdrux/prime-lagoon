@@ -4,6 +4,7 @@ Zero manual route/namespace cataloging required across clusters.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -569,15 +570,15 @@ def get_namespace_tempo_traces(
                     target_service = cand
                     break
 
-    query_services = [target_service] if target_service else ns_services[:3]
+    query_services = [target_service] if target_service else ns_services[:12]
     end_us = int(time.time() * 1_000_000)
     start_us = end_us - _LOOKBACK_SECONDS[lb] * 1_000_000
 
     seen_ids = set()
     raw_traces: List[dict] = []
-    per_svc_limit = lim if len(query_services) == 1 else max(6, lim // len(query_services))
+    per_svc_limit = lim if len(query_services) == 1 else max(6, min(12, lim // max(1, min(len(query_services), 4))))
 
-    for qsvc in query_services:
+    def _query_one_svc(qsvc: str) -> List[dict]:
         params: Dict[str, Any] = {
             "service": qsvc,
             "start": start_us,
@@ -586,13 +587,23 @@ def get_namespace_tempo_traces(
         }
         if errors_only:
             params["tags"] = '{"error":"true"}'
-        tdata, tcode = _fetch_jaeger_api(matched_url, "/api/traces", params, matched_headers, timeout=12.0)
+        tdata, tcode = _fetch_jaeger_api(matched_url, "/api/traces", params, matched_headers, timeout=10.0)
         if tcode == 200 and isinstance(tdata, dict):
-            for tr in (tdata.get("data") or []):
-                tid = tr.get("traceID")
-                if tid and tid not in seen_ids:
-                    seen_ids.add(tid)
-                    raw_traces.append(tr)
+            return tdata.get("data") or []
+        return []
+
+    if len(query_services) == 1:
+        batches = [_query_one_svc(query_services[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(6, len(query_services))) as pool:
+            batches = list(pool.map(_query_one_svc, query_services))
+
+    for batch in batches:
+        for tr in batch:
+            tid = tr.get("traceID")
+            if tid and tid not in seen_ids:
+                seen_ids.add(tid)
+                raw_traces.append(tr)
 
     traces = _parse_jaeger_traces(raw_traces)
     if errors_only:

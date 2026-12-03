@@ -6933,6 +6933,10 @@ function highlightSmSvgPath(id) {
         el.classList.toggle('sm-svg-dimmed', !hit);
         if (hit && el.dataset.baseStroke !== '#ef4444') el.setAttribute('stroke', '#38bdf8');
     });
+    document.querySelectorAll('#sm-mesh-svg .sm-edge-metric-pill').forEach(el => {
+        const hit = connected.has(el.dataset.from) && connected.has(el.dataset.to);
+        el.style.opacity = hit ? '1' : '0.18';
+    });
 }
 
 function clearSmSvgHighlight() {
@@ -6941,6 +6945,9 @@ function clearSmSvgHighlight() {
         if (el.classList.contains('sm-svg-edge')) {
             el.setAttribute('stroke', el.dataset.baseStroke || '#475569');
         }
+    });
+    document.querySelectorAll('#sm-mesh-svg .sm-edge-metric-pill').forEach(el => {
+        el.style.opacity = '1';
     });
 }
 
@@ -7316,6 +7323,112 @@ function applySmLiveMetricsToGraph(ns, data) {
         grp.appendChild(rect);
         grp.appendChild(txt);
         g.appendChild(grp);
+    });
+
+    // Instrument SVG edge links directly with latency (p95 ms) & failure rate (%) pills
+    const viewport = document.getElementById('sm-svg-viewport');
+    if (!viewport) return;
+    viewport.querySelectorAll('.sm-edge-metric-pill').forEach(x => x.remove());
+
+    const nsSvg = 'http://www.w3.org/2000/svg';
+    const nodeById = new Map((st.nodes || []).map(n => [n.id, n]));
+    const egressMetrics = data.egress_metrics || {};
+    const outEdgeByHost = new Map();
+    (data.outbound_edges || []).forEach(oe => {
+        const d = String(oe.destination || '').toLowerCase();
+        if (d && !outEdgeByHost.has(d)) outEdgeByHost.set(d, oe);
+    });
+
+    (st.edges || []).forEach(e => {
+        if (e.missing || e.railIn) return;
+        const a = st.pos[e.from], b = st.pos[e.to];
+        if (!a || !b) return;
+
+        let metric = null;
+        if (e.from.startsWith('vs:') && e.to.startsWith('svc:')) {
+            const targetNode = nodeById.get(e.to);
+            const shortName = targetNode ? String(targetNode.full || targetNode.label || '').split('.')[0].split(':')[0].trim() : '';
+            metric = metricsBySvc[shortName] || null;
+        } else if (e.from.startsWith('gw:') && e.from !== 'gw:mesh' && e.to.startsWith('vs:')) {
+            metric = metricsBySvc['istio-ingressgateway'] || null;
+        } else if (e.from === 'egress:rail' && e.to.startsWith('se:')) {
+            const seNode = nodeById.get(e.to);
+            const seFull = String(seNode?.full || '').toLowerCase();
+            for (const [eh, em] of Object.entries(egressMetrics)) {
+                if (seFull.includes(eh)) {
+                    metric = em;
+                    break;
+                }
+            }
+            if (!metric) {
+                for (const [eh, oe] of outEdgeByHost.entries()) {
+                    if (seFull.includes(eh)) {
+                        metric = { p95_ms: null, err5xx_pct: oe.err5xx_pct || 0 };
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!metric) return;
+        const p95 = metric.p95_ms != null ? Math.round(Number(metric.p95_ms)) : null;
+        const errPct = Number(metric.err5xx_pct || 0);
+        if (p95 == null && errPct <= 0) return;
+
+        const hasErr = errPct > 0;
+        const isSlow = !hasErr && p95 != null && p95 >= 500;
+        const label = hasErr
+            ? `${p95 != null ? `${p95}ms · ` : ''}${errPct.toFixed(errPct >= 10 ? 0 : 1)}% err`
+            : `${p95}ms`;
+
+        // Tint the underlying SVG edge path on errors or high latency
+        const edgeEl = viewport.querySelector(`.sm-svg-edge[data-from="${CSS.escape(e.from)}"][data-to="${CSS.escape(e.to)}"]`);
+        if (edgeEl && (hasErr || isSlow)) {
+            const edgeStroke = hasErr ? '#ef4444' : '#f59e0b';
+            edgeEl.setAttribute('stroke', edgeStroke);
+            edgeEl.setAttribute('data-base-stroke', edgeStroke);
+            edgeEl.setAttribute('stroke-width', '2.2');
+        }
+
+        const x1 = a.x + a.w, y1 = a.y + a.h / 2;
+        const x2 = b.x, y2 = b.y + b.h / 2;
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const pillW = Math.max(38, label.length * 5.2 + 12);
+        const pillH = 15;
+
+        const fill = hasErr ? '#3b1117' : (isSlow ? '#2b2111' : '#0f172a');
+        const stroke = hasErr ? '#ef4444' : (isSlow ? '#f59e0b' : '#38bdf8');
+        const fg = hasErr ? '#fca5a5' : (isSlow ? '#fcd34d' : '#7dd3fc');
+
+        const pg = document.createElementNS(nsSvg, 'g');
+        pg.setAttribute('class', 'sm-edge-metric-pill');
+        pg.setAttribute('data-from', e.from);
+        pg.setAttribute('data-to', e.to);
+        pg.setAttribute('style', 'pointer-events:none; transition:opacity 0.15s ease;');
+
+        const prect = document.createElementNS(nsSvg, 'rect');
+        prect.setAttribute('x', String(mx - pillW / 2));
+        prect.setAttribute('y', String(my - pillH / 2));
+        prect.setAttribute('width', String(pillW));
+        prect.setAttribute('height', String(pillH));
+        prect.setAttribute('rx', '7.5');
+        prect.setAttribute('fill', fill);
+        prect.setAttribute('stroke', stroke);
+        prect.setAttribute('stroke-width', '1');
+
+        const ptxt = document.createElementNS(nsSvg, 'text');
+        ptxt.setAttribute('x', String(mx));
+        ptxt.setAttribute('y', String(my + 3));
+        ptxt.setAttribute('text-anchor', 'middle');
+        ptxt.setAttribute('fill', fg);
+        ptxt.setAttribute('font-size', '8.2');
+        ptxt.setAttribute('font-weight', '700');
+        ptxt.textContent = label;
+
+        pg.appendChild(prect);
+        pg.appendChild(ptxt);
+        viewport.appendChild(pg);
     });
 }
 

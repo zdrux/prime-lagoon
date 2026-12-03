@@ -283,24 +283,42 @@ def get_namespace_mesh_metrics(
         if tempo_res.get("available") and traces:
             ns_suffix = f".{ns.lower()}"
             svc_stats: Dict[str, Dict[str, Any]] = {}
+            egress_stats: Dict[str, Dict[str, Any]] = {}
             for tr in traces:
                 seen_in_trace = set()
                 for sp in (tr.get("spans") or []):
                     raw_svc = str(sp.get("service") or "")
-                    if not raw_svc.lower().endswith(ns_suffix):
-                        continue
-                    short_svc = raw_svc.split(".")[0]
-                    if not short_svc:
-                        continue
-                    st = svc_stats.setdefault(short_svc, {"durations": [], "errors": 0, "traces": 0})
-                    st["durations"].append(float(sp.get("duration_ms") or 0.0))
-                    if sp.get("is_error"):
-                        st["errors"] += 1
-                    if short_svc not in seen_in_trace:
-                        seen_in_trace.add(short_svc)
-                        st["traces"] += 1
+                    dur_val = float(sp.get("duration_ms") or 0.0)
+                    is_err = bool(sp.get("is_error"))
+                    if raw_svc.lower().endswith(ns_suffix):
+                        short_svc = raw_svc.split(".")[0]
+                        if short_svc:
+                            st = svc_stats.setdefault(short_svc, {"durations": [], "errors": 0, "traces": 0})
+                            st["durations"].append(dur_val)
+                            if is_err:
+                                st["errors"] += 1
+                            if short_svc not in seen_in_trace:
+                                seen_in_trace.add(short_svc)
+                                st["traces"] += 1
 
-            if svc_stats:
+                    # Capture outbound external host latency/errors from span operation or http.url
+                    op = str(sp.get("operation") or "")
+                    url_tag = str((sp.get("tags") or {}).get("http.url") or "")
+                    ext_host = ""
+                    for cand in (url_tag, op):
+                        m_host = re.search(r"(?:https?://)?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::\d+)?(?:/|$)", cand)
+                        if m_host:
+                            h_cand = m_host.group(1).lower()
+                            if not h_cand.endswith(".svc.cluster.local"):
+                                ext_host = h_cand
+                                break
+                    if ext_host:
+                        est = egress_stats.setdefault(ext_host, {"durations": [], "errors": 0})
+                        est["durations"].append(dur_val)
+                        if is_err:
+                            est["errors"] += 1
+
+            if svc_stats or egress_stats:
                 tempo_services: Dict[str, Dict[str, Any]] = {}
                 for k, st in svc_stats.items():
                     durs = sorted(st["durations"])
@@ -319,11 +337,25 @@ def get_namespace_mesh_metrics(
                         "p95_ms": p95_ms,
                     }
 
+                egress_metrics: Dict[str, Dict[str, Any]] = {}
+                for eh, est in egress_stats.items():
+                    durs = sorted(est["durations"])
+                    p95_idx = min(len(durs) - 1, int(round(0.95 * (len(durs) - 1)))) if durs else 0
+                    total_spans = len(durs)
+                    err_cnt = est["errors"]
+                    egress_metrics[eh] = {
+                        "p95_ms": round(durs[p95_idx], 1) if durs else None,
+                        "err5xx_pct": round((err_cnt / total_spans * 100.0), 1) if total_spans > 0 else 0.0,
+                        "span_count": total_spans,
+                        "error_count": err_cnt,
+                    }
+
                 result["available"] = True
                 result["mode"] = "tempo"
                 result["source"] = f"Tempo ({tempo_res.get('source') or 'auto'})"
                 result["window"] = tempo_lb
                 result["services"] = tempo_services
+                result["egress_metrics"] = egress_metrics
                 return result
     except Exception:
         pass

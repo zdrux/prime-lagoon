@@ -6745,7 +6745,7 @@ function renderSmTopologyGraph() {
     let curX = 28;
     activeCols.forEach((cIdx, idx) => {
         colX.push(curX);
-        const gap = (cIdx === 3 || cIdx === 4) ? 50 : colGap;
+        const gap = (cIdx === 3) ? 96 : ((cIdx === 4) ? 52 : colGap);
         curX += colWidths(cIdx) + gap;
     });
     const totalW = curX - colGap + 40;
@@ -7263,21 +7263,24 @@ function applySmLiveMetricsToGraph(ns, data) {
         const m = metricsBySvc[shortName];
         if (!m) return;
 
-        const p95Str = m.p95_ms != null ? `${Math.round(m.p95_ms)}ms` : '';
-        let pillText = '';
+        const p95Num = m.p95_ms != null ? Math.round(Number(m.p95_ms)) : null;
+        const p95Str = p95Num != null ? `${p95Num}ms` : '-';
+        let topLine = p95Str;
+        let subLine = '';
         let hasErr = false;
+        let isSlow = false;
 
         if (isTempo) {
             const cnt = m.trace_count ?? m.span_count ?? 0;
             const errCnt = m.error_count || 0;
             hasErr = errCnt > 0;
-            pillText = hasErr
-                ? `${cnt} tr · ${errCnt} err`
-                : (p95Str ? `${cnt} tr · p95 ${p95Str}` : `${cnt} traces`);
+            isSlow = !hasErr && p95Num != null && p95Num >= 500;
+            topLine = p95Num != null ? p95Str : `${cnt} tr`;
+            subLine = hasErr ? `${errCnt} err` : `${cnt} tr`;
             n.meta = {
                 ...(n.meta || {}),
                 SampledTraces: `${cnt} trace(s) / ${m.span_count ?? cnt} span(s) in ${data.window || '1h'}`,
-                p95Latency: p95Str || '-',
+                p95Latency: p95Str,
                 Errors: errCnt > 0 ? `${errCnt} error span(s) (${m.err5xx_pct}%)` : '0 errors',
                 MetricsSource: data.source || 'Tempo',
             };
@@ -7285,10 +7288,12 @@ function applySmLiveMetricsToGraph(ns, data) {
             const rpsVal = Number(m.rps || 0);
             const rpsStr = rpsVal >= 10 ? `${rpsVal.toFixed(0)} rps` : (rpsVal >= 0.1 ? `${rpsVal.toFixed(1)} rps` : `${rpsVal.toFixed(2)} rps`);
             hasErr = (m.err5xx_pct || 0) > 0;
-            pillText = hasErr ? `${rpsStr} · 5xx ${m.err5xx_pct.toFixed(1)}%` : (p95Str ? `${rpsStr} · ${p95Str}` : rpsStr);
+            isSlow = !hasErr && p95Num != null && p95Num >= 500;
+            topLine = p95Num != null ? p95Str : rpsStr;
+            subLine = hasErr ? `${m.err5xx_pct.toFixed(1)}% err` : rpsStr;
             n.meta = {
                 ...(n.meta || {}),
-                LiveTraffic: `${rpsStr}${p95Str ? ` · p95 ${p95Str}` : ''}`,
+                LiveTraffic: `${rpsStr}${p95Num != null ? ` · p95 ${p95Str}` : ''}`,
                 Errors: `5xx: ${m.err5xx_pct}% · 4xx: ${m.err4xx_pct}%`,
                 MetricsSource: data.source || 'Thanos',
             };
@@ -7300,33 +7305,73 @@ function applySmLiveMetricsToGraph(ns, data) {
 
         const p = st.pos[n.id];
         if (!p) return;
-        const badgeW = Math.min(p.w - 16, Math.max(76, pillText.length * 5.2 + 14));
-        const bx = p.w - badgeW - 6;
-        const by = p.h - 15;
-        const bg = hasErr ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.2)';
-        const fg = hasErr ? '#fca5a5' : '#7dd3fc';
+
+        // Render a crisp attached right-side telemetry flap flush against the card
+        const flapW = 62;
+        const fx = p.w - 2;
+        const fh = p.h;
+        const r = 8;
+        const flapPath = `M ${fx},1 L ${fx + flapW - r},1 Q ${fx + flapW},1 ${fx + flapW},${1 + r} L ${fx + flapW},${fh - 1 - r} Q ${fx + flapW},${fh - 1} ${fx + flapW - r},${fh - 1} L ${fx},${fh - 1} Z`;
+
+        const fill = hasErr ? '#3b1117' : (isSlow ? '#2b2111' : '#0c233a');
+        const stroke = hasErr ? '#ef4444' : (isSlow ? '#f59e0b' : '#38bdf8');
+        const topFg = hasErr ? '#fca5a5' : (isSlow ? '#fcd34d' : '#f0f9ff');
+        const subFg = hasErr ? '#f87171' : (isSlow ? '#fbbf24' : '#7dd3fc');
 
         const nsSvg = 'http://www.w3.org/2000/svg';
         const grp = document.createElementNS(nsSvg, 'g');
         grp.setAttribute('class', 'sm-live-metric-badge');
-        const rect = document.createElementNS(nsSvg, 'rect');
-        rect.setAttribute('x', String(bx));
-        rect.setAttribute('y', String(by));
-        rect.setAttribute('width', String(badgeW));
-        rect.setAttribute('height', '13');
-        rect.setAttribute('rx', '3');
-        rect.setAttribute('fill', bg);
-        const txt = document.createElementNS(nsSvg, 'text');
-        txt.setAttribute('x', String(bx + badgeW / 2));
-        txt.setAttribute('y', String(by + 9.5));
-        txt.setAttribute('text-anchor', 'middle');
-        txt.setAttribute('fill', fg);
-        txt.setAttribute('font-size', '8');
-        txt.setAttribute('font-weight', '700');
-        txt.textContent = pillText;
-        grp.appendChild(rect);
-        grp.appendChild(txt);
+
+        const pathEl = document.createElementNS(nsSvg, 'path');
+        pathEl.setAttribute('d', flapPath);
+        pathEl.setAttribute('fill', fill);
+        pathEl.setAttribute('stroke', stroke);
+        pathEl.setAttribute('stroke-width', '1.4');
+
+        const divider = document.createElementNS(nsSvg, 'line');
+        divider.setAttribute('x1', String(fx));
+        divider.setAttribute('y1', '4');
+        divider.setAttribute('x2', String(fx));
+        divider.setAttribute('y2', String(fh - 4));
+        divider.setAttribute('stroke', stroke);
+        divider.setAttribute('stroke-opacity', '0.45');
+        divider.setAttribute('stroke-width', '1');
+
+        const txtTop = document.createElementNS(nsSvg, 'text');
+        txtTop.setAttribute('x', String(fx + flapW / 2));
+        txtTop.setAttribute('y', '21');
+        txtTop.setAttribute('text-anchor', 'middle');
+        txtTop.setAttribute('fill', topFg);
+        txtTop.setAttribute('font-size', topLine.length > 6 ? '10' : '11.5');
+        txtTop.setAttribute('font-weight', '700');
+        txtTop.textContent = topLine;
+
+        const txtSub = document.createElementNS(nsSvg, 'text');
+        txtSub.setAttribute('x', String(fx + flapW / 2));
+        txtSub.setAttribute('y', '36');
+        txtSub.setAttribute('text-anchor', 'middle');
+        txtSub.setAttribute('fill', subFg);
+        txtSub.setAttribute('font-size', '9');
+        txtSub.setAttribute('font-weight', '600');
+        txtSub.textContent = subLine;
+
+        grp.appendChild(pathEl);
+        grp.appendChild(divider);
+        grp.appendChild(txtTop);
+        grp.appendChild(txtSub);
         g.appendChild(grp);
+
+        // Shift outgoing egress rail edge so it flows cleanly from the right edge of the flap
+        const railEdge = svg.querySelector(`.sm-svg-edge[data-from="${CSS.escape(n.id)}"][data-to="egress:rail"]`);
+        const railPos = st.pos['egress:rail'];
+        if (railEdge && railPos) {
+            const nx1 = p.x + p.w + flapW - 2;
+            const ny1 = p.y + p.h / 2;
+            const nx2 = railPos.x;
+            const ny2 = railPos.y + railPos.h / 2;
+            const ndx = Math.max(24, (nx2 - nx1) * 0.5);
+            railEdge.setAttribute('d', `M ${nx1} ${ny1} C ${nx1 + ndx} ${ny1}, ${nx2 - ndx} ${ny2}, ${nx2} ${ny2}`);
+        }
     });
 
     // Instrument SVG edge links directly with latency (p95 ms) & failure rate (%) pills

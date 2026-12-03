@@ -6288,6 +6288,8 @@ function renderServiceMesh(meshData) {
 
 async function loadServiceMesh(clusterId) {
     if (!(window.isAdmin || window.isOperator)) return;
+    window._currentServiceMeshClusterId = clusterId;
+    window._smLiveMetricsCache = {};
 
     try {
 
@@ -6419,6 +6421,7 @@ function switchSmSubtab(tabId, btn) {
     } else {
         const insp = document.getElementById('sm-graph-inspector');
         if (insp) insp.style.display = 'none';
+        closeSmTracesDrawer();
     }
 }
 
@@ -6850,6 +6853,15 @@ function renderSmTopologyGraph() {
     window._smGraphState = { scale: initialScale, x: startX, y: 14, dragging: false, sx: 0, sy: 0, nodes, edges, pos, nodeW, nodeH, totalW, canvasH };
     svg.innerHTML = `<g id="sm-svg-viewport" transform="translate(${startX}, 14) scale(${initialScale})">${headerSvg}${boundarySpineSvg}${edgesSvg}${nodesSvg}</g>`;
     updateSmGraphIssuesDropdown(ns, nodes);
+    const _nsMetaNow = ((window._currentServiceMeshData || {}).namespace_meta || {})[ns] || {};
+    const _isOssm3 = _nsMetaNow.control_plane_type === 'Istio v3';
+    const _telCtrl = document.getElementById('sm-graph-telemetry-controls');
+    if (_telCtrl) _telCtrl.style.display = _isOssm3 ? 'inline-flex' : 'none';
+    if (_isOssm3 && document.getElementById('sm-graph-live-metrics')?.checked) {
+        fetchAndApplySmLiveMetrics(ns);
+    } else if (!_isOssm3) {
+        closeSmTracesDrawer();
+    }
 
     svg.querySelectorAll('.sm-svg-node').forEach(g => {
         const id = g.dataset.id;
@@ -7125,15 +7137,355 @@ function showSmGraphInspector(node) {
     if (!el || !node) return;
     const c = _SM_GRAPH_COLORS[node.type] || _SM_GRAPH_COLORS.service;
     const rows = Object.entries(node.meta || {}).map(([k, v]) => `<span style="color:var(--text-secondary);">${_smEsc(k)}</span><span style="word-break:break-word;">${_smEsc(v)}</span>`).join('');
+    const curNs = document.getElementById('sm-graph-ns-select')?.value || '';
+    const isOssm3 = (((window._currentServiceMeshData || {}).namespace_meta || {})[curNs] || {}).control_plane_type === 'Istio v3';
+    const isSvc = node.type === 'service';
+    const isGw = node.type === 'gateway' && node.id !== 'gw:mesh';
+    const svcShort = isSvc
+        ? String(node.full || node.label || '').split('.')[0].split(':')[0].trim()
+        : (isGw ? 'istio-ingressgateway' : '');
+    const safeSvc = svcShort.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const traceBtn = (isOssm3 && (isSvc || isGw))
+        ? `<div style="margin-top:0.65rem; padding-top:0.55rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end;">
+               <button type="button" class="btn btn-secondary btn-sm" style="font-size:0.72rem; padding:0.25rem 0.6rem;" onclick="openSmTracesDrawer('${safeSvc}')">
+                   <i class="fas fa-wave-square" style="color:var(--accent-color); margin-right:4px;"></i> View Tempo Traces &rarr;
+               </button>
+           </div>`
+        : '';
     el.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">
             <strong style="color:${c.stroke}; font-size:0.74rem; letter-spacing:0.06em;">${c.tag}</strong>
             <button type="button" style="background:none; border:0; color:var(--text-secondary); cursor:pointer; font-size:0.95rem;" onclick="document.getElementById('sm-graph-inspector').style.display='none'">&times;</button>
         </div>
         <div style="margin-bottom:0.5rem;"><code style="font-size:0.78rem; word-break:break-all;">${_smEsc(node.full)}</code></div>
-        <div style="display:grid; grid-template-columns:80px 1fr; gap:0.25rem 0.5rem;">${rows}</div>
+        <div style="display:grid; grid-template-columns:88px 1fr; gap:0.25rem 0.5rem;">${rows}</div>
+        ${traceBtn}
     `;
     el.style.display = 'block';
+}
+
+/* === Service Mesh Live Metrics (Thanos / OSSM2 Prometheus) & Tempo Traces === */
+window._smLiveMetricsCache = {};
+window._smTracesState = { ns: '', service: '', lookback: '1h', errorsOnly: false };
+
+async function fetchAndApplySmLiveMetrics(ns) {
+    const cid = window._currentServiceMeshClusterId || window.currentClusterId;
+    if (!cid || !ns) return;
+    const win = document.getElementById('sm-graph-metrics-window')?.value || '15m';
+    const cacheKey = `${cid}:${ns}:${win}`;
+    const ctxEl = document.getElementById('sm-graph-ns-context');
+    const setStatusBadge = (html) => {
+        if (!ctxEl) return;
+        let b = document.getElementById('sm-graph-metrics-status');
+        if (!b) {
+            b = document.createElement('span');
+            b.id = 'sm-graph-metrics-status';
+            ctxEl.appendChild(b);
+        }
+        b.innerHTML = html;
+    };
+
+    const cached = window._smLiveMetricsCache[cacheKey];
+    if (cached && (Date.now() - cached.ts) < 45000) {
+        applySmLiveMetricsToGraph(ns, cached.data);
+        return;
+    }
+
+    setStatusBadge('<span class="badge badge-gray" style="font-size:0.66rem;"><i class="fas fa-circle-notch fa-spin"></i> Metrics...</span>');
+    try {
+        const meshData = window._currentServiceMeshData || {};
+        const nsMeta = (meshData.namespace_meta || {})[ns] || {};
+        const cpObj = (meshData.control_planes || []).find(c => c.name === nsMeta.control_plane) || {};
+        const qs = new URLSearchParams({
+            namespace: ns,
+            window: win,
+            cp_namespace: cpObj.namespace || '',
+            cp_type: nsMeta.control_plane_type || '',
+        });
+        const res = await fetch(`/api/dashboard/${encodeURIComponent(cid)}/servicemesh/metrics?${qs.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        window._smLiveMetricsCache[cacheKey] = { ts: Date.now(), data };
+        // Only apply if user is still viewing the same namespace
+        if (document.getElementById('sm-graph-ns-select')?.value === ns) {
+            applySmLiveMetricsToGraph(ns, data);
+        }
+    } catch (e) {
+        setStatusBadge('');
+    }
+}
+
+function applySmLiveMetricsToGraph(ns, data) {
+    const ctxEl = document.getElementById('sm-graph-ns-context');
+    const setStatusBadge = (html) => {
+        if (!ctxEl) return;
+        let b = document.getElementById('sm-graph-metrics-status');
+        if (!b) {
+            b = document.createElement('span');
+            b.id = 'sm-graph-metrics-status';
+            ctxEl.appendChild(b);
+        }
+        b.innerHTML = html;
+    };
+
+    if (!data || !data.available) {
+        const tip = data?.note || 'No live metrics available';
+        setStatusBadge(`<span class="badge badge-gray" style="font-size:0.66rem;" title="${_smEsc(tip)}">Metrics: Idle</span>`);
+        return;
+    }
+
+    const isTempo = data.mode === 'tempo';
+    const svcCount = Object.keys(data.services || {}).length;
+    setStatusBadge(isTempo
+        ? `<span class="badge badge-blue" style="font-size:0.66rem;" title="Derived from ${_smEsc(data.source || 'Tempo')} (${svcCount} active services)"><i class="fas fa-wave-square" style="margin-right:3px;"></i> Tempo (${_smEsc(data.window || '1h')})</span>`
+        : `<span class="badge badge-green" style="font-size:0.66rem;" title="Source: ${_smEsc(data.source || 'Thanos')} (${svcCount} active services)"><i class="fas fa-wave-square" style="margin-right:3px;"></i> Live (${_smEsc(data.window || '15m')})</span>`
+    );
+
+    const svg = document.getElementById('sm-mesh-svg');
+    const st = window._smGraphState;
+    if (!svg || !st || !st.nodes) return;
+
+    const metricsBySvc = data.services || {};
+    st.nodes.forEach(n => {
+        if (n.type !== 'service') return;
+        const shortName = String(n.full || n.label || '').split('.')[0].split(':')[0].trim();
+        const m = metricsBySvc[shortName];
+        if (!m) return;
+
+        const p95Str = m.p95_ms != null ? `${Math.round(m.p95_ms)}ms` : '';
+        let pillText = '';
+        let hasErr = false;
+
+        if (isTempo) {
+            const cnt = m.trace_count ?? m.span_count ?? 0;
+            const errCnt = m.error_count || 0;
+            hasErr = errCnt > 0;
+            pillText = hasErr
+                ? `${cnt} tr · ${errCnt} err`
+                : (p95Str ? `${cnt} tr · p95 ${p95Str}` : `${cnt} traces`);
+            n.meta = {
+                ...(n.meta || {}),
+                SampledTraces: `${cnt} trace(s) / ${m.span_count ?? cnt} span(s) in ${data.window || '1h'}`,
+                p95Latency: p95Str || '-',
+                Errors: errCnt > 0 ? `${errCnt} error span(s) (${m.err5xx_pct}%)` : '0 errors',
+                MetricsSource: data.source || 'Tempo',
+            };
+        } else {
+            const rpsVal = Number(m.rps || 0);
+            const rpsStr = rpsVal >= 10 ? `${rpsVal.toFixed(0)} rps` : (rpsVal >= 0.1 ? `${rpsVal.toFixed(1)} rps` : `${rpsVal.toFixed(2)} rps`);
+            hasErr = (m.err5xx_pct || 0) > 0;
+            pillText = hasErr ? `${rpsStr} · 5xx ${m.err5xx_pct.toFixed(1)}%` : (p95Str ? `${rpsStr} · ${p95Str}` : rpsStr);
+            n.meta = {
+                ...(n.meta || {}),
+                LiveTraffic: `${rpsStr}${p95Str ? ` · p95 ${p95Str}` : ''}`,
+                Errors: `5xx: ${m.err5xx_pct}% · 4xx: ${m.err4xx_pct}%`,
+                MetricsSource: data.source || 'Thanos',
+            };
+        }
+
+        const g = svg.querySelector(`.sm-svg-node[data-id="${CSS.escape(n.id)}"]`);
+        if (!g) return;
+        g.querySelectorAll('.sm-live-metric-badge').forEach(x => x.remove());
+
+        const p = st.pos[n.id];
+        if (!p) return;
+        const badgeW = Math.min(p.w - 16, Math.max(76, pillText.length * 5.2 + 14));
+        const bx = p.w - badgeW - 6;
+        const by = p.h - 15;
+        const bg = hasErr ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.2)';
+        const fg = hasErr ? '#fca5a5' : '#7dd3fc';
+
+        const nsSvg = 'http://www.w3.org/2000/svg';
+        const grp = document.createElementNS(nsSvg, 'g');
+        grp.setAttribute('class', 'sm-live-metric-badge');
+        const rect = document.createElementNS(nsSvg, 'rect');
+        rect.setAttribute('x', String(bx));
+        rect.setAttribute('y', String(by));
+        rect.setAttribute('width', String(badgeW));
+        rect.setAttribute('height', '13');
+        rect.setAttribute('rx', '3');
+        rect.setAttribute('fill', bg);
+        const txt = document.createElementNS(nsSvg, 'text');
+        txt.setAttribute('x', String(bx + badgeW / 2));
+        txt.setAttribute('y', String(by + 9.5));
+        txt.setAttribute('text-anchor', 'middle');
+        txt.setAttribute('fill', fg);
+        txt.setAttribute('font-size', '8');
+        txt.setAttribute('font-weight', '700');
+        txt.textContent = pillText;
+        grp.appendChild(rect);
+        grp.appendChild(txt);
+        g.appendChild(grp);
+    });
+}
+
+function openSmTracesDrawer(serviceName = '') {
+    const ns = document.getElementById('sm-graph-ns-select')?.value || '';
+    if (!ns) return;
+    window._smTracesState.ns = ns;
+    window._smTracesState.service = serviceName || '';
+    const drawer = document.getElementById('sm-traces-drawer');
+    if (!drawer) return;
+    try {
+        const savedW = Number(localStorage.getItem('ocp_sm_traces_width'));
+        if (savedW >= 520 && savedW <= window.innerWidth * 0.94) {
+            drawer.style.width = `${savedW}px`;
+        }
+    } catch (_) {}
+    initSmTracesResizer();
+    drawer.classList.add('open');
+    const titleEl = document.getElementById('sm-traces-title');
+    if (titleEl) titleEl.textContent = `Tempo Traces — ${ns}`;
+    loadSmTraces(true);
+}
+
+function initSmTracesResizer() {
+    const handle = document.getElementById('sm-traces-resizer');
+    const drawer = document.getElementById('sm-traces-drawer');
+    if (!handle || !drawer || handle.dataset.bound) return;
+    handle.dataset.bound = '1';
+    let resizing = false;
+
+    handle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        resizing = true;
+        handle.classList.add('dragging');
+        document.body.style.cursor = 'ew-resize';
+        document.body.style.userSelect = 'none';
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!resizing) return;
+        const maxW = Math.round(window.innerWidth * 0.94);
+        const nextW = Math.max(520, Math.min(maxW, Math.round(window.innerWidth - e.clientX)));
+        drawer.style.width = `${nextW}px`;
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (!resizing) return;
+        resizing = false;
+        handle.classList.remove('dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        try {
+            localStorage.setItem('ocp_sm_traces_width', String(parseInt(drawer.style.width, 10) || 820));
+        } catch (_) {}
+    });
+}
+
+function closeSmTracesDrawer() {
+    const drawer = document.getElementById('sm-traces-drawer');
+    if (drawer) drawer.classList.remove('open');
+}
+
+function toggleSmTraceCard(cardEl) {
+    if (cardEl) cardEl.classList.toggle('expanded');
+}
+
+async function loadSmTraces(initialOpen = false) {
+    const cid = window._currentServiceMeshClusterId || window.currentClusterId;
+    const ns = window._smTracesState.ns || document.getElementById('sm-graph-ns-select')?.value || '';
+    const body = document.getElementById('sm-traces-body');
+    const srcEl = document.getElementById('sm-traces-source');
+    const svcSel = document.getElementById('sm-traces-service-select');
+    const lbSel = document.getElementById('sm-traces-lookback');
+    const errChk = document.getElementById('sm-traces-errors-only');
+    if (!cid || !ns || !body) return;
+
+    const svc = initialOpen ? (window._smTracesState.service || '') : (svcSel?.value || '');
+    const lookback = lbSel?.value || '1h';
+    const errorsOnly = Boolean(errChk?.checked);
+
+    body.innerHTML = '<div style="text-align:center; padding:2.5rem; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin fa-lg" style="color:var(--accent-color);"></i><div style="margin-top:0.65rem; font-size:0.82rem;">Querying Tempo traces...</div></div>';
+
+    try {
+        const qs = new URLSearchParams({
+            namespace: ns,
+            lookback,
+            limit: '25',
+            errors_only: errorsOnly ? 'true' : 'false',
+        });
+        if (svc) qs.set('service', svc);
+
+        const res = await fetch(`/api/dashboard/${encodeURIComponent(cid)}/servicemesh/traces?${qs.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        if (srcEl) {
+            srcEl.innerHTML = data.source
+                ? `<span class="badge badge-blue" style="font-size:0.66rem;">${_smEsc(data.source)}</span>`
+                : '';
+        }
+
+        if (svcSel && Array.isArray(data.services)) {
+            const curVal = data.selected_service || svc || '';
+            svcSel.innerHTML = `<option value="">All Services (${data.services.length})</option>` +
+                data.services.map(s => `<option value="${_smEsc(s)}" ${s === curVal ? 'selected' : ''}>${_smEsc(s)}</option>`).join('');
+        }
+
+        const traces = data.traces || [];
+        if (!traces.length) {
+            body.innerHTML = `<div style="text-align:center; padding:2.5rem 1rem; color:var(--text-secondary); font-size:0.82rem;">
+                <i class="fas fa-wave-square" style="font-size:1.5rem; opacity:0.4; margin-bottom:0.5rem; display:block;"></i>
+                ${_smEsc(data.note || 'No traces found.')}
+            </div>`;
+            return;
+        }
+
+        const svcPalette = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#818cf8', '#ec4899', '#14b8a6'];
+        const colorForSvc = (svcList, name) => {
+            const idx = Math.max(0, svcList.indexOf(name));
+            return svcPalette[idx % svcPalette.length];
+        };
+
+        body.innerHTML = traces.map((tr, tIdx) => {
+            const totalMs = Math.max(0.1, Number(tr.duration_ms) || 0.1);
+            const tsStr = tr.start_time_ms ? new Date(tr.start_time_ms).toLocaleTimeString() : '-';
+            const spansHtml = (tr.spans || []).map(sp => {
+                const leftPct = Math.min(98, Math.max(0, (sp.start_offset_ms / totalMs) * 100));
+                const widthPct = Math.min(100 - leftPct, Math.max(1.2, (sp.duration_ms / totalMs) * 100));
+                const barColor = sp.is_error ? '#ef4444' : colorForSvc(tr.services || [], sp.service);
+                const statusBadge = sp.status_code
+                    ? `<span style="font-size:0.65rem; padding:0 4px; border-radius:3px; margin-left:4px; background:${sp.is_error ? 'rgba(239,68,68,0.22)' : 'rgba(148,163,184,0.16)'}; color:${sp.is_error ? '#f87171' : '#cbd5e1'};">${_smEsc(sp.status_code)}</span>`
+                    : '';
+                const flags = sp.tags?.response_flags && sp.tags.response_flags !== '-' ? ` [${sp.tags.response_flags}]` : '';
+                return `
+                    <div class="sm-span-row" title="${_smEsc(`${sp.service} · ${sp.operation}${flags} (${sp.duration_ms}ms)`)}">
+                        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                            <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${barColor}; margin-right:5px;"></span>
+                            <strong style="color:var(--text-primary);">${_smEsc(sp.service.split('.')[0])}</strong>
+                            <span style="color:var(--text-secondary);"> ${_smEsc(sp.operation)}</span>${statusBadge}
+                        </div>
+                        <div class="sm-span-track">
+                            <div class="sm-span-bar" style="left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%; background:${barColor};"></div>
+                        </div>
+                        <div style="text-align:right; font-family:monospace; color:${sp.is_error ? '#f87171' : 'var(--text-secondary)'};">${sp.duration_ms}ms</div>
+                    </div>`;
+            }).join('');
+
+            return `
+                <div class="sm-trace-card ${tr.has_error ? 'has-error' : ''} ${tIdx === 0 ? 'expanded' : ''}">
+                    <div class="sm-trace-summary" onclick="toggleSmTraceCard(this.parentElement)">
+                        <div style="min-width:0;">
+                            <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+                                <strong style="font-size:0.8rem; color:var(--text-primary);">${_smEsc(tr.root_service)}</strong>
+                                <code style="font-size:0.72rem; color:var(--accent-color); overflow-wrap:anywhere;">${_smEsc(tr.root_operation)}</code>
+                                ${tr.has_error ? `<span class="badge badge-red" style="font-size:0.62rem; white-space:nowrap;">${tr.error_count} ERR</span>` : ''}
+                            </div>
+                            <div style="font-size:0.7rem; color:var(--text-secondary); margin-top:2px;">
+                                ${tsStr} · ${tr.span_count} spans · ${(tr.services || []).length} services · <span style="font-family:monospace; opacity:0.8;">${_smEsc(tr.trace_id.slice(0, 12))}</span>
+                            </div>
+                        </div>
+                        <div style="flex-shrink:0; text-align:right;">
+                            <span class="badge ${tr.duration_ms >= 1000 ? 'badge-orange' : 'badge-blue'}" style="font-family:monospace; font-size:0.72rem;">${tr.duration_ms}ms</span>
+                        </div>
+                    </div>
+                    <div class="sm-trace-waterfall">${spansHtml}</div>
+                </div>`;
+        }).join('');
+    } catch (e) {
+        body.innerHTML = `<div style="padding:1.5rem; color:var(--danger-color); font-size:0.82rem;"><i class="fas fa-exclamation-triangle"></i> Failed to load traces: ${_smEsc(e.message)}</div>`;
+    }
 }
 
 window._smFilters = { cp: '', configuredOnly: false, driftedOnly: false, query: '' };
@@ -7492,6 +7844,19 @@ function renderServiceMeshPage(clusterData, meshData) {
                         <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.78rem; color:var(--text-secondary); cursor:pointer;">
                             <input type="checkbox" id="sm-graph-include-egress" checked onchange="renderSmTopologyGraph()"> External Egress
                         </label>
+                        <span id="sm-graph-telemetry-controls" style="display:none; align-items:center; gap:0.5rem;">
+                            <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.78rem; color:var(--text-secondary); cursor:pointer;">
+                                <input type="checkbox" id="sm-graph-live-metrics" checked onchange="renderSmTopologyGraph()"> Live Metrics
+                            </label>
+                            <select id="sm-graph-metrics-window" class="form-input" style="width:auto; padding:0.2rem 0.45rem; font-size:0.74rem;" onchange="renderSmTopologyGraph()" title="Live metrics lookback window">
+                                <option value="5m">5m</option>
+                                <option value="15m" selected>15m</option>
+                                <option value="1h">1h</option>
+                            </select>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.24rem 0.6rem; font-size:0.76rem;" onclick="openSmTracesDrawer()" title="Inspect Tempo traces for this OSSM 3 namespace">
+                                <i class="fas fa-wave-square" style="color:var(--accent-color);"></i> Traces
+                            </button>
+                        </span>
                         <div id="sm-graph-ns-context" style="display:inline-flex; align-items:center; gap:0.35rem; flex-wrap:wrap;"></div>
                     </div>
                     <div style="display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;">
@@ -7516,6 +7881,35 @@ function renderServiceMeshPage(clusterData, meshData) {
                 <div class="sm-graph-wrap" id="sm-graph-wrap">
                     <svg id="sm-mesh-svg" width="100%" height="100%"></svg>
                     <div class="sm-graph-inspector" id="sm-graph-inspector"></div>
+                </div>
+                <div class="sm-traces-drawer" id="sm-traces-drawer">
+                    <div class="sm-traces-resizer" id="sm-traces-resizer" title="Drag to resize"></div>
+                    <div class="sm-traces-header">
+                        <div style="display:flex; align-items:center; gap:0.55rem;">
+                            <i class="fas fa-wave-square" style="color:var(--accent-color);"></i>
+                            <strong id="sm-traces-title" style="font-size:0.9rem;">Tempo Traces</strong>
+                            <span id="sm-traces-source"></span>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.2rem 0.55rem;" onclick="closeSmTracesDrawer()">&times;</button>
+                    </div>
+                    <div class="sm-traces-filters">
+                        <select id="sm-traces-service-select" class="form-input" style="flex:1; min-width:190px; padding:0.28rem 0.5rem; font-size:0.78rem;" onchange="loadSmTraces(false)">
+                            <option value="">All Services</option>
+                        </select>
+                        <select id="sm-traces-lookback" class="form-input" style="width:auto; padding:0.28rem 0.5rem; font-size:0.78rem;" onchange="loadSmTraces(false)">
+                            <option value="15m">Last 15m</option>
+                            <option value="1h" selected>Last 1h</option>
+                            <option value="6h">Last 6h</option>
+                            <option value="24h">Last 24h</option>
+                        </select>
+                        <label style="display:inline-flex; align-items:center; gap:0.3rem; font-size:0.76rem; color:var(--text-secondary); cursor:pointer;">
+                            <input type="checkbox" id="sm-traces-errors-only" onchange="loadSmTraces(false)"> Errors Only
+                        </label>
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.24rem 0.55rem; font-size:0.76rem;" onclick="loadSmTraces(false)" title="Refresh traces">
+                            <i class="fas fa-rotate-right"></i>
+                        </button>
+                    </div>
+                    <div class="sm-traces-body" id="sm-traces-body"></div>
                 </div>
             </div>
         </div>

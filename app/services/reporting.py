@@ -426,6 +426,14 @@ def execute_report_run(run_id: int) -> None:
                 finally:
                     cluster_run.completed_at = datetime.now(timezone.utc)
                     session.add(cluster_run)
+                    progress_summary = _summarize(all_rows)
+                    progress_summary.update({
+                        "cluster_count": len(cluster_runs),
+                        "completed_clusters": completed_clusters,
+                        "failed_clusters": failed_clusters,
+                    })
+                    run.summary_json = json.dumps(progress_summary)
+                    session.add(run)
                     session.commit()
 
             summary = _summarize(all_rows)

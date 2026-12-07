@@ -576,6 +576,14 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 }
 
+.btn:disabled,
+.btn[disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none !important;
+    filter: grayscale(20%);
+}
+
 
 
 .btn-primary {
@@ -588,7 +596,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
 
     background: var(--accent-hover);
 
@@ -610,7 +618,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 
 
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
 
     background: rgba(239, 68, 68, 0.2);
 
@@ -624,7 +632,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     border: 1px solid var(--border-color);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
     background: #334155;
     border-color: #475569;
     transform: translateY(-1px);
@@ -636,7 +644,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     border: 1px solid transparent;
 }
 
-.btn-ghost:hover {
+.btn-ghost:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.06);
     color: var(--text-primary);
 }

@@ -313,6 +313,7 @@
     let activeResultRows = [];
     let resultPage = 1;
     let runPollTimer = null;
+    let runsListPollTimer = null;
     const RESULT_PAGE_SIZE = 100;
 
     function escapeHtml(value) {
@@ -332,7 +333,10 @@
         return 'finding-review';
     }
     function statusBadge(status) {
-        const color = status === 'COMPLETED' ? 'badge-green' : (status === 'FAILED' ? 'badge-red' : 'badge-blue');
+        if (status === 'QUEUED' || status === 'RUNNING') {
+            return `<span class="badge badge-blue"><i class="fas fa-circle-notch fa-spin" style="margin-right:5px;"></i>${escapeHtml(status)}</span>`;
+        }
+        const color = status === 'COMPLETED' ? 'badge-green' : (status === 'PARTIAL' ? 'badge-orange' : (status === 'FAILED' ? 'badge-red' : 'badge-blue'));
         return `<span class="badge ${color}">${escapeHtml(status)}</span>`;
     }
 
@@ -448,11 +452,20 @@
         showReportRun(data.id);
     }
 
+    function scheduleRunsListPoll() {
+        if (runsListPollTimer) { clearTimeout(runsListPollTimer); runsListPollTimer = null; }
+        const hasInFlight = reportRuns.some(r => ['QUEUED', 'RUNNING'].includes(r.status));
+        if (hasInFlight && !activeRunId) {
+            runsListPollTimer = setTimeout(() => { refreshRunsOnly(); }, 2500);
+        }
+    }
+
     function renderRuns() {
         const tbody = document.getElementById('recent-runs-tbody');
         if (!tbody) return;
         if (!reportRuns.length) {
             tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">No reports have been run yet.</td></tr>';
+            scheduleRunsListPoll();
             return;
         }
         tbody.innerHTML = reportRuns.map(run => `
@@ -466,6 +479,7 @@
                 <td>${statusBadge(run.status)}</td>
                 <td style="text-align:right;"><span class="btn-icon" title="Open results"><i class="fas fa-chevron-right"></i></span></td>
             </tr>`).join('');
+        scheduleRunsListPoll();
     }
 
     function closeReportResults(pushHistory = true) {
@@ -477,6 +491,7 @@
         if (pushHistory && window.location.search.includes('run=')) {
             window.history.pushState({ view: 'reports-hub' }, '', '/reports');
         }
+        refreshRunsOnly();
     }
 
     function defaultConfig() {
@@ -623,12 +638,29 @@
         if (!confirm('Archive this report template? Historical runs will be retained.')) return;
         const res = await fetch(`/api/reporting/templates/${id}`, {method:'DELETE'}); if (!res.ok) { alert('Unable to archive template.'); return; } await loadReportData();
     }
+    let _rbacLaunching = false;
     async function launchReport() {
+        if (_rbacLaunching) return;
         if (!validateReportStep(3)) return;
-        const payload = {template_id:Number(document.getElementById('report-template-id').value)||null,name:document.getElementById('report-name').value.trim(),report_type:'rbac_access_membership',config:collectWizardConfig(),cluster_ids:selectedClusterIds()};
-        const res = await fetch('/api/reporting/runs', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-        const data = await res.json(); if (!res.ok) { alert(data.detail || 'Unable to start report.'); return; }
-        closeReportWizard(); await loadReportData(); showReportRun(data.id);
+        const btn = document.getElementById('wizard-run');
+        const originalHtml = btn ? btn.innerHTML : '';
+        _rbacLaunching = true;
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Running...';
+        }
+        try {
+            const payload = {template_id:Number(document.getElementById('report-template-id').value)||null,name:document.getElementById('report-name').value.trim(),report_type:'rbac_access_membership',config:collectWizardConfig(),cluster_ids:selectedClusterIds()};
+            const res = await fetch('/api/reporting/runs', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+            const data = await res.json(); if (!res.ok) { alert(data.detail || 'Unable to start report.'); return; }
+            closeReportWizard(); await loadReportData(); showReportRun(data.id);
+        } finally {
+            _rbacLaunching = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = originalHtml;
+            }
+        }
     }
 
     async function showReportRun(id, pushHistory = true) {
@@ -641,6 +673,7 @@
             }
         }
         if (runPollTimer) clearTimeout(runPollTimer);
+        if (runsListPollTimer) { clearTimeout(runsListPollTimer); runsListPollTimer = null; }
         const [runRes, resultRes] = await Promise.all([fetch(`/api/reporting/runs/${id}`), fetch(`/api/reporting/runs/${id}/results`)]);
         if (!runRes.ok || !resultRes.ok) { alert('Unable to load report run.'); return; }
         activeRun = await runRes.json(); activeResultRows = await resultRes.json();
@@ -649,7 +682,9 @@
         if (hub) hub.style.display = 'none';
         document.getElementById('report-results-card').style.display = 'block';
         document.getElementById('result-title').innerText = activeRun.template_name;
-        document.getElementById('result-meta').innerText = `${activeRun.status} · requested by ${activeRun.requested_by} · ${formatDate(activeRun.created_at)}`;
+        const clusterCount = activeRun.summary?.cluster_count ?? activeRun.cluster_ids?.length ?? activeRun.clusters?.length ?? 0;
+        const clusterLabel = clusterCount > 0 ? ` · ${clusterCount} ${clusterCount === 1 ? 'cluster' : 'clusters'}` : '';
+        document.getElementById('result-meta').innerText = `${activeRun.status}${clusterLabel} · requested by ${activeRun.requested_by} · ${formatDate(activeRun.created_at)}`;
         const progress = document.getElementById('run-progress');
         if (['QUEUED','RUNNING'].includes(activeRun.status)) {
             const completed = activeRun.clusters.filter(c => ['COMPLETED','FAILED'].includes(c.status)).length;
@@ -735,7 +770,7 @@
             const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
             resultPage = Math.max(1, Math.min(resultPage, totalPages));
             if (!rows.length) {
-                body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">No namespace CPU records found for this report scope.</td></tr>`;
+                body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">${['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : 'No namespace CPU records found for this report scope.'}</td></tr>`;
                 pagination.style.display = 'none';
                 return;
             }
@@ -1138,16 +1173,33 @@
         scheduleSaveNsCpuFieldPrefs();
     }
 
+    let _nsCpuLaunching = false;
+
+    function resetNsCpuModalFooter() {
+        const cancelBtn = document.getElementById('nscpu-cancel-btn');
+        const launchBtn = document.getElementById('nscpu-launch-btn');
+        const closeBtn = document.getElementById('nscpu-close-btn');
+        if (cancelBtn) cancelBtn.style.display = '';
+        if (launchBtn) {
+            launchBtn.style.display = '';
+            launchBtn.disabled = false;
+            launchBtn.innerHTML = '<i class="fas fa-play"></i> Run Report';
+        }
+        if (closeBtn) closeBtn.style.display = 'none';
+    }
+
     async function openNamespaceCpuRunModal() {
         const modal = document.getElementById('nscpu-quick-run-modal');
         if (!modal) return;
+        modal.classList.add('open');
+        if (_nsCpuLaunching) return;
+        resetNsCpuModalFooter();
         _nsCpuFilters.env.clear();
         _nsCpuFilters.dc.clear();
         modal.querySelectorAll('.nscpu-filter-btn').forEach(b => b.classList.remove('active'));
-        modal.classList.add('open');
         const listEl = document.getElementById('nscpu-cluster-list');
         listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin"></i> Loading Thanos-enabled clusters...</div>';
-        document.getElementById('nscpu-run-status').textContent = '';
+        document.getElementById('nscpu-run-status').innerHTML = '';
         try {
             const [res, prefsRes] = await Promise.all([
                 fetch('/api/reporting/namespace-cpu/clusters'),
@@ -1175,40 +1227,23 @@
         if (modal) modal.classList.remove('open');
     }
     async function executeNamespaceCpuQuickRun() {
+        if (_nsCpuLaunching) return;
         const ids = Array.from(document.querySelectorAll('.nscpu-cluster-cb:checked')).map(cb => Number(cb.value));
         const start = document.getElementById('nscpu-start-date').value;
         const end = document.getElementById('nscpu-end-date').value;
         const { fields: selectedFields, order: fieldOrder } = getNsCpuFieldState();
         if (!ids.length) { alert('Select at least one cluster.'); return; }
         if (!start || !end) { alert('Select a start and end date.'); return; }
-        const btn = document.getElementById('nscpu-launch-btn');
+        const cancelBtn = document.getElementById('nscpu-cancel-btn');
+        const launchBtn = document.getElementById('nscpu-launch-btn');
+        const closeBtn = document.getElementById('nscpu-close-btn');
         const statusEl = document.getElementById('nscpu-run-status');
-        btn.disabled = true;
-        let completed = 0, failed = 0;
-        for (let i = 0; i < ids.length; i++) {
-            const cid = ids[i];
-            const cname = (_nsCpuClusters.find(c => c.id === cid) || {}).name || `Cluster ${cid}`;
-            statusEl.innerHTML = `<i class="fas fa-circle-notch fa-spin" style="color:var(--accent-color); margin-right:6px;"></i> Collecting ${escapeHtml(cname)} (${i + 1}/${ids.length})...`;
-            try {
-                const startRes = await fetch(`/api/reporting/namespace-cpu/run-now/${cid}?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`, { method: 'POST' });
-                if (!startRes.ok) { failed++; continue; }
-                for (let tries = 0; tries < 90; tries++) {
-                    await new Promise(r => setTimeout(r, 1200));
-                    const pollRes = await fetch(`/api/reporting/namespace-cpu/run-now/${cid}?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
-                    if (!pollRes.ok) break;
-                    const st = await pollRes.json();
-                    if (st.status !== 'Running') {
-                        if (st.status === 'Failed') failed++; else completed++;
-                        break;
-                    }
-                }
-            } catch (_) {
-                failed++;
-            }
-        }
-        let recordedRunId = null;
+        _nsCpuLaunching = true;
+        launchBtn.disabled = true;
+        launchBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Starting...';
+        statusEl.innerHTML = '';
         try {
-            const recRes = await fetch('/api/reporting/namespace-cpu/record-run', {
+            const res = await fetch('/api/reporting/namespace-cpu/runs', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1216,23 +1251,33 @@
                     start,
                     end,
                     fields: selectedFields,
-                    field_order: fieldOrder,
-                    completed_clusters: completed,
-                    failed_clusters: failed,
-                    row_count: completed
+                    field_order: fieldOrder
                 })
             });
-            if (recRes.ok) {
-                const recData = await recRes.json();
-                recordedRunId = recData.id || null;
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                statusEl.innerHTML = `<div style="color:var(--danger-color);">${escapeHtml(data.detail || 'Unable to start report.')}</div>`;
+                launchBtn.disabled = false;
+                launchBtn.innerHTML = '<i class="fas fa-play"></i> Run Report';
+                return;
             }
-        } catch (_) {}
-        btn.disabled = false;
-        closeNamespaceCpuRunModal();
-        if (recordedRunId) {
-            window.location.href = `/reports?run=${encodeURIComponent(recordedRunId)}`;
-        } else {
-            window.location.href = '/reports';
+            if (cancelBtn) cancelBtn.style.display = 'none';
+            launchBtn.style.display = 'none';
+            if (closeBtn) closeBtn.style.display = '';
+            const countLabel = `${ids.length} ${ids.length === 1 ? 'cluster' : 'clusters'}`;
+            statusEl.innerHTML = `
+                <div class="report-note" style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                    <span><i class="fas fa-circle-notch fa-spin" style="color:var(--accent-color); margin-right:6px;"></i>
+                    Report started in the background for <strong>${countLabel}</strong>. It is safe to close this dialog or navigate away from the page — it will run to completion on the server and appear on Recent Runs.</span>
+                    <a href="/reports?run=${encodeURIComponent(data.id)}" class="btn btn-secondary btn-sm" style="white-space:nowrap;">View Progress</a>
+                </div>`;
+            refreshRunsOnly();
+        } catch (err) {
+            statusEl.innerHTML = `<div style="color:var(--danger-color);">${escapeHtml(err.message || 'Unable to start report.')}</div>`;
+            launchBtn.disabled = false;
+            launchBtn.innerHTML = '<i class="fas fa-play"></i> Run Report';
+        } finally {
+            _nsCpuLaunching = false;
         }
     }
 </script>
@@ -1309,8 +1354,9 @@
             <div id="nscpu-run-status" style="font-size:0.82rem; color:var(--text-secondary); margin-top:0.65rem; min-height:1.1rem;"></div>
         </div>
         <div class="modal-footer" style="padding:0.9rem 0 0; margin-top:0.5rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
-            <button type="button" class="btn btn-secondary" onclick="closeNamespaceCpuRunModal()">Cancel</button>
+            <button type="button" class="btn btn-secondary" id="nscpu-cancel-btn" onclick="closeNamespaceCpuRunModal()">Cancel</button>
             <button type="button" class="btn btn-primary" id="nscpu-launch-btn" onclick="executeNamespaceCpuQuickRun()"><i class="fas fa-play"></i> Run Report</button>
+            <button type="button" class="btn btn-primary" id="nscpu-close-btn" onclick="closeNamespaceCpuRunModal()" style="display:none;">Close</button>
         </div>
     </div>
 </div>

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from threading import Lock
 from typing import Annotated
@@ -12,9 +13,9 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, text, tuple_
 from sqlmodel import Session, select
 
-from app.database import get_session
+from app.database import engine, get_session
 from app.dependencies import get_current_user, operator_allowed
-from app.models import AppConfig, Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, ReportRun, User, utc_now
+from app.models import AppConfig, Cluster, MapIdAppMapping, NamespaceCPUCollection, NamespaceCPUDaily, ReportRun, ReportRunCluster, User, utc_now
 from app.services.namespace_cpu import CollectionResult, MEMORY_QUERIES, QUOTA_QUERY, USAGE_QUERY, collect_day, eastern_today, report_hours, retention_start
 from app.services.page_access import require_page_access, require_page_edit_access
 
@@ -56,6 +57,7 @@ DEFAULT_FIELDS = tuple(field for field in REPORT_FIELDS
 
 manual_runs: dict[tuple[int, date, date], dict] = {}
 manual_runs_lock = Lock()
+_nscpu_report_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ocp-nscpu-report")
 
 
 def run_collection(cluster_id: int, start: date, end: date, state: dict):
@@ -720,6 +722,194 @@ def update_namespace_cpu_field_preferences(
 ):
     require_page_access("reports", user, session)
     return _save_user_field_prefs(session, user, payload.fields, payload.order)
+
+
+class NamespaceCpuRunCreatePayload(BaseModel):
+    cluster_ids: list[int]
+    start: date
+    end: date
+    fields: list[str] | None = None
+    field_order: list[str] | None = None
+
+
+def _count_namespace_cpu_rows(session: Session, start_d: date, end_d: date, cluster_ids: list[int]) -> int:
+    stmt = select(func.count()).select_from(NamespaceCPUDaily).where(
+        NamespaceCPUDaily.eastern_day == True,
+        NamespaceCPUDaily.day.between(start_d, end_d),
+    )
+    if cluster_ids:
+        stmt = stmt.where(NamespaceCPUDaily.cluster_id.in_(cluster_ids))
+    return int(session.exec(stmt).one() or 0)
+
+
+def _execute_namespace_cpu_run(run_id: int) -> None:
+    with Session(engine) as session:
+        run = session.get(ReportRun, run_id)
+        if not run:
+            return
+        run.status = "RUNNING"
+        run.started_at = utc_now()
+        session.add(run)
+        session.commit()
+
+        try:
+            cfg = json.loads(run.config_json or "{}")
+            start_d = date.fromisoformat(cfg["start"])
+            end_d = date.fromisoformat(cfg["end"])
+            total_days = (end_d - start_d).days + 1
+            cluster_runs = session.exec(
+                select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.id)
+            ).all()
+            cluster_ids = [cr.cluster_id for cr in cluster_runs]
+            completed_clusters = 0
+            failed_clusters = 0
+
+            for cluster_run in cluster_runs:
+                cluster_run.status = "RUNNING"
+                cluster_run.started_at = utc_now()
+                session.add(cluster_run)
+                session.commit()
+
+                failures = []
+                collected_days = []
+                try:
+                    for offset in range(total_days):
+                        day = start_d + timedelta(days=offset)
+                        try:
+                            result = collect_day(cluster_run.cluster_id, day, manual=True)
+                        except Exception:
+                            logger.exception(
+                                "Namespace CPU report run %s failed for cluster %s on %s",
+                                run.id, cluster_run.cluster_id, day,
+                            )
+                            result = CollectionResult("Failed", "Unable to save the collection.")
+                        if result.status == "Collected":
+                            collected_days.append(day.isoformat())
+                        else:
+                            failures.append(f"{day} · {result.detail or result.status}")
+
+                    if failures and not collected_days:
+                        cluster_run.status = "FAILED"
+                        cluster_run.error = "; ".join(failures)[:1000]
+                        failed_clusters += 1
+                    else:
+                        cluster_run.status = "COMPLETED"
+                        if failures:
+                            cluster_run.error = "; ".join(failures)[:1000]
+                        completed_clusters += 1
+                    cluster_run.row_count = _count_namespace_cpu_rows(
+                        session, start_d, end_d, [cluster_run.cluster_id],
+                    )
+                except Exception as exc:
+                    logger.exception("Namespace CPU report run %s failed for cluster %s", run.id, cluster_run.cluster_name)
+                    cluster_run.status = "FAILED"
+                    cluster_run.error = str(exc)[:1000]
+                    failed_clusters += 1
+                finally:
+                    cluster_run.completed_at = utc_now()
+                    session.add(cluster_run)
+                    run.summary_json = json.dumps({
+                        "cluster_count": len(cluster_runs),
+                        "completed_clusters": completed_clusters,
+                        "failed_clusters": failed_clusters,
+                        "row_count": _count_namespace_cpu_rows(session, start_d, end_d, cluster_ids),
+                    })
+                    session.add(run)
+                    session.commit()
+
+            actual_row_count = _count_namespace_cpu_rows(session, start_d, end_d, cluster_ids)
+            run.summary_json = json.dumps({
+                "cluster_count": len(cluster_runs),
+                "completed_clusters": completed_clusters,
+                "failed_clusters": failed_clusters,
+                "row_count": actual_row_count,
+            })
+            if failed_clusters == 0:
+                run.status = "COMPLETED"
+            elif completed_clusters > 0:
+                run.status = "PARTIAL"
+            else:
+                run.status = "FAILED"
+        except Exception as exc:
+            logger.exception("Namespace CPU report run %s failed", run.id)
+            run.status = "FAILED"
+            run.summary_json = json.dumps({"error": str(exc)[:1000]})
+        finally:
+            run.completed_at = utc_now()
+            run.expires_at = run.completed_at + timedelta(days=30)
+            session.add(run)
+            session.commit()
+
+
+@router.post("/runs", status_code=202)
+def start_namespace_cpu_report_run(
+    payload: NamespaceCpuRunCreatePayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(operator_allowed),
+):
+    require_page_access("reports", user, session)
+    cluster_ids = list(dict.fromkeys(payload.cluster_ids))
+    if not cluster_ids:
+        raise HTTPException(400, "Select at least one cluster.")
+    clusters = session.exec(select(Cluster).where(Cluster.id.in_(cluster_ids))).all()
+    if len(clusters) != len(cluster_ids):
+        raise HTTPException(400, "One or more selected clusters do not exist.")
+    disabled = [c.name for c in clusters if not c.namespace_cpu_enabled]
+    if disabled:
+        raise HTTPException(409, f"Namespace CPU collection is not enabled for: {', '.join(disabled)}.")
+
+    today = eastern_today()
+    if payload.start > payload.end or payload.end >= today:
+        raise HTTPException(422, "Select a date range ending on a completed Eastern day.")
+    cutoff = retention_start(session, today)
+    if payload.start < cutoff:
+        raise HTTPException(409, f"Select a start date on or after {cutoff} ET to stay within snapshot retention.")
+
+    selected_fields = [f for f in (payload.fields or list(DEFAULT_FIELDS)) if f in REPORT_FIELDS] or list(DEFAULT_FIELDS)
+    if payload.fields:
+        _save_user_field_prefs(session, user, selected_fields, payload.field_order)
+
+    now = utc_now()
+    run = ReportRun(
+        template_id=None,
+        template_name=f"Namespace Average vCPU by Hour ({payload.start.isoformat()} to {payload.end.isoformat()})",
+        report_type="namespace_cpu",
+        config_json=json.dumps({
+            "start": payload.start.isoformat(),
+            "end": payload.end.isoformat(),
+            "fields": selected_fields,
+        }),
+        cluster_ids_json=json.dumps(cluster_ids),
+        requested_by=(user.display_name or user.username).strip(),
+        status="QUEUED",
+        created_at=now,
+        expires_at=now + timedelta(days=30),
+        summary_json=json.dumps({
+            "cluster_count": len(cluster_ids),
+            "completed_clusters": 0,
+            "failed_clusters": 0,
+            "row_count": 0,
+        }),
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+
+    cluster_map = {c.id: c for c in clusters}
+    for cid in cluster_ids:
+        cluster = cluster_map[cid]
+        session.add(ReportRunCluster(
+            run_id=run.id,
+            cluster_id=cluster.id,
+            cluster_name=cluster.name,
+            status="QUEUED",
+        ))
+    session.commit()
+
+    from app.services.reporting import cleanup_expired_report_runs
+    cleanup_expired_report_runs(session)
+    _nscpu_report_executor.submit(_execute_namespace_cpu_run, run.id)
+    return {"ok": True, "id": run.id, "status": run.status, "cluster_count": len(cluster_ids)}
 
 
 class NamespaceCpuRecordRunPayload(BaseModel):

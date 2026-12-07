@@ -255,6 +255,12 @@ def create_report_run(
         config_json=json.dumps(config),
         cluster_ids_json=json.dumps(cluster_ids),
         requested_by=user.username,
+        summary_json=json.dumps({
+            "cluster_count": len(cluster_ids),
+            "completed_clusters": 0,
+            "failed_clusters": 0,
+            "row_count": 0,
+        }),
     )
     session.add(run)
     session.commit()

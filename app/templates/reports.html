@@ -32,6 +32,11 @@
                 <i class="fas fa-rotate"></i> Refresh
             </button>
             {% endif %}
+            {% if catalog_tab %}
+            <button type="button" class="btn btn-secondary report-header-button" onclick="openAdhocQueryModal()">
+                <i class="fas fa-terminal"></i> Ad-hoc Query
+            </button>
+            {% endif %}
             {% if catalog_tab and user and user.is_admin %}
             <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()">
                 <i class="fas fa-plus"></i> Create Report
@@ -285,7 +290,24 @@
     .finding-clear { background:rgba(52,211,153,0.15); color:#34d399; }
     .finding-review { background:rgba(251,191,36,0.15); color:#fbbf24; }
     .finding-fail { background:rgba(248,113,113,0.15); color:#f87171; }
+    .adhoc-layout { display:grid; grid-template-columns:300px 1fr; gap:1rem; align-items:stretch; }
+    .adhoc-engine-tabs { display:inline-flex; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:8px; padding:3px; gap:3px; }
+    .adhoc-engine-btn { border:0; background:transparent; color:var(--text-secondary); padding:0.4rem 0.85rem; border-radius:6px; font-size:0.8rem; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.45rem; transition:background 0.15s, color 0.15s; }
+    .adhoc-engine-btn.active { background:rgba(56,189,248,0.16); color:var(--accent-color); }
+    .adhoc-engine-btn:hover:not(.active) { color:var(--text-primary); }
+    .adhoc-cluster-pills { display:flex; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.75rem; }
+    .adhoc-cluster-pill { display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.6rem; border-radius:999px; font-size:0.74rem; font-weight:600; border:1px solid var(--border-color); background:rgba(255,255,255,0.03); color:var(--text-secondary); cursor:pointer; max-width:100%; }
+    .adhoc-cluster-pill.ok { border-color:rgba(52,211,153,0.35); color:#6ee7b7; background:rgba(52,211,153,0.08); }
+    .adhoc-cluster-pill.err { border-color:rgba(248,113,113,0.4); color:#fca5a5; background:rgba(248,113,113,0.1); cursor:default; }
+    .adhoc-cluster-pill.active-filter { box-shadow:0 0 0 2px var(--accent-color); }
+    .adhoc-results-scroll { max-height:320px; overflow:auto; border:1px solid var(--border-color); border-radius:7px; background:var(--bg-primary); }
+    .adhoc-results-table { width:100%; border-collapse:collapse; font-size:0.8rem; }
+    .adhoc-results-table th { position:sticky; top:0; z-index:2; background:var(--card-bg); text-align:left; padding:0.55rem 0.7rem; border-bottom:1px solid var(--border-color); white-space:nowrap; font-size:0.74rem; color:var(--text-secondary); }
+    .adhoc-results-table td { padding:0.48rem 0.7rem; border-bottom:1px solid var(--border-color); vertical-align:top; }
+    .adhoc-results-table tr:last-child td { border-bottom:0; }
+    .adhoc-log-line { font-family:Consolas, monospace; font-size:0.75rem; white-space:pre-wrap; word-break:break-word; max-width:560px; }
     @media (max-width:900px) {
+        .adhoc-layout { grid-template-columns:1fr; }
         .page-header { align-items:flex-start; gap:1rem; }
         .report-header-actions { justify-content:flex-start; }
         .report-scope-grid { grid-template-columns:1fr; }
@@ -384,7 +406,6 @@
     }
 
     function renderTemplates() {
-        const isAdmin = Boolean(window.isAdmin);
         const catalog = document.getElementById('report-catalog-section');
         if (!catalog) return;
         const builtInCpuCard = `
@@ -397,7 +418,6 @@
                 <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
                     <span>Built-in Report</span>
                     <div style="display:flex; gap:6px;">
-                        ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" style="padding:0.25rem 0.5rem;" onclick="openThanosQueryEditor()" title="Edit Thanos PromQL queries (Admin)"><i class="fas fa-pen"></i></button>` : ''}
                         <button type="button" class="btn btn-secondary btn-sm" onclick="openNamespaceCpuRunModal()"><i class="fas fa-play"></i> Run</button>
                     </div>
                 </div>
@@ -413,16 +433,27 @@
                 <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
                     <span>By ${escapeHtml(t.created_by || 'admin')}</span>
                     <div style="display:flex; gap:6px;">
-                        ${isAdmin ? `
-                            <button type="button" class="btn btn-ghost btn-sm" style="padding:0.25rem 0.5rem;" onclick="editTemplate(${t.id})" title="Edit (Admin)"><i class="fas fa-pen"></i></button>
-                            <button type="button" class="btn btn-danger btn-sm" style="padding:0.25rem 0.5rem;" onclick="archiveTemplate(${t.id})" title="Delete (Admin)"><i class="fas fa-trash"></i></button>
-                        ` : ''}
                         <button type="button" class="btn btn-secondary btn-sm" onclick="runOrOpenTemplate(${t.id})"><i class="fas fa-play"></i> Run</button>
                     </div>
                 </div>
             </div>`).join('');
 
-        catalog.innerHTML = builtInCpuCard + templateCards;
+        const builtInAdhocCard = `
+            <div class="report-catalog-card" onclick="openAdhocQueryModal()">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                    <strong style="font-size:0.95rem;">Ad-hoc PromQL / LogQL Query</strong>
+                    <span class="badge badge-blue" style="font-size:0.68rem;">Prometheus / Loki</span>
+                </div>
+                <p style="margin:0; font-size:0.82rem; color:var(--text-secondary); flex:1;">Paste and run live PromQL (Thanos) or LogQL (Loki) queries across selected clusters with instant inline results.</p>
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
+                    <span>Interactive Console</span>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="openAdhocQueryModal()"><i class="fas fa-terminal"></i> Open</button>
+                    </div>
+                </div>
+            </div>`;
+
+        catalog.innerHTML = builtInCpuCard + builtInAdhocCard + templateCards;
     }
 
     function editTemplate(id) {
@@ -930,10 +961,9 @@
         else closeReportResults(false);
     });
     document.addEventListener('click', closeReportMenus);
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); } });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); closeAdhocQueryModal(); } });
 
-    /* === Admin Custom Query Builder (K8s API & Thanos / PromQL) === */
-    let _cqEngine = 'k8s_resource_query';
+    /* === Admin Custom Query Builder (K8s API & RBAC) === */
     function openCustomQueryBuilder(templateId = null) {
         closeReportMenus();
         const modal = document.getElementById('custom-query-modal');
@@ -942,8 +972,6 @@
         document.getElementById('cq-id').value = t?.id || '';
         document.getElementById('cq-name').value = t?.name || '';
         document.getElementById('cq-desc').value = t?.description || '';
-        _cqEngine = (t && t.report_type !== 'rbac_access_membership') ? t.report_type : 'k8s_resource_query';
-        setCustomQueryEngine(_cqEngine);
         if (t && t.report_type === 'k8s_resource_query') {
             document.getElementById('cq-apiversion').value = t.config?.api_version || 'v1';
             document.getElementById('cq-kind').value = t.config?.kind || 'Pod';
@@ -952,9 +980,6 @@
             document.getElementById('cq-operator').value = t.config?.operator || 'any';
             document.getElementById('cq-expected').value = t.config?.expected_value || '';
             document.getElementById('cq-cols').value = (t.config?.output_columns || ['metadata.namespace', 'metadata.name']).join(', ');
-        } else if (t && t.report_type === 'thanos_promql_query') {
-            document.getElementById('cq-promql').value = t.config?.promql || '';
-            document.getElementById('cq-unit').value = t.config?.unit || '';
         }
         modal.classList.add('open');
     }
@@ -962,46 +987,282 @@
         const modal = document.getElementById('custom-query-modal');
         if (modal) modal.classList.remove('open');
     }
-    function setCustomQueryEngine(eng) {
-        _cqEngine = eng;
-        document.querySelectorAll('#custom-query-modal .engine-option').forEach(el => {
-            el.classList.toggle('active', el.dataset.engine === eng);
-        });
-        document.getElementById('cq-k8s-fields').style.display = eng === 'k8s_resource_query' ? 'block' : 'none';
-        document.getElementById('cq-thanos-fields').style.display = eng === 'thanos_promql_query' ? 'block' : 'none';
-    }
     async function saveCustomQueryTemplate() {
         const id = document.getElementById('cq-id').value;
         const name = document.getElementById('cq-name').value.trim();
         const description = document.getElementById('cq-desc').value.trim();
         if (!name) { alert('Report name is required.'); return; }
-        let config = {};
-        if (_cqEngine === 'k8s_resource_query') {
-            config = {
-                api_version: document.getElementById('cq-apiversion').value.trim(),
-                kind: document.getElementById('cq-kind').value.trim(),
-                namespace_exclusions: document.getElementById('cq-nsexclude').value.split(',').map(s => s.trim()).filter(Boolean),
-                field_path: document.getElementById('cq-fieldpath').value.trim(),
-                operator: document.getElementById('cq-operator').value,
-                expected_value: document.getElementById('cq-expected').value.trim(),
-                output_columns: document.getElementById('cq-cols').value.split(',').map(s => s.trim()).filter(Boolean)
-            };
-        } else {
-            config = {
-                promql: document.getElementById('cq-promql').value.trim(),
-                unit: document.getElementById('cq-unit').value.trim()
-            };
-        }
+        const config = {
+            api_version: document.getElementById('cq-apiversion').value.trim(),
+            kind: document.getElementById('cq-kind').value.trim(),
+            namespace_exclusions: document.getElementById('cq-nsexclude').value.split(',').map(s => s.trim()).filter(Boolean),
+            field_path: document.getElementById('cq-fieldpath').value.trim(),
+            operator: document.getElementById('cq-operator').value,
+            expected_value: document.getElementById('cq-expected').value.trim(),
+            output_columns: document.getElementById('cq-cols').value.split(',').map(s => s.trim()).filter(Boolean)
+        };
         const res = await fetch(id ? `/api/reporting/templates/${id}` : '/api/reporting/templates', {
             method: id ? 'PUT' : 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, description, report_type: _cqEngine, config })
+            body: JSON.stringify({ name, description, report_type: 'k8s_resource_query', config })
         });
         const data = await res.json();
         if (!res.ok) { alert(data.detail || 'Unable to save custom query.'); return; }
         closeCustomQueryBuilder();
         await loadReportData();
         if (typeof showGlobalToast === 'function') showGlobalToast(`Saved "${name}" to Reports Catalog`);
+    }
+
+    /* === Ad-hoc Prometheus / Loki Query Modal === */
+    let _adhocEngine = 'prometheus';
+    let _adhocRunning = false;
+    let _adhocLastData = null;
+    let _adhocClusterFilterId = null;
+    const _adhocFilters = { env: new Set(), dc: new Set() };
+
+    function openAdhocQueryModal() {
+        closeReportMenus();
+        const modal = document.getElementById('adhoc-query-modal');
+        if (!modal) return;
+        modal.classList.add('open');
+        if (!document.querySelectorAll('.adhoc-cluster-cb').length) {
+            renderAdhocClusterList(true);
+        }
+        setTimeout(() => document.getElementById('adhoc-query-input')?.focus(), 50);
+    }
+    function closeAdhocQueryModal() {
+        const modal = document.getElementById('adhoc-query-modal');
+        if (modal) modal.classList.remove('open');
+    }
+    function setAdhocEngine(eng) {
+        _adhocEngine = eng === 'loki' ? 'loki' : 'prometheus';
+        document.querySelectorAll('#adhoc-query-modal .adhoc-engine-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.engine === _adhocEngine);
+        });
+        const lokiOpts = document.getElementById('adhoc-loki-options');
+        if (lokiOpts) lokiOpts.style.display = _adhocEngine === 'loki' ? 'flex' : 'none';
+        const input = document.getElementById('adhoc-query-input');
+        if (input) {
+            input.placeholder = _adhocEngine === 'loki'
+                ? 'sum by (kubernetes_namespace_name) (bytes_over_time({kubernetes_namespace_name="cah"}[1d])) / 1073741824'
+                : 'sum by (namespace) (kube_pod_container_status_restarts_total{namespace!~"openshift-.*"}) > 0';
+        }
+    }
+    function renderAdhocClusterList(initialSelectAll = false) {
+        const listEl = document.getElementById('adhoc-cluster-list');
+        if (!listEl) return;
+        const checkedSet = new Set(Array.from(document.querySelectorAll('.adhoc-cluster-cb:checked')).map(cb => Number(cb.value)));
+        const hasExisting = !initialSelectAll && document.querySelectorAll('.adhoc-cluster-cb').length > 0;
+        const visible = reportClusters.filter(c => {
+            if (_adhocFilters.env.size && !_adhocFilters.env.has((c.environment || '').toUpperCase())) return false;
+            if (_adhocFilters.dc.size && !_adhocFilters.dc.has((c.datacenter || '').toUpperCase())) return false;
+            return true;
+        });
+        if (!visible.length) {
+            listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);">No matching clusters.</div>';
+            updateAdhocSelectionCount();
+            return;
+        }
+        listEl.innerHTML = visible.map(c => {
+            const isChecked = hasExisting ? checkedSet.has(c.id) : true;
+            return `
+            <label style="display:flex; align-items:center; justify-content:space-between; padding:0.32rem 0.55rem; border-bottom:1px solid var(--border-color); cursor:pointer; font-size:0.8rem;">
+                <span style="display:flex; align-items:center; gap:0.45rem; min-width:0;">
+                    <input type="checkbox" class="adhoc-cluster-cb" value="${c.id}" ${isChecked ? 'checked' : ''} onchange="updateAdhocSelectionCount()">
+                    <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(c.name)}</strong>
+                </span>
+                <span style="display:flex; gap:0.25rem; flex-shrink:0;">
+                    <span class="badge badge-green" style="font-size:0.62rem;">${escapeHtml(c.environment || '-')}</span>
+                    <span class="badge badge-blue" style="font-size:0.62rem;">${escapeHtml(c.datacenter || '-')}</span>
+                </span>
+            </label>`;
+        }).join('');
+        updateAdhocSelectionCount();
+    }
+    function updateAdhocSelectionCount() {
+        const el = document.getElementById('adhoc-selection-count');
+        if (!el) return;
+        const checked = document.querySelectorAll('.adhoc-cluster-cb:checked').length;
+        el.textContent = `${checked} of ${reportClusters.length} selected`;
+    }
+    function toggleAdhocFilter(btn, group, val) {
+        const set = _adhocFilters[group];
+        if (set.has(val)) { set.delete(val); btn.classList.remove('active'); }
+        else { set.add(val); btn.classList.add('active'); }
+        renderAdhocClusterList(false);
+    }
+    function selectAllAdhocClusters(mode) {
+        document.querySelectorAll('.adhoc-cluster-cb').forEach(cb => { cb.checked = mode === 'all'; });
+        updateAdhocSelectionCount();
+    }
+    function clearAdhocResults() {
+        _adhocLastData = null;
+        _adhocClusterFilterId = null;
+        const panel = document.getElementById('adhoc-results-panel');
+        if (panel) panel.style.display = 'none';
+        const errEl = document.getElementById('adhoc-error-banner');
+        if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    }
+    function toggleAdhocClusterFilter(clusterId) {
+        _adhocClusterFilterId = (_adhocClusterFilterId === clusterId) ? null : clusterId;
+        renderAdhocResults();
+    }
+    function formatAdhocValue(row) {
+        if (row.numeric_value !== null && row.numeric_value !== undefined) {
+            const n = Number(row.numeric_value);
+            if (Number.isInteger(n)) return n.toLocaleString();
+            if (Math.abs(n) >= 100) return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+            return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+        }
+        return row.value ?? '';
+    }
+    function renderAdhocResults() {
+        if (!_adhocLastData) return;
+        const panel = document.getElementById('adhoc-results-panel');
+        const pillsEl = document.getElementById('adhoc-cluster-pills');
+        const metaEl = document.getElementById('adhoc-results-meta');
+        const thead = document.getElementById('adhoc-results-thead');
+        const tbody = document.getElementById('adhoc-results-tbody');
+        const searchVal = (document.getElementById('adhoc-results-search')?.value || '').trim().toLowerCase();
+        panel.style.display = 'block';
+
+        const clusters = _adhocLastData.clusters || [];
+        pillsEl.innerHTML = clusters.map(c => {
+            const isActive = _adhocClusterFilterId === c.cluster_id;
+            if (c.ok) {
+                return `<button type="button" class="adhoc-cluster-pill ok${isActive ? ' active-filter' : ''}" onclick="toggleAdhocClusterFilter(${c.cluster_id})" title="${escapeHtml(c.endpoint || '')}">
+                    <i class="fas fa-check-circle"></i> ${escapeHtml(c.cluster)} <span style="opacity:0.75;">(${c.row_count} · ${c.elapsed_ms}ms)</span>
+                </button>`;
+            }
+            return `<span class="adhoc-cluster-pill err" title="${escapeHtml(c.error || 'Query failed')}">
+                <i class="fas fa-exclamation-circle"></i> ${escapeHtml(c.cluster)}: ${escapeHtml((c.error || 'Failed').slice(0, 80))}
+            </span>`;
+        }).join('');
+
+        let rows = _adhocLastData.rows || [];
+        if (_adhocClusterFilterId !== null) {
+            rows = rows.filter(r => r.cluster_id === _adhocClusterFilterId);
+        }
+        if (searchVal) {
+            rows = rows.filter(r => JSON.stringify(r).toLowerCase().includes(searchVal));
+        }
+
+        const okCount = clusters.filter(c => c.ok).length;
+        metaEl.textContent = `${rows.length} ${rows.length === 1 ? 'result' : 'results'} · ${okCount}/${clusters.length} clusters succeeded${_adhocClusterFilterId !== null ? ' · filtered to 1 cluster' : ''}`;
+
+        if (_adhocLastData.result_type === 'streams') {
+            thead.innerHTML = '<tr><th>Cluster</th><th>Env</th><th>Timestamp (UTC)</th><th>Labels</th><th>Log Line</th></tr>';
+            if (!rows.length) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">No log lines returned.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = rows.map(r => {
+                const labelPairs = Object.entries(r.labels || {}).map(([k, v]) => `<span class="report-user-chip">${escapeHtml(k)}=${escapeHtml(v)}</span>`).join(' ');
+                return `<tr>
+                    <td><strong>${escapeHtml(r.cluster)}</strong></td>
+                    <td><span class="badge badge-green" style="font-size:0.65rem;">${escapeHtml(r.environment)}</span></td>
+                    <td style="font-family:monospace; font-size:0.74rem; white-space:nowrap; color:var(--text-secondary);">${escapeHtml(r.timestamp || '')}</td>
+                    <td><div class="report-user-list">${labelPairs || '-'}</div></td>
+                    <td><div class="adhoc-log-line">${escapeHtml(r.line || '')}</div></td>
+                </tr>`;
+            }).join('');
+            return;
+        }
+
+        const labelKeys = _adhocLastData.label_keys || [];
+        const headers = ['Cluster', 'Env', ...labelKeys, 'Value'];
+        thead.innerHTML = `<tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr>`;
+        if (!rows.length) {
+            tbody.innerHTML = `<tr><td colspan="${headers.length}" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">Query succeeded with 0 matching series.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = rows.map(r => {
+            const labels = r.labels || {};
+            const labelCells = labelKeys.map(k => {
+                const v = labels[k] ?? '';
+                return `<td style="font-family:monospace; font-size:0.78rem;">${escapeHtml(v)}</td>`;
+            }).join('');
+            return `<tr>
+                <td><strong>${escapeHtml(r.cluster)}</strong></td>
+                <td><span class="badge badge-green" style="font-size:0.65rem;">${escapeHtml(r.environment)}</span></td>
+                ${labelCells}
+                <td style="font-family:monospace; font-weight:700; color:var(--accent-color); white-space:nowrap;" title="${escapeHtml(r.value ?? '')}">${escapeHtml(formatAdhocValue(r))}</td>
+            </tr>`;
+        }).join('');
+    }
+    async function executeAdhocQuery() {
+        if (_adhocRunning) return;
+        const query = (document.getElementById('adhoc-query-input')?.value || '').trim();
+        const clusterIds = Array.from(document.querySelectorAll('.adhoc-cluster-cb:checked')).map(cb => Number(cb.value));
+        const errEl = document.getElementById('adhoc-error-banner');
+        errEl.style.display = 'none';
+        if (!clusterIds.length) { errEl.textContent = 'Select at least one cluster.'; errEl.style.display = 'block'; return; }
+        if (!query) { errEl.textContent = 'Paste or type a query expression first.'; errEl.style.display = 'block'; return; }
+
+        const btn = document.getElementById('adhoc-run-btn');
+        const tenant = document.getElementById('adhoc-loki-tenant')?.value || 'application';
+        const limit = Math.max(1, Math.min(1000, Number(document.getElementById('adhoc-loki-limit')?.value) || 200));
+
+        _adhocRunning = true;
+        _adhocClusterFilterId = null;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Running...';
+        try {
+            const res = await fetch('/api/reporting/adhoc-query', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ engine: _adhocEngine, query, cluster_ids: clusterIds, tenant, limit })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                errEl.textContent = data.detail || 'Ad-hoc query failed.';
+                errEl.style.display = 'block';
+                return;
+            }
+            _adhocLastData = data;
+            renderAdhocResults();
+        } catch (err) {
+            errEl.textContent = err.message || 'Network error while running query.';
+            errEl.style.display = 'block';
+        } finally {
+            _adhocRunning = false;
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-play"></i> Run Query';
+        }
+    }
+    function exportAdhocCsv() {
+        if (!_adhocLastData || !(_adhocLastData.rows || []).length) return;
+        const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const rows = _adhocLastData.rows;
+        let linesOut = [];
+        if (_adhocLastData.result_type === 'streams') {
+            linesOut.push(['cluster', 'environment', 'timestamp', 'labels', 'line'].map(esc).join(','));
+            for (const r of rows) {
+                linesOut.push([r.cluster, r.environment, r.timestamp, JSON.stringify(r.labels || {}), r.line].map(esc).join(','));
+            }
+        } else {
+            const keys = _adhocLastData.label_keys || [];
+            linesOut.push(['cluster', 'environment', ...keys, 'value'].map(esc).join(','));
+            for (const r of rows) {
+                const labels = r.labels || {};
+                linesOut.push([r.cluster, r.environment, ...keys.map(k => labels[k] ?? ''), r.value].map(esc).join(','));
+            }
+        }
+        const blob = new Blob([linesOut.join('\n')], { type: 'text/csv;charset=utf-8;' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `adhoc-${_adhocLastData.engine || 'query'}.csv`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+    }
+    async function copyAdhocJson() {
+        if (!_adhocLastData) return;
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(_adhocLastData.rows || [], null, 2));
+            if (typeof showGlobalToast === 'function') showGlobalToast('Copied query results JSON to clipboard');
+        } catch (_) {
+            alert('Unable to copy to clipboard.');
+        }
     }
 
     let _thanosDefaults = null;
@@ -1393,6 +1654,106 @@
 </div>
 {% endif %}
 
+<!-- Ad-hoc Prometheus / Loki Query Modal -->
+<div id="adhoc-query-modal" class="modal" onclick="if(event.target===this) closeAdhocQueryModal()">
+    <div class="modal-content" style="max-width: 1120px; width: 96vw; max-height: 92vh; display:flex; flex-direction:column;">
+        <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-terminal" style="color:var(--accent-color); margin-right:8px;"></i> Ad-hoc Prometheus / Loki Query</h3>
+            <span class="close-btn" onclick="closeAdhocQueryModal()">&times;</span>
+        </div>
+        <div class="modal-body" style="padding:1rem 0 0; overflow-y:auto; flex:1;">
+            <div class="adhoc-layout">
+                <!-- Left Pane: Cluster Selector -->
+                <div class="report-picker-pane" style="display:flex; flex-direction:column;">
+                    <div class="report-picker-pane-header">
+                        <span><i class="fas fa-server" style="color:var(--accent-color); margin-right:6px;"></i> Target Clusters</span>
+                        <span class="badge badge-blue" id="adhoc-selection-count" style="font-size:0.7rem;">0 selected</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.35rem; margin-bottom:0.5rem;">
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.2rem;">
+                            <button type="button" class="filter-btn" style="font-size:0.68rem; padding:0.15rem 0.4rem;" onclick="toggleAdhocFilter(this, 'env', 'DEV')">DEV</button>
+                            <button type="button" class="filter-btn" style="font-size:0.68rem; padding:0.15rem 0.4rem;" onclick="toggleAdhocFilter(this, 'env', 'UAT')">UAT</button>
+                            <button type="button" class="filter-btn" style="font-size:0.68rem; padding:0.15rem 0.4rem;" onclick="toggleAdhocFilter(this, 'env', 'PROD')">PROD</button>
+                            <span style="width:1px; height:12px; background:var(--border-color); margin:0 2px;"></span>
+                            <button type="button" class="filter-btn" style="font-size:0.68rem; padding:0.15rem 0.4rem;" onclick="toggleAdhocFilter(this, 'dc', 'AZURE')">AZURE</button>
+                            <button type="button" class="filter-btn" style="font-size:0.68rem; padding:0.15rem 0.4rem;" onclick="toggleAdhocFilter(this, 'dc', 'HCI')">HCI</button>
+                        </div>
+                        <div style="display:flex; gap:0.2rem;">
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.12rem 0.4rem; font-size:0.68rem;" onclick="selectAllAdhocClusters('all')">All</button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.12rem 0.4rem; font-size:0.68rem;" onclick="selectAllAdhocClusters('none')">None</button>
+                        </div>
+                    </div>
+                    <div id="adhoc-cluster-list" class="report-picker-scroll" style="flex:1; min-height:150px; max-height:220px; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:6px;"></div>
+                </div>
+
+                <!-- Right Pane: Engine + Query Prompt -->
+                <div class="report-picker-pane" style="display:flex; flex-direction:column; gap:0.7rem;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.6rem;">
+                        <div class="adhoc-engine-tabs">
+                            <button type="button" class="adhoc-engine-btn active" data-engine="prometheus" onclick="setAdhocEngine('prometheus')">
+                                <i class="fas fa-fire-flame-curved"></i> Prometheus / Thanos (PromQL)
+                            </button>
+                            <button type="button" class="adhoc-engine-btn" data-engine="loki" onclick="setAdhocEngine('loki')">
+                                <i class="fas fa-scroll"></i> Loki (LogQL)
+                            </button>
+                        </div>
+                        <div id="adhoc-loki-options" style="display:none; align-items:center; gap:0.5rem; font-size:0.78rem;">
+                            <label style="color:var(--text-secondary);">Tenant
+                                <select id="adhoc-loki-tenant" class="form-input" style="display:inline-block; width:auto; padding:0.25rem 0.5rem; font-size:0.78rem; margin-left:0.25rem;">
+                                    <option value="application" selected>application</option>
+                                    <option value="infrastructure">infrastructure</option>
+                                    <option value="audit">audit</option>
+                                </select>
+                            </label>
+                            <label style="color:var(--text-secondary);">Limit
+                                <input id="adhoc-loki-limit" type="number" min="1" max="1000" value="200" class="form-input" style="display:inline-block; width:72px; padding:0.25rem 0.45rem; font-size:0.78rem; margin-left:0.25rem;">
+                            </label>
+                        </div>
+                    </div>
+
+                    <textarea id="adhoc-query-input" class="form-input code-input" rows="5" style="font-size:0.84rem; line-height:1.45; flex:1;"
+                        placeholder='sum by (namespace) (kube_pod_container_status_restarts_total{namespace!~"openshift-.*"}) > 0'
+                        onkeydown="if((event.ctrlKey || event.metaKey) && event.key === 'Enter'){ event.preventDefault(); executeAdhocQuery(); }"></textarea>
+
+                    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.6rem;">
+                        <span style="font-size:0.75rem; color:var(--text-secondary);">
+                            <i class="fas fa-circle-info" style="margin-right:4px;"></i>Ctrl+Enter to run · Results stay in this window (not saved to Recent Runs)
+                        </span>
+                        <div style="display:flex; gap:0.5rem;">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="clearAdhocResults()">Clear</button>
+                            <button type="button" class="btn btn-primary btn-sm" id="adhoc-run-btn" onclick="executeAdhocQuery()" style="padding:0.45rem 1rem;"><i class="fas fa-play"></i> Run Query</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="adhoc-error-banner" style="display:none; margin-top:0.85rem; padding:0.65rem 0.85rem; border-radius:6px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.35); color:#fca5a5; font-size:0.82rem;"></div>
+
+            <!-- Inline Results Panel -->
+            <div id="adhoc-results-panel" style="display:none; margin-top:1rem; padding-top:0.9rem; border-top:1px solid var(--border-color);">
+                <div id="adhoc-cluster-pills" class="adhoc-cluster-pills"></div>
+                <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.6rem; margin-bottom:0.6rem;">
+                    <div id="adhoc-results-meta" style="font-size:0.8rem; color:var(--text-secondary); font-weight:600;"></div>
+                    <div style="display:flex; align-items:center; gap:0.45rem;">
+                        <input id="adhoc-results-search" class="form-input" style="width:210px; padding:0.32rem 0.55rem; font-size:0.78rem;" placeholder="Filter results..." oninput="renderAdhocResults()">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="exportAdhocCsv()"><i class="fas fa-file-csv"></i> CSV</button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="copyAdhocJson()"><i class="fas fa-copy"></i> JSON</button>
+                    </div>
+                </div>
+                <div class="adhoc-results-scroll">
+                    <table class="adhoc-results-table">
+                        <thead id="adhoc-results-thead"></thead>
+                        <tbody id="adhoc-results-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="modal-footer" style="padding:0.85rem 0 0; margin-top:0.75rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end;">
+            <button type="button" class="btn btn-secondary" onclick="closeAdhocQueryModal()">Close</button>
+        </div>
+    </div>
+</div>
+
 {% if user and user.is_admin %}
 <div id="custom-query-modal" class="modal">
     <div class="modal-content" style="max-width: 760px; width: 92vw;">
@@ -1402,14 +1763,10 @@
         </div>
         <div class="modal-body" style="padding:1.25rem 1.5rem;">
             <input type="hidden" id="cq-id">
-            <div class="engine-selector-grid">
-                <button type="button" class="engine-option active" data-engine="k8s_resource_query" onclick="setCustomQueryEngine('k8s_resource_query')">
+            <div class="engine-selector-grid" style="grid-template-columns:1fr 1fr;">
+                <button type="button" class="engine-option active" data-engine="k8s_resource_query">
                     <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-cubes" style="color:var(--accent-color); margin-right:6px;"></i> K8s API Query</div>
                     <div style="font-size:0.78rem; color:var(--text-secondary);">Fetch live OpenShift resources, filter by field path, and extract columns.</div>
-                </button>
-                <button type="button" class="engine-option" data-engine="thanos_promql_query" onclick="setCustomQueryEngine('thanos_promql_query')">
-                    <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-fire-flame-curved" style="color:#a855f7; margin-right:6px;"></i> Thanos / PromQL</div>
-                    <div style="font-size:0.78rem; color:var(--text-secondary);">Execute an instant PromQL query against each cluster's Thanos API.</div>
                 </button>
                 <button type="button" class="engine-option" data-engine="rbac_access_membership" onclick="closeCustomQueryBuilder(); openReportWizard();">
                     <div style="font-weight:600; margin-bottom:4px;"><i class="fas fa-user-shield" style="color:var(--warning-color); margin-right:6px;"></i> RBAC Access</div>
@@ -1468,17 +1825,6 @@
                         <label class="form-label">Output Columns (dot-paths)</label>
                         <input id="cq-cols" class="form-input" value="metadata.namespace, metadata.name">
                     </div>
-                </div>
-            </div>
-
-            <div id="cq-thanos-fields" style="display:none;">
-                <div class="form-group">
-                    <label class="form-label">PromQL Expression</label>
-                    <textarea id="cq-promql" class="form-input" rows="3" style="font-family:monospace; font-size:0.82rem;" placeholder='sum by (namespace) (kube_pod_container_status_restarts_total{namespace!~"openshift-.*"}) > 0'></textarea>
-                </div>
-                <div class="form-group" style="margin:0;">
-                    <label class="form-label">Value Unit (optional)</label>
-                    <input id="cq-unit" class="form-input" placeholder="e.g. vCPU, GiB, restarts">
                 </div>
             </div>
         </div>

@@ -455,3 +455,39 @@ def export_report_results(
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{safe_name}_{run.id}.csv"'},
     )
+
+
+class AdhocQueryPayload(BaseModel):
+    engine: str = Field(default="prometheus", pattern="^(prometheus|loki)$")
+    query: str
+    cluster_ids: List[int] = Field(default_factory=list)
+    tenant: str = Field(default="application", pattern="^(application|infrastructure|audit)$")
+    limit: int = Field(default=200, ge=1, le=1000)
+
+
+@router.post("/adhoc-query")
+def run_adhoc_query(
+    payload: AdhocQueryPayload,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    _require_reports(user, session)
+    expr = (payload.query or "").strip()
+    if not expr:
+        raise HTTPException(status_code=400, detail="Enter a PromQL or LogQL query.")
+    cluster_ids = list(dict.fromkeys(payload.cluster_ids))
+    if not cluster_ids:
+        raise HTTPException(status_code=400, detail="Select at least one cluster.")
+    clusters = session.exec(
+        select(Cluster).where(Cluster.id.in_(cluster_ids)).order_by(Cluster.name)
+    ).all()
+    if not clusters:
+        raise HTTPException(status_code=400, detail="No matching clusters found.")
+    from app.services.adhoc_query import execute_adhoc_query
+    return execute_adhoc_query(
+        clusters=clusters,
+        engine=payload.engine,
+        query=expr,
+        tenant=payload.tenant,
+        limit=payload.limit,
+    )

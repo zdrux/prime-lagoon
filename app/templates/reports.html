@@ -861,7 +861,7 @@
         if (!activeRunId) return;
         if (activeRun && activeRun.report_type === 'namespace_cpu') {
             if (format === 'csv') {
-                window.location.href = buildNsCpuExportUrl(false).toString();
+                window.location.href = `/api/reporting/runs/${activeRunId}/export?format=csv`;
                 return;
             }
             if (format === 'excel') {
@@ -870,7 +870,7 @@
                     const cfg = activeRun.config || {};
                     const fields = (Array.isArray(cfg.fields) && cfg.fields.length) ? cfg.fields : CPU_DEFAULT_FIELDS;
                     const includeCluster = fields.includes('cluster');
-                    const response = await fetch(buildNsCpuExportUrl(true));
+                    const response = await fetch(`/api/reporting/runs/${activeRunId}/export?format=csv&include_cluster_id=true`);
                     if (!response.ok) throw new Error('Unable to load data for Excel export.');
                     const csv = XLSX.read(await response.text(), { type: 'string', raw: true });
                     const [headers = [], ...rows] = XLSX.utils.sheet_to_json(csv.Sheets[csv.SheetNames[0]], {

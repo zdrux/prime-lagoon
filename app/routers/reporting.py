@@ -339,16 +339,21 @@ def _namespace_cpu_rows(session: Session, run: ReportRun) -> List[Dict[str, Any]
 
 def _report_rows(session: Session, run_id: int) -> List[Dict[str, Any]]:
     run = session.get(ReportRun, run_id)
-    if run and run.report_type == "namespace_cpu":
-        return _namespace_cpu_rows(session, run)
     cluster_runs = session.exec(
         select(ReportRunCluster).where(ReportRunCluster.run_id == run_id).order_by(ReportRunCluster.cluster_name)
     ).all()
-    rows: List[Dict[str, Any]] = []
-    for cluster_run in cluster_runs:
-        if cluster_run.results_json:
-            rows.extend(json.loads(cluster_run.results_json))
-    return rows
+    if cluster_runs:
+        rows: List[Dict[str, Any]] = []
+        for cluster_run in cluster_runs:
+            if cluster_run.results_json:
+                rows.extend(json.loads(cluster_run.results_json))
+        if run and run.report_type == "namespace_cpu":
+            rows.sort(key=lambda r: (r.get("cluster") or "", r.get("namespace") or ""))
+            rows.sort(key=lambda r: r.get("date_et") or "", reverse=True)
+        return rows
+    if run and run.report_type == "namespace_cpu":
+        return _namespace_cpu_rows(session, run)
+    return []
 
 
 @router.get("/runs/{run_id}/results")
@@ -375,6 +380,7 @@ def _csv_safe(value: Any) -> Any:
 def export_report_results(
     run_id: int,
     format: str = Query(default="csv", pattern="^(csv|json)$"),
+    include_cluster_id: bool = False,
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ):
@@ -396,6 +402,8 @@ def export_report_results(
         from app.routers.namespace_cpu import DEFAULT_FIELDS, HOURLY_EXPORT_PREFIXES, REPORT_FIELDS, csv_cell
         cfg = json.loads(run.config_json or "{}")
         selected = [f for f in (cfg.get("fields") or list(DEFAULT_FIELDS)) if f in REPORT_FIELDS] or list(DEFAULT_FIELDS)
+        if include_cluster_id and "cluster" not in selected:
+            selected.append("cluster")
         hour_keys = [f"{h:02d}" for h in range(24)]
         columns: List[str] = []
         for field in selected:
@@ -404,6 +412,8 @@ def export_report_results(
                 columns.extend(f"{prefix}_{h}_et" for h in hour_keys)
             else:
                 columns.append(field)
+        if include_cluster_id:
+            columns.append("cluster_id")
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(columns)
@@ -421,6 +431,8 @@ def export_report_results(
                     cells.extend(csv_cell(by_hour.get(h)) for h in hour_keys)
                 else:
                     cells.append(csv_cell(row.get(field)))
+            if include_cluster_id:
+                cells.append(row.get("cluster_id") if row.get("cluster_id") is not None else (row.get("cluster") or ""))
             writer.writerow(cells)
         return StreamingResponse(
             iter([output.getvalue()]),

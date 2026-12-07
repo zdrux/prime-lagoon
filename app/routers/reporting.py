@@ -472,6 +472,8 @@ def run_adhoc_query(
     user: User = Depends(get_current_user),
 ):
     _require_reports(user, session)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators can run ad-hoc queries.")
     expr = (payload.query or "").strip()
     if not expr:
         raise HTTPException(status_code=400, detail="Enter a PromQL or LogQL query.")

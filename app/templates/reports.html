@@ -32,12 +32,10 @@
                 <i class="fas fa-rotate"></i> Refresh
             </button>
             {% endif %}
-            {% if catalog_tab %}
+            {% if catalog_tab and user and user.is_admin %}
             <button type="button" class="btn btn-secondary report-header-button" onclick="openAdhocQueryModal()">
                 <i class="fas fa-terminal"></i> Ad-hoc Query
             </button>
-            {% endif %}
-            {% if catalog_tab and user and user.is_admin %}
             <button class="btn btn-primary report-header-button" onclick="openCustomQueryBuilder()">
                 <i class="fas fa-plus"></i> Create Report
             </button>
@@ -438,20 +436,20 @@
                 </div>
             </div>`).join('');
 
-        const builtInAdhocCard = `
+        const builtInAdhocCard = window.isAdmin ? `
             <div class="report-catalog-card" onclick="openAdhocQueryModal()">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
                     <strong style="font-size:0.95rem;">Ad-hoc PromQL / LogQL Query</strong>
-                    <span class="badge badge-blue" style="font-size:0.68rem;">Prometheus / Loki</span>
+                    <span class="badge badge-blue" style="font-size:0.68rem;">Admin</span>
                 </div>
                 <p style="margin:0; font-size:0.82rem; color:var(--text-secondary); flex:1;">Paste and run live PromQL (Thanos) or LogQL (Loki) queries across selected clusters with instant inline results.</p>
                 <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
-                    <span>Interactive Console</span>
+                    <span>Prometheus / Loki Console</span>
                     <div style="display:flex; gap:6px;">
                         <button type="button" class="btn btn-secondary btn-sm" onclick="openAdhocQueryModal()"><i class="fas fa-terminal"></i> Open</button>
                     </div>
                 </div>
-            </div>`;
+            </div>` : '';
 
         catalog.innerHTML = builtInCpuCard + builtInAdhocCard + templateCards;
     }
@@ -1654,11 +1652,12 @@
 </div>
 {% endif %}
 
+{% if user and user.is_admin %}
 <!-- Ad-hoc Prometheus / Loki Query Modal -->
 <div id="adhoc-query-modal" class="modal" onclick="if(event.target===this) closeAdhocQueryModal()">
     <div class="modal-content" style="max-width: 1120px; width: 96vw; max-height: 92vh; display:flex; flex-direction:column;">
         <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
-            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-terminal" style="color:var(--accent-color); margin-right:8px;"></i> Ad-hoc Prometheus / Loki Query</h3>
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-terminal" style="color:var(--accent-color); margin-right:8px;"></i> Ad-hoc Prometheus / Loki Query <span class="badge badge-blue" style="margin-left:6px; font-size:0.7rem;">Admin</span></h3>
             <span class="close-btn" onclick="closeAdhocQueryModal()">&times;</span>
         </div>
         <div class="modal-body" style="padding:1rem 0 0; overflow-y:auto; flex:1;">
@@ -1753,6 +1752,7 @@
         </div>
     </div>
 </div>
+{% endif %}
 
 {% if user and user.is_admin %}
 <div id="custom-query-modal" class="modal">

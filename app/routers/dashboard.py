@@ -1138,37 +1138,56 @@ def get_cluster_redis_details(
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
 
-    if not refresh:
-        snap = None
-        if snapshot_time:
-            try:
-                target_dt = parse_snapshot_time(snapshot_time.replace("T", " "))
-                snap = get_snapshot_for_cluster(session, cluster_id, target_dt)
-            except Exception:
-                snap = None
-        if snap is None:
-            snap = session.exec(
-                select(ClusterSnapshot)
-                .where(ClusterSnapshot.cluster_id == cluster_id, ClusterSnapshot.status == "Success")
-                .order_by(ClusterSnapshot.timestamp.desc())
-                .limit(1)
-            ).first()
-        if snap and snap.redis_json:
-            try:
-                data = json.loads(snap.redis_json)
-                if isinstance(data, dict):
-                    data["cluster_id"] = cluster.id
-                    data["cluster_name"] = cluster.name
-                    data["environment"] = cluster.environment
-                    data["datacenter"] = cluster.datacenter
-                    data["snapshot_timestamp"] = snap.timestamp.isoformat() if snap.timestamp else None
-                    data["source"] = "snapshot"
-                    return data
-            except Exception:
-                pass
+    latest_snap = None
+    if snapshot_time and not refresh:
+        try:
+            target_dt = parse_snapshot_time(snapshot_time.replace("T", " "))
+            latest_snap = get_snapshot_for_cluster(session, cluster_id, target_dt)
+        except Exception:
+            latest_snap = None
+    if latest_snap is None:
+        latest_snap = session.exec(
+            select(ClusterSnapshot)
+            .where(ClusterSnapshot.cluster_id == cluster_id, ClusterSnapshot.status == "Success")
+            .order_by(ClusterSnapshot.timestamp.desc())
+            .limit(1)
+        ).first()
+
+    if not refresh and latest_snap and latest_snap.redis_json:
+        try:
+            data = json.loads(latest_snap.redis_json)
+            if isinstance(data, dict):
+                data["cluster_id"] = cluster.id
+                data["cluster_name"] = cluster.name
+                data["environment"] = cluster.environment
+                data["datacenter"] = cluster.datacenter
+                data["snapshot_timestamp"] = latest_snap.timestamp.isoformat() if latest_snap.timestamp else None
+                data["source"] = "snapshot"
+                return data
+        except Exception:
+            pass
+
+    # Reuse CSVs from the latest snapshot if available to avoid a slow full-cluster OLM CSV query
+    snapshot_csvs = None
+    if latest_snap and latest_snap.data_json:
+        try:
+            sdata = json.loads(latest_snap.data_json)
+            if isinstance(sdata, dict) and isinstance(sdata.get("csvs"), list):
+                snapshot_csvs = sdata["csvs"]
+        except Exception:
+            pass
 
     try:
-        data = get_redis_details(cluster)
+        data = get_redis_details(cluster, snapshot_csvs=snapshot_csvs)
+        # Persist live discovery onto the latest snapshot so Fleet / Ctrl-K see it immediately
+        if latest_snap is not None:
+            try:
+                latest_snap.redis_json = json.dumps(data, default=str)
+                session.add(latest_snap)
+                session.commit()
+            except Exception as save_err:
+                session.rollback()
+                print(f"Warning: failed to cache redis_json for {cluster.name}: {save_err}")
         data["cluster_id"] = cluster.id
         data["cluster_name"] = cluster.name
         data["environment"] = cluster.environment
@@ -1177,6 +1196,7 @@ def get_cluster_redis_details(
         data["source"] = "live"
         return data
     except Exception as e:
+        print(f"ERROR loading Redis Enterprise details for {cluster.name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/simple-clusters")

@@ -1,3 +1,4 @@
+import concurrent.futures
 import json
 from typing import Any, Dict, List, Optional
 
@@ -6,9 +7,10 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.database import get_session
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, operator_allowed
 from app.models import Cluster, ClusterSnapshot, User
 from app.services.page_access import require_page_access
+from app.services.redis_enterprise import get_redis_details
 
 router = APIRouter(
     prefix="/api/redis",
@@ -180,3 +182,64 @@ def get_redis_fleet(
         "clusters": fleet_clusters,
         "databases": fleet_databases,
     }
+
+
+@router.post("/sync")
+def sync_redis_fleet(
+    session: Session = Depends(get_session),
+    user: User = Depends(operator_allowed),
+) -> Dict[str, Any]:
+    """
+    Runs lightweight parallel Redis Enterprise discovery across all clusters
+    (reusing OLM CSVs from each cluster's latest snapshot) and updates redis_json
+    without waiting for a full cluster snapshot poll.
+    """
+    clusters = session.exec(select(Cluster)).all()
+    if not clusters:
+        return {"synced": 0, "detected": 0}
+
+    subq = (
+        select(func.max(ClusterSnapshot.id))
+        .where(ClusterSnapshot.status == "Success")
+        .group_by(ClusterSnapshot.cluster_id)
+    )
+    snaps = session.exec(select(ClusterSnapshot).where(ClusterSnapshot.id.in_(subq))).all()
+    snap_by_cluster = {s.cluster_id: s for s in snaps}
+
+    def _collect_one(cluster: Cluster, csvs: Optional[List[Dict[str, Any]]]):
+        try:
+            return cluster.id, get_redis_details(cluster, snapshot_csvs=csvs), None
+        except Exception as exc:
+            return cluster.id, None, str(exc)
+
+    tasks = []
+    for c in clusters:
+        snap = snap_by_cluster.get(c.id)
+        csvs = None
+        if snap and snap.data_json:
+            try:
+                parsed = json.loads(snap.data_json)
+                if isinstance(parsed, dict) and isinstance(parsed.get("csvs"), list):
+                    csvs = parsed["csvs"]
+            except Exception:
+                pass
+        tasks.append((c, csvs))
+
+    synced = 0
+    detected = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, max(1, len(tasks)))) as pool:
+        futures = [pool.submit(_collect_one, c, csvs) for c, csvs in tasks]
+        for fut in concurrent.futures.as_completed(futures):
+            cid, rdata, err = fut.result()
+            if err or rdata is None:
+                continue
+            synced += 1
+            if rdata.get("is_active"):
+                detected += 1
+            snap = snap_by_cluster.get(cid)
+            if snap is not None:
+                snap.redis_json = json.dumps(rdata, default=str)
+                session.add(snap)
+
+    session.commit()
+    return {"synced": synced, "detected": detected}

@@ -9421,15 +9421,24 @@ async function loadRedis(clusterId, refresh = false) {
         const res = await fetch(`/api/dashboard/${encodeURIComponent(clusterId)}/redis?refresh=${refresh ? 'true' : 'false'}${snapParam}`);
         if (!res.ok) {
             const err = await res.json().catch(() => ({}));
-            throw new Error(err.detail || 'Failed to load Redis Enterprise details');
+            throw new Error(err.detail || `Failed to load Redis Enterprise details (HTTP ${res.status})`);
         }
         const data = await res.json();
         renderRedisTab(clusterId, data);
     } catch (err) {
+        const cfgBtn = window.isAdmin
+            ? `<a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(clusterId)}" class="btn btn-secondary btn-sm"><i class="fas fa-key"></i> Configure Credentials</a>`
+            : '';
         contentDiv.innerHTML = `
-            <div class="card" style="padding:1.5rem; border-left:4px solid var(--danger-color);">
-                <h4 style="margin:0 0 0.5rem; color:var(--danger-color);"><i class="fas fa-exclamation-triangle"></i> Redis Enterprise Load Error</h4>
-                <p style="margin:0; opacity:0.85;">${_escRedisHtml(err.message)}</p>
+            <div class="card" style="padding:1.5rem; border-left:4px solid var(--danger-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+                <div>
+                    <h4 style="margin:0 0 0.5rem; color:var(--danger-color);"><i class="fas fa-exclamation-triangle"></i> Redis Enterprise Load Error</h4>
+                    <p style="margin:0; opacity:0.85;">${_escRedisHtml(err.message)}</p>
+                </div>
+                <div style="display:flex; gap:0.5rem;">
+                    ${cfgBtn}
+                    <button type="button" class="btn btn-primary btn-sm" onclick="loadRedis(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Retry</button>
+                </div>
             </div>`;
     }
 }

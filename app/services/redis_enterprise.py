@@ -230,6 +230,27 @@ def _normalize_bundled_versions(raw: Any) -> List[Dict[str, Any]]:
     return normalized
 
 
+def _parse_csv_table(table_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = table_obj.get("rows") or []
+    cols = table_obj.get("columnDefinitions") or []
+    col_idx = {str(c.get("name") or "").lower(): i for i, c in enumerate(cols) if isinstance(c, dict)}
+    parsed = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        meta = (row.get("object") or {}).get("metadata") or {}
+        cells = row.get("cells") or []
+        display_name = cells[col_idx["display"]] if "display" in col_idx and col_idx["display"] < len(cells) else ""
+        version = cells[col_idx["version"]] if "version" in col_idx and col_idx["version"] < len(cells) else ""
+        phase = cells[col_idx["phase"]] if "phase" in col_idx and col_idx["phase"] < len(cells) else ""
+        parsed.append({
+            "metadata": {"name": meta.get("name"), "namespace": meta.get("namespace")},
+            "spec": {"version": version, "displayName": display_name},
+            "status": {"phase": phase},
+        })
+    return parsed
+
+
 def discover_redis_k8s(
     cluster: Cluster,
     snapshot_csvs: Optional[List[Dict[str, Any]]] = None,
@@ -246,9 +267,12 @@ def discover_redis_k8s(
                 cluster,
                 "operators.coreos.com/v1alpha1",
                 "ClusterServiceVersion",
-                timeout=60,
+                timeout=15,
+                use_table=True,
             )
-            if isinstance(fetched_csvs, list):
+            if isinstance(fetched_csvs, dict) and fetched_csvs.get("kind") == "Table":
+                csvs = _parse_csv_table(fetched_csvs)
+            elif isinstance(fetched_csvs, list):
                 csvs = fetched_csvs
         except Exception as exc:
             logger.debug("Redis CSV lookup skipped on %s: %s", cluster.name, exc)
@@ -259,7 +283,7 @@ def discover_redis_k8s(
     rec_items: List[Dict[str, Any]] = []
     for api_ver in ("app.redislabs.com/v1", "app.redislabs.com/v1alpha1"):
         try:
-            fetched = fetch_resources(cluster, api_ver, "RedisEnterpriseCluster", timeout=30)
+            fetched = fetch_resources(cluster, api_ver, "RedisEnterpriseCluster", timeout=15)
             if isinstance(fetched, list) and fetched:
                 rec_items = fetched
                 break

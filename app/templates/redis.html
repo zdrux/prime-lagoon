@@ -12,9 +12,15 @@
         <button type="button" class="btn btn-secondary btn-sm" onclick="exportRedisMatrix()">
             <i class="fas fa-file-excel"></i> Export Excel
         </button>
+        {% if user and user.is_operator %}
+        <button type="button" class="btn btn-primary btn-sm" id="btn-sync-redis-fleet" onclick="syncRedisFleet(this)">
+            <i class="fas fa-radar fa-sync-alt"></i> Sync Redis Fleet
+        </button>
+        {% else %}
         <button type="button" class="btn btn-primary btn-sm" onclick="loadRedisFleet()">
             <i class="fas fa-sync-alt"></i> Reload
         </button>
+        {% endif %}
     </div>
 </div>
 
@@ -227,7 +233,10 @@ function renderRedisMatrix() {
     });
 
     if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; opacity:0.65;">No Redis Enterprise clusters detected in the latest snapshots. Run a cluster poll to auto-detect REC instances.</td></tr>`;
+        const syncAction = window.isOperator
+            ? `<div style="margin-top:0.75rem;"><button type="button" class="btn btn-primary btn-sm" onclick="syncRedisFleet(this)"><i class="fas fa-sync-alt"></i> Sync Redis Fleet Now</button></div>`
+            : '';
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; opacity:0.75;">No Redis Enterprise clusters cached in snapshots yet.${syncAction}</td></tr>`;
         return;
     }
 
@@ -353,6 +362,27 @@ function exportRedisMatrix() {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(matrixRows), 'Version Matrix');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dbRows), 'All Databases');
     XLSX.writeFile(wb, 'redis-enterprise-inventory.xlsx');
+}
+
+async function syncRedisFleet(btn) {
+    const targetBtn = btn || document.getElementById('btn-sync-redis-fleet');
+    const origHtml = targetBtn ? targetBtn.innerHTML : '';
+    if (targetBtn) {
+        targetBtn.disabled = true;
+        targetBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Syncing...';
+    }
+    try {
+        const res = await fetch('/api/redis/sync', { method: 'POST' });
+        if (!res.ok) throw new Error('Failed to sync Redis fleet');
+        await loadRedisFleet();
+    } catch (err) {
+        alert(err.message || 'Redis sync failed.');
+    } finally {
+        if (targetBtn) {
+            targetBtn.disabled = false;
+            targetBtn.innerHTML = origHtml;
+        }
+    }
 }
 
 document.addEventListener('DOMContentLoaded', loadRedisFleet);

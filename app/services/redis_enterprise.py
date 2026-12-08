@@ -304,10 +304,16 @@ def discover_redis_k8s(
 
         image_spec = spec.get("redisEnterpriseImageSpec") or {}
         spec_tag = image_spec.get("versionTag") or None
+        status_ver = status.get("redisEnterpriseVersion") or status.get("version") or None
 
         running_tag, running_image = _find_rec_image_tag(
             cluster, namespace, rec_name, spec_version_tag=spec_tag
         )
+        # Prefer human-readable version when container image is pinned only by @sha256 digest
+        if running_tag and str(running_tag).startswith("sha256:"):
+            effective_tag = status_ver or spec_tag or running_tag
+        else:
+            effective_tag = running_tag or status_ver or spec_tag
 
         if namespace not in routes_cache:
             try:
@@ -331,7 +337,7 @@ def discover_redis_k8s(
             "state": status.get("state") or "Unknown",
             "nodes": spec.get("nodes"),
             "spec_version_tag": spec_tag,
-            "image_tag": running_tag or spec_tag,
+            "image_tag": effective_tag,
             "image": running_image,
             "api_url": discovered_api_url,
             "ui_url": discovered_ui_url,
@@ -384,9 +390,13 @@ def _redis_api_get(
     return resp
 
 
-def _parse_databases(raw_bdbs: Any) -> List[Dict[str, Any]]:
+def _parse_databases(
+    raw_bdbs: Any,
+    stats_by_uid: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     if not isinstance(raw_bdbs, list):
         return []
+    stats_map = stats_by_uid or {}
     parsed = []
     for bdb in raw_bdbs:
         if not isinstance(bdb, dict):
@@ -407,26 +417,87 @@ def _parse_databases(raw_bdbs: Any) -> List[Dict[str, Any]]:
 
         endpoints = bdb.get("endpoints") or []
         port = None
+        dns_name = None
         if isinstance(endpoints, list) and endpoints and isinstance(endpoints[0], dict):
             port = endpoints[0].get("port")
+            dns_name = endpoints[0].get("dns_name")
+        endpoint_str = f"{dns_name}:{port}" if dns_name and port else (str(port) if port else "")
+
+        uid = bdb.get("uid")
+        st = stats_map.get(str(uid), {}) if uid is not None else {}
+        used_mem = st.get("used_memory")
+        total_req = st.get("total_req")
+        avg_lat_us = st.get("avg_latency")
+        avg_lat_ms = round(float(avg_lat_us) / 1000.0, 2) if avg_lat_us is not None else None
+        no_of_keys = st.get("no_of_keys")
+        conns = st.get("conns")
+
+        mem_limit = bdb.get("memory_size")
+        mem_pct = None
+        if used_mem is not None and mem_limit:
+            try:
+                mem_pct = round(min(100.0, (float(used_mem) / float(mem_limit)) * 100.0), 1)
+            except Exception:
+                mem_pct = None
 
         parsed.append({
-            "uid": bdb.get("uid"),
-            "name": bdb.get("name") or f"bdb-{bdb.get('uid')}",
+            "uid": uid,
+            "name": bdb.get("name") or f"bdb-{uid}",
             "redis_version": str(bdb.get("redis_version") or bdb.get("version") or "Unknown"),
             "type": bdb.get("type") or "redis",
             "status": bdb.get("status") or "unknown",
-            "memory_size": bdb.get("memory_size"),
+            "crdt": bool(bdb.get("crdt", False)),
+            "memory_size": mem_limit,
+            "used_memory": used_mem,
+            "memory_used_pct": mem_pct,
+            "ops_per_sec": round(float(total_req), 2) if total_req is not None else None,
+            "avg_latency_ms": avg_lat_ms,
+            "keys_count": int(no_of_keys) if no_of_keys is not None else None,
+            "conns": int(conns) if conns is not None else None,
             "shards_count": bdb.get("shards_count"),
             "replication": bool(bdb.get("replication", False)),
             "persistence": bdb.get("data_persistence") or "disabled",
             "eviction_policy": bdb.get("eviction_policy") or "",
             "tls_mode": bdb.get("tls_mode") or "disabled",
             "port": port,
+            "endpoint": endpoint_str,
             "modules": mods,
         })
     parsed.sort(key=lambda d: str(d.get("name") or "").lower())
     return parsed
+
+
+def _summarize_active_modules(databases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Groups modules actively attached to at least one database."""
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for db in databases:
+        for m in db.get("modules") or []:
+            if not isinstance(m, dict):
+                continue
+            key = str(m.get("module_name") or m.get("display_name") or "unknown")
+            entry = grouped.setdefault(
+                key,
+                {
+                    "module_name": key,
+                    "display_name": str(m.get("display_name") or key),
+                    "versions": set(),
+                    "db_count": 0,
+                },
+            )
+            ver = str(m.get("semantic_version") or "").strip()
+            if ver:
+                entry["versions"].add(ver)
+            entry["db_count"] += 1
+    result = []
+    for entry in grouped.values():
+        result.append({
+            "module_name": entry["module_name"],
+            "display_name": entry["display_name"],
+            "versions": sorted(entry["versions"]),
+            "db_count": entry["db_count"],
+        })
+    result.sort(key=lambda x: x["display_name"].lower())
+    return result
 
 
 def _parse_modules(raw_modules: Any) -> List[Dict[str, Any]]:
@@ -466,7 +537,25 @@ def fetch_redis_api_details(
     if bdbs_resp.status_code == 403:
         raise PermissionError("Redis API user lacks Cluster Viewer permission (403 Forbidden).")
     bdbs_resp.raise_for_status()
-    databases = _parse_databases(bdbs_resp.json())
+    raw_bdbs = bdbs_resp.json()
+
+    # Best-effort fetch of live database stats (used_memory, ops/sec, latency, keys, conns)
+    stats_by_uid: Dict[str, Dict[str, Any]] = {}
+    try:
+        stats_resp = _redis_api_get(
+            f"{base}/v1/bdbs/stats/last?metrics=used_memory,total_req,avg_latency,no_of_keys,conns",
+            username,
+            password,
+            timeout=timeout,
+        )
+        if stats_resp.status_code == 200:
+            raw_stats = stats_resp.json()
+            if isinstance(raw_stats, dict):
+                stats_by_uid = {str(k): v for k, v in raw_stats.items() if isinstance(v, dict)}
+    except Exception as exc:
+        logger.debug("Redis /v1/bdbs/stats/last skipped for %s: %s", base, exc)
+
+    databases = _parse_databases(raw_bdbs, stats_by_uid=stats_by_uid)
 
     modules: List[Dict[str, Any]] = []
     mod_resp = _redis_api_get(f"{base}/v1/modules", username, password, timeout=timeout)
@@ -584,6 +673,8 @@ def get_redis_details(
         ver = db.get("redis_version") or "Unknown"
         db_version_counts[ver] = db_version_counts.get(ver, 0) + 1
 
+    active_modules = _summarize_active_modules(databases)
+
     return {
         **k8s,
         "api_url": effective_api_url,
@@ -593,6 +684,7 @@ def get_redis_details(
         "api_error": api_error,
         "databases": databases,
         "modules": modules,
+        "active_modules": active_modules,
         "database_count": len(databases),
         "module_count": len(modules),
         "database_versions": db_version_counts,

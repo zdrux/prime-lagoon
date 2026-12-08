@@ -161,6 +161,11 @@ def test_discover_k8s_and_drift_with_api_details():
             "module_list": [],
         },
     ]
+    stats_resp = MagicMock(status_code=200)
+    stats_resp.json.return_value = {
+        "1": {"used_memory": 268435456, "total_req": 12.5, "avg_latency": 280.0, "no_of_keys": 4200, "conns": 5},
+        "2": {"used_memory": 536870912, "total_req": 4.0, "avg_latency": 150.0, "no_of_keys": 900, "conns": 2},
+    }
     mods_resp = MagicMock(status_code=200)
     mods_resp.json.return_value = [
         {
@@ -173,7 +178,7 @@ def test_discover_k8s_and_drift_with_api_details():
     ]
 
     with patch("app.services.redis_enterprise.fetch_resources", side_effect=fake_fetch), \
-         patch("app.services.redis_enterprise._redis_api_get", side_effect=[bdbs_resp, mods_resp]):
+         patch("app.services.redis_enterprise._redis_api_get", side_effect=[bdbs_resp, stats_resp, mods_resp]):
         details = get_redis_details(cluster, snapshot_csvs=sample_csvs)
 
     assert details["is_active"] is True
@@ -183,6 +188,13 @@ def test_discover_k8s_and_drift_with_api_details():
     assert details["api_status"] == "connected"
     assert details["database_count"] == 2
     assert details["module_count"] == 1
+    assert len(details["active_modules"]) == 1
+    assert details["active_modules"][0]["module_name"] == "search"
+    assert details["databases"][0]["used_memory"] == 268435456
+    assert details["databases"][0]["memory_used_pct"] == 25.0
+    assert details["databases"][0]["ops_per_sec"] == 12.5
+    assert details["databases"][0]["avg_latency_ms"] == 0.28
+    assert details["databases"][0]["keys_count"] == 4200
     assert details["has_version_drift"] is True
     assert details["lagging_database_count"] == 1
     assert details["latest_bundled_redis_version"] == "7.2.4"

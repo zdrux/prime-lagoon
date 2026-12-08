@@ -1,6 +1,84 @@
 {% extends "base.html" %}
 
 {% block content %}
+<style>
+    .redis-toolbar-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        border-bottom: 1px solid var(--border-color);
+        margin-bottom: 1rem;
+        padding-bottom: 0.35rem;
+    }
+    .redis-toolbar-row .ocp-tab-bar {
+        margin-bottom: 0;
+        border-bottom: none;
+        padding-bottom: 0;
+    }
+    .redis-compact-filters {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+    }
+    .redis-compact-filters .form-input {
+        height: 30px;
+        padding: 0.2rem 0.55rem;
+        font-size: 0.78rem;
+        width: auto;
+    }
+    .redis-mem-cell {
+        min-width: 130px;
+    }
+    .redis-mem-text {
+        font-family: monospace;
+        font-size: 0.76rem;
+        white-space: nowrap;
+        margin-bottom: 3px;
+    }
+    .redis-mem-bar {
+        height: 4px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+    }
+    .redis-mem-fill {
+        height: 100%;
+        border-radius: 2px;
+        background: var(--accent-color);
+    }
+    .redis-mem-fill.warn { background: #f59e0b; }
+    .redis-mem-fill.crit { background: #ef4444; }
+    .redis-mod-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 7px;
+        border-radius: 4px;
+        font-size: 0.72rem;
+        background: rgba(56, 189, 248, 0.12);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.25);
+        margin: 1px 2px 1px 0;
+        white-space: nowrap;
+    }
+    .redis-mod-installed-link {
+        display: inline-block;
+        font-size: 0.7rem;
+        color: var(--text-secondary);
+        opacity: 0.75;
+        text-decoration: none;
+        margin-left: 4px;
+        white-space: nowrap;
+    }
+    .redis-mod-installed-link:hover {
+        opacity: 1;
+        color: var(--accent-color);
+    }
+</style>
+
 <div class="page-header" style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem;">
     <div>
         <h1 class="page-title"><i class="fas fa-database" style="color:#ef4444;"></i> Redis Enterprise Fleet</h1>
@@ -14,7 +92,7 @@
         </button>
         {% if user and user.is_operator %}
         <button type="button" class="btn btn-primary btn-sm" id="btn-sync-redis-fleet" onclick="syncRedisFleet(this)">
-            <i class="fas fa-radar fa-sync-alt"></i> Sync Redis Fleet
+            <i class="fas fa-sync-alt"></i> Sync Redis Fleet
         </button>
         {% else %}
         <button type="button" class="btn btn-primary btn-sm" onclick="loadRedisFleet()">
@@ -25,56 +103,78 @@
 </div>
 
 <!-- KPI Summary Strip -->
-<div id="redis-fleet-kpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:1rem; margin-bottom:1.25rem;">
-    <div class="card" style="padding:1rem;">
-        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Redis Clusters</div>
-        <div id="kpi-redis-clusters" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem;">-</div>
-        <div id="kpi-redis-clusters-sub" style="font-size:0.76rem; opacity:0.65;">Loading...</div>
+<div id="redis-fleet-kpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:1rem; margin-bottom:1.1rem;">
+    <div class="card" style="padding:0.9rem 1rem;">
+        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">Redis Clusters</div>
+        <div id="kpi-redis-clusters" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem;">-</div>
+        <div id="kpi-redis-clusters-sub" style="font-size:0.75rem; opacity:0.65;">Loading...</div>
     </div>
-    <div class="card" style="padding:1rem;">
-        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">API Linked</div>
-        <div id="kpi-api-linked" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem; color:var(--success-color);">-</div>
-        <div id="kpi-api-linked-sub" style="font-size:0.76rem; opacity:0.65;">Cluster Viewer API</div>
+    <div class="card" style="padding:0.9rem 1rem;">
+        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">API Linked</div>
+        <div id="kpi-api-linked" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem; color:var(--success-color);">-</div>
+        <div id="kpi-api-linked-sub" style="font-size:0.75rem; opacity:0.65;">Cluster Viewer API</div>
     </div>
-    <div class="card" style="padding:1rem;">
-        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Total Databases</div>
-        <div id="kpi-total-dbs" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem;">-</div>
-        <div id="kpi-db-versions-sub" style="font-size:0.76rem; opacity:0.65; font-family:monospace;">-</div>
+    <div class="card" style="padding:0.9rem 1rem;">
+        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">Total Databases</div>
+        <div id="kpi-total-dbs" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem;">-</div>
+        <div id="kpi-db-versions-sub" style="font-size:0.75rem; opacity:0.65; font-family:monospace;">-</div>
     </div>
-    <div class="card" style="padding:1rem;">
-        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Version Drift</div>
-        <div id="kpi-lagging-dbs" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem;">-</div>
-        <div style="font-size:0.76rem; opacity:0.65;">DBs lagging bundled REC</div>
+    <div class="card" style="padding:0.9rem 1rem;">
+        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">Version Drift</div>
+        <div id="kpi-lagging-dbs" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem;">-</div>
+        <div style="font-size:0.75rem; opacity:0.65;">DBs lagging bundled REC</div>
     </div>
 </div>
 
-<!-- Sub-tabs -->
-<div class="ocp-tab-bar" style="margin-bottom:1rem;">
-    <button type="button" class="ocp-tab-btn active" id="tab-btn-matrix" onclick="switchRedisFleetTab('matrix')">
-        <i class="fas fa-table"></i> Version Matrix
-    </button>
-    <button type="button" class="ocp-tab-btn" id="tab-btn-databases" onclick="switchRedisFleetTab('databases')">
-        <i class="fas fa-list"></i> All Databases (<span id="tab-db-count">0</span>)
-    </button>
-</div>
+<!-- Combined Tab Bar + Inline Compact Filters -->
+<div class="redis-toolbar-row">
+    <div class="ocp-tab-bar">
+        <button type="button" class="ocp-tab-btn active" id="tab-btn-matrix" onclick="switchRedisFleetTab('matrix')">
+            <i class="fas fa-table"></i> Version Matrix
+        </button>
+        <button type="button" class="ocp-tab-btn" id="tab-btn-databases" onclick="switchRedisFleetTab('databases')">
+            <i class="fas fa-list"></i> All Databases (<span id="tab-db-count">0</span>)
+        </button>
+    </div>
 
-<!-- Tab 1: Version Matrix -->
-<div id="redis-tab-matrix" class="card fade-in" style="padding:1.25rem;">
-    <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; margin-bottom:1rem;">
-        <select id="matrix-env-filter" class="form-input" style="width:auto;" onchange="renderRedisMatrix()">
-            <option value="">All Environments</option>
+    <div id="filters-matrix" class="redis-compact-filters">
+        <select id="matrix-env-filter" class="form-input" onchange="renderRedisMatrix()">
+            <option value="">All Envs</option>
             <option value="PROD">PROD</option>
             <option value="UAT">UAT</option>
             <option value="DEV">DEV</option>
         </select>
-        <select id="matrix-status-filter" class="form-input" style="width:auto;" onchange="renderRedisMatrix()">
-            <option value="">All API States</option>
+        <select id="matrix-status-filter" class="form-input" onchange="renderRedisMatrix()">
+            <option value="">All States</option>
             <option value="connected">API Linked</option>
-            <option value="unconfigured">K8s Only (Not Linked)</option>
+            <option value="unconfigured">K8s Only</option>
             <option value="error">API Error</option>
         </select>
-        <input type="text" id="matrix-search" class="form-input" style="max-width:280px;" placeholder="Filter cluster, operator, REC tag, module..." oninput="renderRedisMatrix()">
+        <input type="text" id="matrix-search" class="form-input" style="width:210px;" placeholder="Filter cluster, tag, module..." oninput="renderRedisMatrix()">
     </div>
+
+    <div id="filters-databases" class="redis-compact-filters" style="display:none;">
+        <select id="db-env-filter" class="form-input" onchange="renderRedisDatabases()">
+            <option value="">All Envs</option>
+            <option value="PROD">PROD</option>
+            <option value="UAT">UAT</option>
+            <option value="DEV">DEV</option>
+        </select>
+        <select id="db-cluster-filter" class="form-input" onchange="renderRedisDatabases()">
+            <option value="">All Clusters</option>
+        </select>
+        <select id="db-version-filter" class="form-input" onchange="renderRedisDatabases()">
+            <option value="">All Versions</option>
+        </select>
+        <select id="db-module-filter" class="form-input" onchange="renderRedisDatabases()">
+            <option value="">All Modules</option>
+        </select>
+        <input type="text" id="db-search" class="form-input" style="width:185px;" placeholder="Search DB name..." oninput="renderRedisDatabases()">
+    </div>
+</div>
+
+<!-- Tab 1: Version Matrix -->
+<div id="redis-tab-matrix" class="card fade-in" style="padding:1rem 1.25rem;">
     <div class="table-container">
         <table class="data-table" id="redis-matrix-table">
             <thead>
@@ -84,7 +184,7 @@
                     <th>Operator</th>
                     <th>REC Image Tag</th>
                     <th>Database Versions</th>
-                    <th>Modules</th>
+                    <th>Active Modules</th>
                     <th>DBs</th>
                     <th>API Status</th>
                 </tr>
@@ -97,38 +197,20 @@
 </div>
 
 <!-- Tab 2: All Databases -->
-<div id="redis-tab-databases" class="card fade-in" style="padding:1.25rem; display:none;">
-    <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; margin-bottom:1rem;">
-        <select id="db-env-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
-            <option value="">All Environments</option>
-            <option value="PROD">PROD</option>
-            <option value="UAT">UAT</option>
-            <option value="DEV">DEV</option>
-        </select>
-        <select id="db-cluster-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
-            <option value="">All Clusters</option>
-        </select>
-        <select id="db-version-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
-            <option value="">All Redis Versions</option>
-        </select>
-        <select id="db-module-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
-            <option value="">All Modules</option>
-        </select>
-        <input type="text" id="db-search" class="form-input" style="max-width:260px;" placeholder="Search database name..." oninput="renderRedisDatabases()">
-    </div>
+<div id="redis-tab-databases" class="card fade-in" style="padding:1rem 1.25rem; display:none;">
     <div class="table-container">
         <table class="data-table" id="redis-dbs-table">
             <thead>
                 <tr>
+                    <th>ID</th>
                     <th>Database</th>
                     <th>Cluster</th>
-                    <th>Env</th>
-                    <th>Redis Version</th>
+                    <th>Version</th>
                     <th>Modules</th>
                     <th>Memory</th>
                     <th>Shards</th>
-                    <th>HA</th>
-                    <th>Persistence</th>
+                    <th>Ops/s</th>
+                    <th>Eviction / TLS</th>
                 </tr>
             </thead>
             <tbody id="redis-dbs-body">
@@ -150,17 +232,33 @@ function escHtml(v) {
 function fmtBytes(bytes) {
     if (bytes === null || bytes === undefined || isNaN(Number(bytes))) return '-';
     const b = Number(bytes);
-    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(0)} MB`;
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2).replace(/\.00$/, '')} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(b >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
     if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
     return `${b} B`;
 }
 
+function renderMemCell(used, limit, pct) {
+    if (used !== null && used !== undefined && limit) {
+        const p = pct !== null && pct !== undefined ? Number(pct) : Math.min(100, (Number(used) / Number(limit)) * 100);
+        const cls = p >= 85 ? 'crit' : (p >= 70 ? 'warn' : '');
+        return `
+            <div class="redis-mem-cell" title="${p.toFixed(1)}% used">
+                <div class="redis-mem-text">${fmtBytes(used)} <span style="opacity:0.55;">/ ${fmtBytes(limit)}</span></div>
+                <div class="redis-mem-bar"><div class="redis-mem-fill ${cls}" style="width:${Math.max(2, Math.min(100, p))}%;"></div></div>
+            </div>`;
+    }
+    return `<span style="font-family:monospace; font-size:0.82rem;">${fmtBytes(limit)}</span>`;
+}
+
 function switchRedisFleetTab(tab) {
-    document.getElementById('redis-tab-matrix').style.display = tab === 'matrix' ? 'block' : 'none';
-    document.getElementById('redis-tab-databases').style.display = tab === 'databases' ? 'block' : 'none';
-    document.getElementById('tab-btn-matrix').classList.toggle('active', tab === 'matrix');
-    document.getElementById('tab-btn-databases').classList.toggle('active', tab === 'databases');
+    const isMatrix = tab === 'matrix';
+    document.getElementById('redis-tab-matrix').style.display = isMatrix ? 'block' : 'none';
+    document.getElementById('redis-tab-databases').style.display = isMatrix ? 'none' : 'block';
+    document.getElementById('filters-matrix').style.display = isMatrix ? 'flex' : 'none';
+    document.getElementById('filters-databases').style.display = isMatrix ? 'none' : 'flex';
+    document.getElementById('tab-btn-matrix').classList.toggle('active', isMatrix);
+    document.getElementById('tab-btn-databases').classList.toggle('active', !isMatrix);
 }
 
 async function loadRedisFleet() {
@@ -208,7 +306,7 @@ function populateDbFilters() {
         el.value = cur;
     };
     fill('db-cluster-filter', clusters, 'All Clusters');
-    fill('db-version-filter', versions, 'All Redis Versions');
+    fill('db-version-filter', versions, 'All Versions');
     fill('db-module-filter', modules, 'All Modules');
 }
 
@@ -225,6 +323,7 @@ function renderRedisMatrix() {
             const hay = [
                 c.cluster_name, c.environment, c.datacenter, c.operator_version, c.rec_image_tag,
                 ...Object.keys(c.database_versions || {}),
+                ...(c.active_modules || []).map(m => `${m.display_name} ${(m.versions || []).join(' ')}`),
                 ...(c.modules || []).map(m => `${m.display_name} ${m.module_name} ${m.semantic_version}`)
             ].join(' ').toLowerCase();
             if (!hay.includes(q)) return false;
@@ -244,44 +343,54 @@ function renderRedisMatrix() {
         const dbVerEntries = Object.entries(c.database_versions || {}).sort((a, b) => b[1] - a[1]);
         const dbVerHtml = c.api_status === 'connected'
             ? (dbVerEntries.length
-                ? dbVerEntries.map(([v, cnt]) => `<span class="badge" style="background:rgba(255,255,255,0.07); font-family:monospace; font-size:0.75rem; margin:1px;">${escHtml(v)} (${cnt})</span>`).join(' ')
+                ? dbVerEntries.map(([v, cnt]) => `<span class="badge" style="background:rgba(255,255,255,0.07); font-family:monospace; font-size:0.74rem; margin:1px;">${escHtml(v)} (${cnt})</span>`).join(' ')
                     + (c.has_version_drift ? ` <span title="${c.lagging_database_count} DB(s) lagging bundled REC ${escHtml(c.latest_bundled_redis_version)}" style="color:#fcd34d;">⚠</span>` : '')
                 : '<span style="opacity:0.45;">None</span>')
-            : '<span style="opacity:0.45; font-size:0.8rem;">API not linked</span>';
+            : '<span style="opacity:0.45; font-size:0.78rem;">API not linked</span>';
 
-        const modHtml = c.api_status === 'connected'
-            ? ((c.modules || []).length
-                ? c.modules.map(m => `<span class="badge badge-blue" style="font-size:0.72rem; margin:1px;">${escHtml(m.display_name || m.module_name)} ${escHtml(m.semantic_version)}</span>`).join(' ')
-                : '<span style="opacity:0.45;">None</span>')
-            : '<span style="opacity:0.45; font-size:0.8rem;">-</span>';
+        const activeMods = c.active_modules || [];
+        const installedCount = c.installed_module_count ?? (c.modules || []).length;
+        let modHtml = '<span style="opacity:0.45; font-size:0.8rem;">-</span>';
+        if (c.api_status === 'connected') {
+            const pills = activeMods.length
+                ? activeMods.map(m => {
+                    const vers = (m.versions || []).join(', ');
+                    return `<span class="redis-mod-pill"><strong>${escHtml(m.display_name || m.module_name)}</strong>${vers ? ` <span style="opacity:0.85; font-family:monospace;">${escHtml(vers)}</span>` : ''}</span>`;
+                }).join('')
+                : '<span style="opacity:0.5; font-size:0.78rem;">None attached</span>';
+            const installedLink = installedCount > 0
+                ? `<a href="/dashboard?cluster=${encodeURIComponent(c.cluster_id)}&resource=redis" class="redis-mod-installed-link" title="View all ${installedCount} installed module versions on ${escHtml(c.cluster_name)}">+${installedCount} installed</a>`
+                : '';
+            modHtml = `<div style="display:flex; flex-wrap:wrap; align-items:center; gap:2px;">${pills}${installedLink}</div>`;
+        }
 
         let statusHtml = '';
         if (c.api_status === 'connected') {
-            statusHtml = '<span class="badge badge-green" style="font-size:0.72rem;">Linked</span>';
+            statusHtml = '<span class="badge badge-green" style="font-size:0.7rem;">Linked</span>';
         } else if (c.api_status === 'error') {
-            statusHtml = `<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.72rem;" title="${escHtml(c.api_error || '')}">API Error</span>`;
+            statusHtml = `<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.7rem;" title="${escHtml(c.api_error || '')}">API Error</span>`;
         } else {
-            statusHtml = '<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; font-size:0.72rem;">K8s Only</span>';
+            statusHtml = '<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; font-size:0.7rem;">K8s Only</span>';
         }
         if (window.isAdmin && c.api_status !== 'connected') {
-            statusHtml += ` <a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(c.cluster_id)}" style="font-size:0.75rem; margin-left:6px; color:var(--accent-color);">Configure →</a>`;
+            statusHtml += ` <a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(c.cluster_id)}" style="font-size:0.74rem; margin-left:6px; color:var(--accent-color); white-space:nowrap;">Configure →</a>`;
         }
 
         const envClass = c.environment === 'PROD' ? 'badge-purple' : (c.environment === 'UAT' ? 'badge-blue' : 'badge-green');
         return `
             <tr>
-                <td style="font-weight:600;">
+                <td style="font-weight:600; white-space:nowrap;">
                     <a href="/dashboard?cluster=${encodeURIComponent(c.cluster_id)}&resource=redis" style="color:var(--accent-color); text-decoration:none;">
                         ${escHtml(c.cluster_name)}
                     </a>
                 </td>
                 <td><span class="badge ${envClass}" style="font-size:0.7rem;">${escHtml(c.environment)}</span></td>
-                <td style="font-family:monospace; font-size:0.84rem;">${escHtml(c.operator_version || '-')}</td>
-                <td style="font-family:monospace; font-size:0.84rem;">${escHtml(c.rec_image_tag || '-')}</td>
+                <td style="font-family:monospace; font-size:0.82rem; white-space:nowrap;">${escHtml(c.operator_version || '-')}</td>
+                <td style="font-family:monospace; font-size:0.82rem; white-space:nowrap;">${escHtml(c.rec_image_tag || '-')}</td>
                 <td>${dbVerHtml}</td>
                 <td>${modHtml}</td>
                 <td style="font-family:monospace;">${c.api_status === 'connected' ? c.database_count : '-'}</td>
-                <td>${statusHtml}</td>
+                <td style="white-space:nowrap;">${statusHtml}</td>
             </tr>`;
     }).join('');
 }
@@ -310,22 +419,40 @@ function renderRedisDatabases() {
 
     tbody.innerHTML = rows.map(d => {
         const mods = (d.modules || []).length
-            ? d.modules.map(m => `<span class="badge badge-blue" style="font-size:0.72rem; margin:1px;">${escHtml(m.display_name || m.module_name)} ${escHtml(m.semantic_version)}</span>`).join(' ')
-            : '<span style="opacity:0.45;">None</span>';
+            ? d.modules.map(m => `<span class="redis-mod-pill">${escHtml(m.display_name || m.module_name)} ${escHtml(m.semantic_version)}</span>`).join('')
+            : '<span style="opacity:0.45;">-</span>';
         const drift = d.is_lagging
             ? ` <span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.68rem;" title="Older than bundled REC ${escHtml(d.latest_bundled_redis_version)}">Lagging</span>`
             : '';
+        const crdtIcon = d.crdt
+            ? `<i class="fas fa-globe" style="color:var(--accent-color); margin-right:5px; font-size:0.78rem;" title="Active-Active (CRDB)"></i>`
+            : '';
+        const shardsDisplay = d.shards_count !== null && d.shards_count !== undefined
+            ? (d.replication ? `${d.shards_count} <span style="opacity:0.6;">(+${d.shards_count})</span>` : `${d.shards_count}`)
+            : '-';
+        const opsDisplay = d.ops_per_sec !== null && d.ops_per_sec !== undefined
+            ? `${d.ops_per_sec}${d.avg_latency_ms !== null && d.avg_latency_ms !== undefined ? `<div style="font-size:0.7rem; opacity:0.6;">${d.avg_latency_ms} ms</div>` : ''}`
+            : '<span style="opacity:0.45;">-</span>';
+        const flags = [
+            d.eviction_policy ? `<span title="Eviction policy">${escHtml(d.eviction_policy)}</span>` : null,
+            d.tls_mode && d.tls_mode !== 'disabled' ? `<span class="badge badge-green" style="font-size:0.66rem;">TLS</span>` : null,
+            d.persistence && d.persistence !== 'disabled' ? `<span class="badge badge-purple" style="font-size:0.66rem;">${escHtml(d.persistence)}</span>` : null
+        ].filter(Boolean).join(' ');
+        const envClass = d.environment === 'PROD' ? 'badge-purple' : (d.environment === 'UAT' ? 'badge-blue' : 'badge-green');
         return `
             <tr>
-                <td style="font-weight:600;">${escHtml(d.name)}</td>
-                <td><a href="/dashboard?cluster=${encodeURIComponent(d.cluster_id)}&resource=redis" style="color:var(--accent-color); text-decoration:none;">${escHtml(d.cluster_name)}</a></td>
-                <td><span class="badge badge-green" style="font-size:0.7rem;">${escHtml(d.environment)}</span></td>
+                <td style="font-family:monospace; font-size:0.78rem; opacity:0.7;">${d.uid ?? '-'}</td>
+                <td style="font-weight:600; white-space:nowrap;" title="${escHtml(d.endpoint || '')}">${crdtIcon}${escHtml(d.name)}</td>
+                <td style="white-space:nowrap;">
+                    <a href="/dashboard?cluster=${encodeURIComponent(d.cluster_id)}&resource=redis" style="color:var(--accent-color); text-decoration:none;">${escHtml(d.cluster_name)}</a>
+                    <span class="badge ${envClass}" style="font-size:0.64rem; margin-left:4px;">${escHtml(d.environment)}</span>
+                </td>
                 <td style="font-family:monospace;">${escHtml(d.redis_version)}${drift}</td>
                 <td>${mods}</td>
-                <td style="font-family:monospace;">${fmtBytes(d.memory_size)}</td>
-                <td style="font-family:monospace;">${d.shards_count ?? '-'}</td>
-                <td>${d.replication ? '<span class="badge badge-green" style="font-size:0.7rem;">HA</span>' : '<span style="opacity:0.5;">No</span>'}</td>
-                <td style="font-size:0.82rem; opacity:0.85;">${escHtml(d.persistence || 'disabled')}</td>
+                <td>${renderMemCell(d.used_memory, d.memory_size, d.memory_used_pct)}</td>
+                <td style="font-family:monospace; white-space:nowrap;" title="${d.replication ? 'HA Replication enabled' : 'No replication'}">${shardsDisplay}</td>
+                <td style="font-family:monospace; font-size:0.8rem;">${opsDisplay}</td>
+                <td style="font-size:0.76rem; opacity:0.85;">${flags || '-'}</td>
             </tr>`;
     }).join('');
 }
@@ -342,21 +469,30 @@ function exportRedisMatrix() {
         Operator: c.operator_version || '',
         'REC Image Tag': c.rec_image_tag || '',
         'Database Versions': Object.entries(c.database_versions || {}).map(([v, n]) => `${v} (${n})`).join(', '),
-        Modules: (c.modules || []).map(m => `${m.display_name || m.module_name} ${m.semantic_version}`).join(', '),
+        'Active Modules': (c.active_modules || []).map(m => `${m.display_name || m.module_name} ${(m.versions || []).join('/')}`).join(', '),
+        'Installed Modules Count': c.installed_module_count ?? (c.modules || []).length,
         'Database Count': c.api_status === 'connected' ? c.database_count : '',
         'API Status': c.api_status
     }));
     const dbRows = (redisFleetData.databases || []).map(d => ({
+        ID: d.uid ?? '',
         Database: d.name,
         Cluster: d.cluster_name,
         Environment: d.environment,
+        'Active-Active': d.crdt ? 'Yes' : 'No',
         'Redis Version': d.redis_version,
         Lagging: d.is_lagging ? 'Yes' : 'No',
         Modules: (d.modules || []).map(m => `${m.display_name || m.module_name} ${m.semantic_version}`).join(', '),
-        Memory: fmtBytes(d.memory_size),
+        'Used Memory': fmtBytes(d.used_memory),
+        'Memory Limit': fmtBytes(d.memory_size),
+        'Memory %': d.memory_used_pct ?? '',
         Shards: d.shards_count ?? '',
         Replication: d.replication ? 'Yes' : 'No',
-        Persistence: d.persistence || ''
+        'Ops/sec': d.ops_per_sec ?? '',
+        'Avg Latency (ms)': d.avg_latency_ms ?? '',
+        'Eviction Policy': d.eviction_policy || '',
+        Persistence: d.persistence || '',
+        TLS: d.tls_mode || ''
     }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(matrixRows), 'Version Matrix');

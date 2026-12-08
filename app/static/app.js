@@ -1050,9 +1050,15 @@ function renderClusterRows(clusters) {
                     ${stats.upgrade_status && stats.upgrade_status.is_upgrading ?
                         `<i class="fas fa-sync fa-spin" style="color:#f39c12; font-size:0.8rem; cursor:pointer;" title="Upgrade in progress" onclick="showUpgradeDetails(${c.id})"></i>` : ''}
                     <span class="cluster-tags-aligned">
-                        <span class="mini-tag sm ${hasSm ? '' : 'placeholder'}" title="Service Mesh Installed">SM</span>
-                        <span class="mini-tag cd ${hasCd ? '' : 'placeholder'}" title="ArgoCD Installed">CD</span>
-                        <span class="mini-tag re ${hasRe ? (reUnlinked ? 're-unlinked' : '') : 'placeholder'}" style="${hasRe ? 'cursor:pointer;' : ''}" ${hasRe ? `onclick="openClusterWorkspace(${c.id}, 'redis', '${safeName}')"` : ''} title="${reTitle}">RE</span>
+                        <span class="cluster-addon-icon sm ${hasSm ? '' : 'placeholder'}" style="${hasSm && window.isAdmin ? 'cursor:pointer;' : ''}" ${hasSm && window.isAdmin ? `onclick="openClusterWorkspace(${c.id}, 'servicemesh', '${safeName}')"` : ''} title="Service Mesh (Istio)">
+                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 19.5h14l-7 2.5-7-2.5zm0-1.5L11 8v10H5zm7 0V3l7 15h-7z"/></svg>
+                        </span>
+                        <span class="cluster-addon-icon cd ${hasCd ? '' : 'placeholder'}" style="${hasCd && window.isAdmin ? 'cursor:pointer;' : ''}" ${hasCd && window.isAdmin ? `onclick="openClusterWorkspace(${c.id}, 'argocd', '${safeName}')"` : ''} title="ArgoCD GitOps">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
+                        </span>
+                        <span class="cluster-addon-icon re ${hasRe ? (reUnlinked ? 're-unlinked' : '') : 'placeholder'}" style="${hasRe ? 'cursor:pointer;' : ''}" ${hasRe ? `onclick="openClusterWorkspace(${c.id}, 'redis', '${safeName}')"` : ''} title="${reTitle}">
+                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L2 6.8l10 4.8 10-4.8L12 2zm-10 9.4l10 4.8 10-4.8v3.1L12 19.3 2 14.5v-3.1zm0 5.5l10 4.8 10-4.8v2.6L12 24 2 19.5v-2.6z"/></svg>
+                        </span>
                     </span>
                 </div>
             </td>
@@ -9443,6 +9449,19 @@ async function loadRedis(clusterId, refresh = false) {
     }
 }
 
+function _renderRedisMemCell(used, limit, pct) {
+    if (used !== null && used !== undefined && limit) {
+        const p = pct !== null && pct !== undefined ? Number(pct) : Math.min(100, (Number(used) / Number(limit)) * 100);
+        const cls = p >= 85 ? 'crit' : (p >= 70 ? 'warn' : '');
+        return `
+            <div class="redis-mem-cell" title="${p.toFixed(1)}% used">
+                <div class="redis-mem-text">${_formatRedisBytes(used)} <span style="opacity:0.55;">/ ${_formatRedisBytes(limit)}</span></div>
+                <div class="redis-mem-bar"><div class="redis-mem-fill ${cls}" style="width:${Math.max(2, Math.min(100, p))}%;"></div></div>
+            </div>`;
+    }
+    return `<span style="font-family:monospace;">${_formatRedisBytes(limit)}</span>`;
+}
+
 function renderRedisTab(clusterId, data) {
     const contentDiv = document.getElementById('dashboard-content');
     if (!contentDiv) return;
@@ -9473,20 +9492,38 @@ function renderRedisTab(clusterId, data) {
     const dbRowsHtml = dbs.map(db => {
         const modPills = (db.modules || []).length
             ? db.modules.map(m => `<span class="badge badge-blue" style="font-size:0.72rem; margin:1px;">${_escRedisHtml(m.display_name || m.module_name)} ${_escRedisHtml(m.semantic_version)}</span>`).join(' ')
-            : '<span style="opacity:0.45;">None</span>';
+            : '<span style="opacity:0.45;">-</span>';
         const driftBadge = db.is_lagging
             ? `<span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.7rem; margin-left:4px;" title="Older than bundled Redis ${_escRedisHtml(data.latest_bundled_redis_version)}">Lagging</span>`
             : '';
+        const crdtIcon = db.crdt
+            ? `<i class="fas fa-globe" style="color:var(--accent-color); margin-right:5px; font-size:0.78rem;" title="Active-Active (CRDB)"></i>`
+            : '';
+        const shardsDisplay = db.shards_count !== null && db.shards_count !== undefined
+            ? (db.replication ? `${db.shards_count} <span style="opacity:0.6;">(+${db.shards_count})</span>` : `${db.shards_count}`)
+            : '-';
+        const opsDisplay = db.ops_per_sec !== null && db.ops_per_sec !== undefined
+            ? `${db.ops_per_sec}${db.avg_latency_ms !== null && db.avg_latency_ms !== undefined ? `<div style="font-size:0.7rem; opacity:0.6;">${db.avg_latency_ms} ms</div>` : ''}`
+            : '<span style="opacity:0.45;">-</span>';
+        const keysDisplay = db.keys_count !== null && db.keys_count !== undefined
+            ? Number(db.keys_count).toLocaleString()
+            : '<span style="opacity:0.45;">-</span>';
+        const featureFlags = [
+            db.eviction_policy ? `<span title="Eviction policy">${_escRedisHtml(db.eviction_policy)}</span>` : null,
+            db.tls_mode && db.tls_mode !== 'disabled' ? '<span class="badge badge-green" style="font-size:0.66rem;">TLS</span>' : null,
+            db.persistence && db.persistence !== 'disabled' ? `<span class="badge badge-purple" style="font-size:0.66rem;">${_escRedisHtml(db.persistence)}</span>` : null
+        ].filter(Boolean).join(' ');
         return `
             <tr data-redis-db-search="${_escRedisHtml((db.name + ' ' + db.redis_version + ' ' + (db.modules || []).map(m => m.module_name + ' ' + m.display_name).join(' ')).toLowerCase())}">
-                <td style="font-weight:600;">${_escRedisHtml(db.name)}</td>
+                <td style="font-family:monospace; font-size:0.78rem; opacity:0.7;">${db.uid ?? '-'}</td>
+                <td style="font-weight:600; white-space:nowrap;" title="${_escRedisHtml(db.endpoint || '')}">${crdtIcon}${_escRedisHtml(db.name)}</td>
                 <td style="font-family:monospace;">${_escRedisHtml(db.redis_version)}${driftBadge}</td>
                 <td>${modPills}</td>
-                <td style="font-family:monospace;">${_formatRedisBytes(db.memory_size)}</td>
-                <td style="font-family:monospace;">${db.shards_count ?? '-'}</td>
-                <td>${db.replication ? '<span class="badge badge-green" style="font-size:0.7rem;">HA</span>' : '<span style="opacity:0.5;">No</span>'}</td>
-                <td style="font-size:0.82rem; opacity:0.85;">${_escRedisHtml(db.persistence || 'disabled')}</td>
-                <td style="font-size:0.82rem; opacity:0.85;">${_escRedisHtml(db.tls_mode || 'disabled')}</td>
+                <td>${_renderRedisMemCell(db.used_memory, db.memory_size, db.memory_used_pct)}</td>
+                <td style="font-family:monospace; white-space:nowrap;" title="${db.replication ? 'HA Replication enabled' : 'No replication'}">${shardsDisplay}</td>
+                <td style="font-family:monospace; font-size:0.8rem;">${opsDisplay}</td>
+                <td style="font-family:monospace; font-size:0.8rem;">${keysDisplay}</td>
+                <td style="font-size:0.76rem; opacity:0.85;">${featureFlags || '-'}</td>
             </tr>`;
     }).join('');
 
@@ -9522,14 +9559,15 @@ function renderRedisTab(clusterId, data) {
                 <table class="data-table" id="cluster-redis-db-table">
                     <thead>
                         <tr>
+                            <th>ID</th>
                             <th>Database</th>
-                            <th>Redis Version</th>
+                            <th>Version</th>
                             <th>Modules</th>
                             <th>Memory</th>
                             <th>Shards</th>
-                            <th>Replication</th>
-                            <th>Persistence</th>
-                            <th>TLS</th>
+                            <th>Ops/s</th>
+                            <th>Keys</th>
+                            <th>Eviction / TLS</th>
                         </tr>
                     </thead>
                     <tbody>${dbRowsHtml}</tbody>

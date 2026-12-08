@@ -2230,48 +2230,83 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     margin-left: auto;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 8px;
     flex-shrink: 0;
 }
 
-.cluster-tags-aligned .mini-tag {
+.cluster-tags-aligned .cluster-addon-icon {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 17px;
-    font-size: 0.62rem;
-    font-weight: 700;
-    border-radius: 4px;
+    width: 16px;
+    height: 16px;
+    color: rgba(148, 163, 184, 0.52);
+    transition: color 0.15s ease, transform 0.15s ease;
+    flex-shrink: 0;
 }
 
-.cluster-tags-aligned .mini-tag.sm {
-    background: rgba(99, 102, 241, 0.2);
-    color: #a5b4fc;
-    border: 1px solid rgba(99, 102, 241, 0.35);
+.cluster-tags-aligned .cluster-addon-icon svg {
+    width: 14px;
+    height: 14px;
+    display: block;
 }
 
-.cluster-tags-aligned .mini-tag.cd {
-    background: rgba(249, 115, 22, 0.2);
-    color: #fdba74;
-    border: 1px solid rgba(249, 115, 22, 0.35);
+.cluster-tags-aligned .cluster-addon-icon.sm:hover {
+    color: #818cf8;
+    transform: translateY(-1px);
 }
 
-.cluster-tags-aligned .mini-tag.re {
-    background: rgba(239, 68, 68, 0.2);
-    color: #fca5a5;
-    border: 1px solid rgba(239, 68, 68, 0.4);
+.cluster-tags-aligned .cluster-addon-icon.cd:hover {
+    color: #fb923c;
+    transform: translateY(-1px);
 }
 
-.cluster-tags-aligned .mini-tag.re.re-unlinked {
-    background: rgba(245, 158, 11, 0.16);
-    color: #fcd34d;
-    border: 1px solid rgba(245, 158, 11, 0.4);
+.cluster-tags-aligned .cluster-addon-icon.re:hover {
+    color: #f87171;
+    transform: translateY(-1px);
 }
 
+.cluster-tags-aligned .cluster-addon-icon.re.re-unlinked::after {
+    content: "";
+    position: absolute;
+    top: -1px;
+    right: -2px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #f59e0b;
+    box-shadow: 0 0 0 1.5px var(--bg-secondary, #0f172a);
+}
+
+.cluster-tags-aligned .cluster-addon-icon.placeholder,
 .cluster-tags-aligned .mini-tag.placeholder {
     visibility: hidden;
+    pointer-events: none;
 }
+
+.redis-mem-cell {
+    min-width: 130px;
+}
+.redis-mem-text {
+    font-family: monospace;
+    font-size: 0.76rem;
+    white-space: nowrap;
+    margin-bottom: 3px;
+}
+.redis-mem-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+.redis-mem-fill {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent-color);
+}
+.redis-mem-fill.warn { background: #f59e0b; }
+.redis-mem-fill.crit { background: #ef4444; }
 
 .console-cell-actions {
     display: inline-flex;

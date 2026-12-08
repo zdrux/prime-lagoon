@@ -10,7 +10,7 @@ from app.database import get_session
 from app.dependencies import get_current_user, operator_allowed
 from app.models import Cluster, ClusterSnapshot, User
 from app.services.page_access import require_page_access
-from app.services.redis_enterprise import get_redis_details
+from app.services.redis_enterprise import _summarize_active_modules, get_redis_details
 
 router = APIRouter(
     prefix="/api/redis",
@@ -109,6 +109,10 @@ def get_redis_fleet(
         lagging_cnt = int(rdata.get("lagging_database_count") or 0)
         total_lagging += lagging_cnt
 
+        active_mods = rdata.get("active_modules")
+        if active_mods is None:
+            active_mods = _summarize_active_modules(dbs)
+
         fleet_clusters.append({
             "cluster_id": cluster.id,
             "cluster_name": cluster.name,
@@ -119,6 +123,8 @@ def get_redis_fleet(
             "rec_count": len(rdata.get("rec_instances") or []),
             "database_count": len(dbs),
             "database_versions": db_versions,
+            "active_modules": active_mods,
+            "installed_module_count": len(mods),
             "modules": [
                 {
                     "module_name": m.get("module_name"),
@@ -152,11 +158,20 @@ def get_redis_fleet(
                 "redis_version": db.get("redis_version") or "Unknown",
                 "type": db.get("type") or "redis",
                 "status": db.get("status") or "unknown",
+                "crdt": bool(db.get("crdt", False)),
                 "memory_size": db.get("memory_size"),
+                "used_memory": db.get("used_memory"),
+                "memory_used_pct": db.get("memory_used_pct"),
+                "ops_per_sec": db.get("ops_per_sec"),
+                "avg_latency_ms": db.get("avg_latency_ms"),
+                "keys_count": db.get("keys_count"),
+                "conns": db.get("conns"),
                 "shards_count": db.get("shards_count"),
                 "replication": bool(db.get("replication", False)),
                 "persistence": db.get("persistence") or "disabled",
+                "eviction_policy": db.get("eviction_policy") or "",
                 "tls_mode": db.get("tls_mode") or "disabled",
+                "endpoint": db.get("endpoint") or "",
                 "modules": db.get("modules") or [],
                 "is_lagging": bool(db.get("is_lagging", False)),
                 "latest_bundled_redis_version": rdata.get("latest_bundled_redis_version"),

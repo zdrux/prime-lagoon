@@ -11,6 +11,7 @@ from app.models import Cluster, LicenseUsage, MapidLicenseUsage, AppConfig, Lice
 from app.dependencies import get_current_user_optional
 from app.services.page_access import require_page_access
 from app.services.ocp import fetch_resources, get_cluster_stats, parse_cpu, get_detailed_stats, parse_memory_to_gb, get_dynamic_client, get_argocd_application_details, get_argocd_applicationset_details, get_val
+from app.services.redis_enterprise import extract_redis_summary_flags, get_redis_details
 
 # Consolidated license calculation logic is now in poller, but for realtime we still might need it
 # Or we can reuse the logic
@@ -484,6 +485,11 @@ def get_cluster_details(cluster_id: int, snapshot_time: Optional[str] = Query(No
                         snapshot_data['argocd'] = json.loads(snap.argocd_json)
                     except Exception:
                         pass
+                if snap.redis_json:
+                    try:
+                        snapshot_data['redis'] = json.loads(snap.redis_json)
+                    except Exception:
+                        pass
         except ValueError:
             pass # Ignore invalid time format, fallback to live? Or error? Let's fallback for robustness but maybe should error.
 
@@ -706,6 +712,11 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                         except:
                             pass
 
+                    # Inject Redis Enterprise status from snapshot
+                    redis_flags = extract_redis_summary_flags(snap.redis_json)
+                    stats['has_redis'] = redis_flags['has_redis']
+                    stats['redis_api_status'] = redis_flags['redis_api_status']
+
                     s_nodes = snapshot_data.get("nodes", [])
                     lic_data = calculate_licenses(s_nodes, rules, default_include=default_include)
                     
@@ -850,6 +861,11 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                          stats['has_argocd'] = cd_data.get('is_active', False)
                      except:
                          pass
+
+                 # Inject Redis Enterprise status from snapshot
+                 redis_flags = extract_redis_summary_flags(snap.redis_json)
+                 stats['has_redis'] = redis_flags['has_redis']
+                 stats['redis_api_status'] = redis_flags['redis_api_status']
 
                  s_nodes = snapshot_data.get("nodes", [])
                  lic_data = calculate_licenses(s_nodes, rules, default_include=default_include)
@@ -1109,6 +1125,60 @@ def get_argocd_appset_details(cluster_id: int, namespace: str, name: str, sessio
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.get("/{cluster_id}/redis")
+def get_cluster_redis_details(
+    cluster_id: int,
+    refresh: bool = False,
+    snapshot_time: Optional[str] = None,
+    session: Session = Depends(get_session),
+):
+    """Returns Redis Enterprise details for a cluster (from latest snapshot or live refresh)."""
+    cluster = session.get(Cluster, cluster_id)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+
+    if not refresh:
+        snap = None
+        if snapshot_time:
+            try:
+                target_dt = parse_snapshot_time(snapshot_time.replace("T", " "))
+                snap = get_snapshot_for_cluster(session, cluster_id, target_dt)
+            except Exception:
+                snap = None
+        if snap is None:
+            snap = session.exec(
+                select(ClusterSnapshot)
+                .where(ClusterSnapshot.cluster_id == cluster_id, ClusterSnapshot.status == "Success")
+                .order_by(ClusterSnapshot.timestamp.desc())
+                .limit(1)
+            ).first()
+        if snap and snap.redis_json:
+            try:
+                data = json.loads(snap.redis_json)
+                if isinstance(data, dict):
+                    data["cluster_id"] = cluster.id
+                    data["cluster_name"] = cluster.name
+                    data["environment"] = cluster.environment
+                    data["datacenter"] = cluster.datacenter
+                    data["snapshot_timestamp"] = snap.timestamp.isoformat() if snap.timestamp else None
+                    data["source"] = "snapshot"
+                    return data
+            except Exception:
+                pass
+
+    try:
+        data = get_redis_details(cluster)
+        data["cluster_id"] = cluster.id
+        data["cluster_name"] = cluster.name
+        data["environment"] = cluster.environment
+        data["datacenter"] = cluster.datacenter
+        data["snapshot_timestamp"] = datetime.now(timezone.utc).isoformat()
+        data["source"] = "live"
+        return data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/simple-clusters")
 def get_simple_clusters(session: Session = Depends(get_session)):
     """Returns a simple list of clusters for fast initial dashboard loading."""
@@ -1143,6 +1213,9 @@ def get_simple_clusters(session: Session = Depends(get_session)):
              except:
                  pass
 
+        # Check for Redis Enterprise
+        redis_flags = extract_redis_summary_flags(snap.redis_json if snap else None)
+
         results.append({
             "id": c.id,
             "name": c.name,
@@ -1150,6 +1223,8 @@ def get_simple_clusters(session: Session = Depends(get_session)):
             "datacenter": c.datacenter,
             "has_service_mesh": has_sm,
             "has_argocd": has_cd,
+            "has_redis": redis_flags["has_redis"],
+            "redis_api_status": redis_flags["redis_api_status"],
             "environment": c.environment,
             "status": "yellow" # Default to loading/stale state
         })
@@ -1979,13 +2054,26 @@ def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dic
 
     if stale_ids:
         snaps = session.exec(
-            select(ClusterSnapshot.id, ClusterSnapshot.cluster_id, ClusterSnapshot.data_json)
+            select(
+                ClusterSnapshot.id,
+                ClusterSnapshot.cluster_id,
+                ClusterSnapshot.data_json,
+                ClusterSnapshot.redis_json,
+                ClusterSnapshot.argocd_json,
+                ClusterSnapshot.service_mesh_json,
+            )
             .where(ClusterSnapshot.id.in_(stale_ids))
         ).all()
         updates: Dict[int, Dict[str, Any]] = {}
-        for sid, cid, raw_json in snaps:
+        for sid, cid, raw_json, raw_redis_json, raw_argocd_json, raw_sm_json in snaps:
             proj_entries = []
             node_entries = []
+            operator_entries = []
+            pvc_entries = []
+            redis_cluster_entries = []
+            redis_db_entries = []
+            argocd_app_entries = []
+            service_mesh_entries = []
             if raw_json:
                 try:
                     data = json.loads(raw_json)
@@ -2005,7 +2093,140 @@ def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dic
                     cap = (node.get("status") or {}).get("capacity") or {}
                     vcpu = cap.get("cpu", "-")
                     node_entries.append((n_name, n_name.lower(), n_mapid, n_mapid.lower(), vcpu))
-            updates[cid] = {"snap_id": sid, "projects": proj_entries, "nodes": node_entries}
+                seen_ops = set()
+                for csv in data.get("csvs") or []:
+                    if not isinstance(csv, dict):
+                        continue
+                    meta = csv.get("metadata") or {}
+                    spec = csv.get("spec") or {}
+                    status = csv.get("status") or {}
+                    c_name = str(meta.get("name") or "")
+                    c_ns = str(meta.get("namespace") or "")
+                    c_display = str(spec.get("displayName") or c_name)
+                    c_ver = str(spec.get("version") or "")
+                    c_phase = str(status.get("phase") or "")
+                    dedup_key = (c_display.lower(), c_ver.lower())
+                    if not c_name or dedup_key in seen_ops:
+                        continue
+                    seen_ops.add(dedup_key)
+                    hay = f"operator {c_name} {c_display} {c_ver} {c_ns}".lower()
+                    operator_entries.append((c_name, c_display, c_ver, c_ns, c_phase, hay))
+                for pvc in data.get("persistentvolumeclaims") or []:
+                    if not isinstance(pvc, dict):
+                        continue
+                    meta = pvc.get("metadata") or {}
+                    spec = pvc.get("spec") or {}
+                    status = pvc.get("status") or {}
+                    pvc_name = str(meta.get("name") or "")
+                    pvc_ns = str(meta.get("namespace") or "")
+                    sc = str(spec.get("storageClassName") or "")
+                    cap = str((status.get("capacity") or {}).get("storage") or ((spec.get("resources") or {}).get("requests") or {}).get("storage") or "")
+                    phase = str(status.get("phase") or "")
+                    if not pvc_name:
+                        continue
+                    hay = f"pvc storage {pvc_name} {pvc_ns} {sc}".lower()
+                    pvc_entries.append((pvc_name, pvc_ns, sc, cap, phase, hay))
+            if raw_redis_json:
+                try:
+                    rdata = json.loads(raw_redis_json)
+                except Exception:
+                    rdata = {}
+                if isinstance(rdata, dict) and rdata.get("is_active"):
+                    op_ver = rdata.get("operator_version") or ""
+                    rec_tag = rdata.get("rec_image_tag") or ""
+                    api_status = rdata.get("api_status") or "unconfigured"
+                    db_count = int(rdata.get("database_count") or len(rdata.get("databases") or []))
+                    rec_instances = rdata.get("rec_instances") or []
+                    if rec_instances:
+                        for rec in rec_instances:
+                            if not isinstance(rec, dict):
+                                continue
+                            r_name = rec.get("name") or "rec"
+                            r_ns = rec.get("namespace") or ""
+                            r_tag = rec.get("image_tag") or rec_tag
+                            hay = f"redis {r_name} {r_ns} {op_ver} {r_tag}".lower()
+                            redis_cluster_entries.append((r_name, r_ns, op_ver, r_tag, api_status, db_count, hay))
+                    else:
+                        hay = f"redis {op_ver} {rec_tag}".lower()
+                        redis_cluster_entries.append(("Redis Enterprise", "", op_ver, rec_tag, api_status, db_count, hay))
+                    for db in rdata.get("databases") or []:
+                        if not isinstance(db, dict):
+                            continue
+                        db_name = str(db.get("name") or "")
+                        db_ver = str(db.get("redis_version") or "Unknown")
+                        mods = [
+                            f"{m.get('display_name') or m.get('module_name') or ''} {m.get('semantic_version') or ''}".strip()
+                            for m in (db.get("modules") or [])
+                            if isinstance(m, dict)
+                        ]
+                        hay = f"redis {db_name} {db_ver} {' '.join(mods)}".lower()
+                        redis_db_entries.append((db_name, db_ver, mods, bool(db.get("is_lagging", False)), hay))
+            if raw_argocd_json:
+                try:
+                    adata = json.loads(raw_argocd_json)
+                except Exception:
+                    adata = {}
+                if isinstance(adata, dict) and adata.get("is_active"):
+                    for app_item in adata.get("applications") or []:
+                        if not isinstance(app_item, dict):
+                            continue
+                        a_name = str(app_item.get("name") or "")
+                        a_ns = str(app_item.get("namespace") or "")
+                        a_proj = str(app_item.get("project") or "default")
+                        a_sync = str(app_item.get("sync_status") or "Unknown")
+                        a_health = str(app_item.get("health_status") or "Unknown")
+                        a_repo = str(app_item.get("repo_url") or "")
+                        if not a_name:
+                            continue
+                        hay = f"argocd {a_name} {a_ns} {a_proj} {a_sync} {a_health} {a_repo}".lower()
+                        argocd_app_entries.append((a_name, a_ns, a_proj, a_sync, a_health, hay))
+            if raw_sm_json:
+                try:
+                    sm = json.loads(raw_sm_json)
+                except Exception:
+                    sm = {}
+                if isinstance(sm, dict) and sm.get("is_active"):
+                    for cp in sm.get("control_planes") or []:
+                        if not isinstance(cp, dict):
+                            continue
+                        cp_name = str(cp.get("name") or "")
+                        cp_ns = str(cp.get("namespace") or "")
+                        cp_ver = str(cp.get("version") or "")
+                        cp_type = str(cp.get("type") or "")
+                        hay = f"servicemesh mesh controlplane {cp_name} {cp_ns} {cp_ver} {cp_type}".lower()
+                        service_mesh_entries.append(("ControlPlane", cp_name, cp_ns, cp_ver or cp_type, [], hay))
+                    traffic = sm.get("traffic") or {}
+                    for gw in traffic.get("gateways") or []:
+                        if not isinstance(gw, dict):
+                            continue
+                        gw_name = str(gw.get("name") or "")
+                        gw_ns = str(gw.get("namespace") or "")
+                        gw_hosts = []
+                        for srv in gw.get("servers") or []:
+                            if isinstance(srv, dict):
+                                gw_hosts.extend([str(h) for h in (srv.get("hosts") or []) if h])
+                        hay = f"servicemesh mesh gateway {gw_name} {gw_ns} {' '.join(gw_hosts)}".lower()
+                        service_mesh_entries.append(("Gateway", gw_name, gw_ns, "", gw_hosts[:3], hay))
+                    for vs in traffic.get("virtual_services") or []:
+                        if not isinstance(vs, dict):
+                            continue
+                        vs_name = str(vs.get("name") or "")
+                        vs_ns = str(vs.get("namespace") or "")
+                        vs_hosts = [str(h) for h in (vs.get("hosts") or []) if h]
+                        vs_gws = [str(g) for g in (vs.get("gateways") or []) if g]
+                        hay = f"servicemesh mesh virtualservice {vs_name} {vs_ns} {' '.join(vs_hosts)} {' '.join(vs_gws)}".lower()
+                        service_mesh_entries.append(("VirtualService", vs_name, vs_ns, "", vs_hosts[:3], hay))
+            updates[cid] = {
+                "snap_id": sid,
+                "projects": proj_entries,
+                "nodes": node_entries,
+                "operators": operator_entries,
+                "pvcs": pvc_entries,
+                "redis_clusters": redis_cluster_entries,
+                "redis_databases": redis_db_entries,
+                "argocd_apps": argocd_app_entries,
+                "service_mesh": service_mesh_entries,
+            }
         with _SEARCH_INDEX_LOCK:
             _SEARCH_INDEX.update(updates)
 
@@ -2050,7 +2271,14 @@ def universal_fleet_search(
 
     projects_matches = []
     nodes_matches = []
+    operators_matches = []
+    pvcs_matches = []
+    redis_clusters_matches = []
+    redis_databases_matches = []
+    argocd_apps_matches = []
+    service_mesh_matches = []
     mapid_trees: dict = {}
+    include_ops_mesh = bool(user and user.is_operator)
 
     if query:
         index = _get_search_index(session, [c.id for c in clusters])
@@ -2149,6 +2377,100 @@ def universal_fleet_search(
                         if len(c_branch["nodes"]) < 8:
                             c_branch["nodes"].append({"name": n_name, "vcpu": vcpu})
 
+            # Search Redis clusters (REC instances)
+            c_name_l = (c.name or "").lower()
+            for r_name, r_ns, op_ver, r_tag, api_status, db_count, r_hay in entry.get("redis_clusters") or []:
+                if query in r_hay or query in c_name_l:
+                    if len(redis_clusters_matches) < 15:
+                        redis_clusters_matches.append({
+                            "name": r_name,
+                            "namespace": r_ns,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                            "datacenter": dc,
+                            "operator_version": op_ver,
+                            "rec_image_tag": r_tag,
+                            "api_status": api_status,
+                            "database_count": db_count,
+                        })
+
+            # Search Redis databases
+            for db_name, db_ver, db_mods, is_lagging, db_hay in entry.get("redis_databases") or []:
+                if query in db_hay or query in c_name_l:
+                    if len(redis_databases_matches) < 25:
+                        redis_databases_matches.append({
+                            "name": db_name,
+                            "redis_version": db_ver,
+                            "modules": db_mods,
+                            "is_lagging": is_lagging,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                            "datacenter": dc,
+                        })
+
+            # Search Operators (CSVs)
+            for c_name, c_display, c_ver, c_ns, c_phase, op_hay in entry.get("operators") or []:
+                if query in op_hay or query in c_name_l:
+                    if len(operators_matches) < 20:
+                        operators_matches.append({
+                            "name": c_name,
+                            "display_name": c_display,
+                            "version": c_ver,
+                            "namespace": c_ns,
+                            "phase": c_phase,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                        })
+
+            # Search PVCs (Storage)
+            for pvc_name, pvc_ns, sc, cap, phase, pvc_hay in entry.get("pvcs") or []:
+                if query in pvc_hay:
+                    if len(pvcs_matches) < 20:
+                        pvcs_matches.append({
+                            "name": pvc_name,
+                            "namespace": pvc_ns,
+                            "storage_class": sc,
+                            "capacity": cap,
+                            "phase": phase,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                        })
+
+            if include_ops_mesh:
+                # Search ArgoCD Applications
+                for a_name, a_ns, a_proj, a_sync, a_health, a_hay in entry.get("argocd_apps") or []:
+                    if query in a_hay or query in c_name_l:
+                        if len(argocd_apps_matches) < 20:
+                            argocd_apps_matches.append({
+                                "name": a_name,
+                                "namespace": a_ns,
+                                "project": a_proj,
+                                "sync_status": a_sync,
+                                "health_status": a_health,
+                                "cluster_id": c.id,
+                                "cluster_name": c.name,
+                                "environment": env,
+                            })
+
+                # Search Service Mesh (ControlPlanes, Gateways, VirtualServices)
+                for sm_kind, sm_name, sm_ns, sm_meta, sm_hosts, sm_hay in entry.get("service_mesh") or []:
+                    if query in sm_hay or query in c_name_l:
+                        if len(service_mesh_matches) < 20:
+                            service_mesh_matches.append({
+                                "kind": sm_kind,
+                                "name": sm_name,
+                                "namespace": sm_ns,
+                                "meta": sm_meta,
+                                "hosts": sm_hosts,
+                                "cluster_id": c.id,
+                                "cluster_name": c.name,
+                                "environment": env,
+                            })
+
     formatted_mapids = []
     for m_key, tree in list(mapid_trees.items())[:6]:
         formatted_mapids.append(
@@ -2165,6 +2487,12 @@ def universal_fleet_search(
         "projects": projects_matches,
         "nodes": nodes_matches,
         "clusters": matched_clusters,
+        "operators": operators_matches,
+        "pvcs": pvcs_matches,
+        "redis_clusters": redis_clusters_matches,
+        "redis_databases": redis_databases_matches,
+        "argocd_apps": argocd_apps_matches,
+        "service_mesh": service_mesh_matches,
     }
 
 

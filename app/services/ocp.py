@@ -321,15 +321,21 @@ def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snaps
                 if host:
                     console_url = f"https://{host}"
             
-            # Extract Service Mesh/ArgoCD info from snapshot if available
+            # Extract Service Mesh/ArgoCD/Redis info from snapshot if available
             has_service_mesh = False
             has_argocd = False
+            has_redis = False
+            redis_api_status = "not_detected"
             
             if snapshot_data.get('service_mesh'):
                 has_service_mesh = snapshot_data['service_mesh'].get('is_active', False)
             
             if snapshot_data.get('argocd'):
                 has_argocd = snapshot_data['argocd'].get('is_active', False)
+
+            if snapshot_data.get('redis'):
+                has_redis = snapshot_data['redis'].get('is_active', False)
+                redis_api_status = snapshot_data['redis'].get('api_status') or ("unconfigured" if has_redis else "not_detected")
 
             return {
                 "id": cluster.id,
@@ -339,7 +345,9 @@ def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snaps
                 "console_url": console_url,
                 "upgrade_status": upgrade_status,
                 "has_service_mesh": has_service_mesh,
-                "has_argocd": has_argocd
+                "has_argocd": has_argocd,
+                "has_redis": has_redis,
+                "redis_api_status": redis_api_status
             }
 
         dyn_client = get_dynamic_client(cluster)
@@ -467,9 +475,27 @@ def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snaps
         except:
             pass
 
+        # Redis Enterprise Check (Lightweight)
+        has_redis = False
+        redis_api_status = "not_detected"
+        try:
+            for rec_ver in ('app.redislabs.com/v1', 'app.redislabs.com/v1alpha1'):
+                try:
+                    rec_api = dyn_client.resources.get(api_version=rec_ver, kind='RedisEnterpriseCluster')
+                    if rec_api.get().items:
+                        has_redis = True
+                        redis_api_status = "connected" if (cluster.redis_username and cluster.redis_password) else "unconfigured"
+                        break
+                except:
+                    pass
+        except:
+            pass
+
         return {
             "has_service_mesh": has_service_mesh,
             "has_argocd": has_argocd,
+            "has_redis": has_redis,
+            "redis_api_status": redis_api_status,
             "id": cluster.id,
             "node_count": node_count,
             "vcpu_count": int(vcpu_count),
@@ -487,7 +513,9 @@ def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snaps
             "console_url": "#",
             "upgrade_status": None,
             "has_service_mesh": False,
-            "has_argocd": False
+            "has_argocd": False,
+            "has_redis": False,
+            "redis_api_status": "not_detected"
         }
 def get_detailed_stats(cluster: Cluster, snapshot_data: Optional[dict] = None):
     try:

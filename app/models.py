@@ -17,6 +17,9 @@ class ClusterBase(SQLModel):
     tags: Optional[str] = None # JSON string of KV pairs
     namespace_cpu_enabled: bool = False
     thanos_url: Optional[str] = None
+    redis_api_url: Optional[str] = None
+    redis_username: Optional[str] = None
+    redis_password: Optional[str] = None
 
 class Cluster(ClusterBase, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -33,6 +36,13 @@ class ClusterRead(ClusterBase):
     def mask_token(cls, v: str) -> str:
         return "********"
 
+    @field_validator('redis_password')
+    @classmethod
+    def mask_redis_password(cls, v: Optional[str]) -> Optional[str]:
+        if v:
+            return "********"
+        return None
+
 class ClusterUpdate(SQLModel):
     name: Optional[str] = None
     unique_id: Optional[str] = None
@@ -43,6 +53,9 @@ class ClusterUpdate(SQLModel):
     tags: Optional[str] = None # JSON string of KV pairs
     namespace_cpu_enabled: Optional[bool] = None
     thanos_url: Optional[str] = None
+    redis_api_url: Optional[str] = None
+    redis_username: Optional[str] = None
+    redis_password: Optional[str] = None
 
 
 class NamespaceCPUCollection(SQLModel, table=True):
@@ -221,6 +234,7 @@ class ClusterSnapshot(SQLModel, table=True):
     data_json: str = Field(sa_column=Column(Text)) # Stores compressed/large JSON blob
     service_mesh_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected mesh details
     argocd_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected argocd details
+    redis_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected Redis Enterprise details
 
 class NamespaceExclusionRule(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

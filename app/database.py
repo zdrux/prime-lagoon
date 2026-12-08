@@ -34,6 +34,9 @@ def create_db_and_tables():
                 "namespace_cpu_enabled": "BOOLEAN NOT NULL DEFAULT 0",
                 "thanos_url": "TEXT",
                 "namespace_cpu_since": "DATE",
+                "redis_api_url": "TEXT",
+                "redis_username": "TEXT",
+                "redis_password": "TEXT",
             }.items():
                 if name not in cluster_columns:
                     conn.execute(text(f"ALTER TABLE cluster ADD COLUMN {name} {definition}"))
@@ -74,10 +77,11 @@ def create_db_and_tables():
                         print(f"MIGRATION: Adding '{col}' column to clustersnapshot table...")
                         conn.execute(text(f'ALTER TABLE clustersnapshot ADD COLUMN "{col}" {sql_type}'))
                 
-                # New Migration for ServiceMesh/ArgoCD
+                # New Migration for ServiceMesh/ArgoCD/Redis
                 new_cols = {
                     "service_mesh_json": "TEXT",
-                    "argocd_json": "TEXT"
+                    "argocd_json": "TEXT",
+                    "redis_json": "TEXT"
                 }
                 for col, sql_type in new_cols.items():
                     if col not in columns:

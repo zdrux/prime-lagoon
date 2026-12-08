@@ -86,6 +86,12 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "default_role": "operator",
     },
     {
+        "key": "redis",
+        "label": "Redis Enterprise",
+        "description": "Fleet-wide Redis Enterprise version matrix and database catalog.",
+        "default_role": "user",
+    },
+    {
         "key": "tools",
         "label": "Tools (LDAP Lookup)",
         "description": "Search directory users, groups, and memberships across configured LDAP domains.",

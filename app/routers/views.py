@@ -194,7 +194,9 @@ def _group_clusters_with_status(clusters, session):
             if "id" in c:
                 status_map[c["id"]] = {
                     "has_service_mesh": stats.get("has_service_mesh", False),
-                    "has_argocd": stats.get("has_argocd", False)
+                    "has_argocd": stats.get("has_argocd", False),
+                    "has_redis": stats.get("has_redis", False),
+                    "redis_api_status": stats.get("redis_api_status", "not_detected"),
                 }
 
     # 2. Identify missing clusters (Cache Miss)
@@ -219,12 +221,17 @@ def _group_clusters_with_status(clusters, session):
                 .where(ClusterSnapshot.cluster_id.in_(missing_ids))\
                 .group_by(ClusterSnapshot.cluster_id)
             
-            statement = select(ClusterSnapshot.cluster_id, ClusterSnapshot.service_mesh_json, ClusterSnapshot.argocd_json)\
-                .where(ClusterSnapshot.id.in_(subq))
+            statement = select(
+                ClusterSnapshot.cluster_id,
+                ClusterSnapshot.service_mesh_json,
+                ClusterSnapshot.argocd_json,
+                ClusterSnapshot.redis_json,
+            ).where(ClusterSnapshot.id.in_(subq))
                 
             results = session.exec(statement).all()
             
-            for cid, sm_json, cd_json in results:
+            from app.services.redis_enterprise import extract_redis_summary_flags
+            for cid, sm_json, cd_json, re_json in results:
                 has_sm = False
                 has_cd = False
                 
@@ -237,8 +244,15 @@ def _group_clusters_with_status(clusters, session):
                     try:
                         if json.loads(cd_json).get("is_active"): has_cd = True
                     except: pass
+
+                re_flags = extract_redis_summary_flags(re_json)
                     
-                status_map[cid] = {"has_service_mesh": has_sm, "has_argocd": has_cd}
+                status_map[cid] = {
+                    "has_service_mesh": has_sm,
+                    "has_argocd": has_cd,
+                    "has_redis": re_flags["has_redis"],
+                    "redis_api_status": re_flags["redis_api_status"],
+                }
                 
         except Exception as e:
             print(f"Error fetching batch status for sidebar: {e}")
@@ -250,9 +264,11 @@ def _group_clusters_with_status(clusters, session):
         c_dict = c.model_dump()
         
         # Inject Status
-        st = status_map.get(c.id, {"has_service_mesh": False, "has_argocd": False})
+        st = status_map.get(c.id, {"has_service_mesh": False, "has_argocd": False, "has_redis": False, "redis_api_status": "not_detected"})
         c_dict['has_service_mesh'] = st['has_service_mesh']
         c_dict['has_argocd'] = st['has_argocd']
+        c_dict['has_redis'] = st.get('has_redis', False)
+        c_dict['redis_api_status'] = st.get('redis_api_status', 'not_detected')
         
         dc = c.datacenter if c.datacenter else "Other"
         if dc not in by_dc:
@@ -357,6 +373,25 @@ def cluster_storage_analytics_view(cluster_id: int, request: Request, session: S
         "page": "cluster_storage",
         "storage_cluster_id": cluster.id,
         "storage_cluster_name": cluster.name,
+        "user": user,
+        "page_access": template_page_access(user, session)
+    })
+
+
+@router.get("/redis", response_class=HTMLResponse)
+def redis_fleet_view(request: Request, session: Session = Depends(get_session), user: User = Depends(get_current_user_optional)):
+    if is_ldap_enabled(session) and not user:
+        return RedirectResponse(url="/login")
+    require_page_access("redis", user, session)
+
+    clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
+    clusters_by_dc = _group_clusters_with_status(clusters, session)
+
+    return templates.TemplateResponse(request, "redis.html", {
+        "request": request,
+        "clusters": clusters,
+        "clusters_by_dc": clusters_by_dc,
+        "page": "redis",
         "user": user,
         "page_access": template_page_access(user, session)
     })

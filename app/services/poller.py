@@ -6,6 +6,7 @@ from app.database import engine
 from app.time_utils import as_utc
 from app.models import Cluster, ClusterSnapshot, LicenseUsage, LicenseRule, MapidLicenseUsage
 from app.services.ocp import fetch_resources, parse_cpu, get_val, get_service_mesh_details, get_argocd_details
+from app.services.redis_enterprise import get_redis_details
 from app.services.license import calculate_licenses, calculate_mapid_usage
 
 logger = logging.getLogger(__name__)
@@ -328,6 +329,13 @@ def poll_cluster(
         except Exception as e:
              logger.error(f"Error checking ArgoCD for {cluster.name}: {e}")
 
+        # 1.7 Fetch Redis Enterprise Details (K8s discovery + optional REST API)
+        redis_data = {}
+        try:
+             redis_data = get_redis_details(cluster, snapshot_csvs=snapshot_data.get("csvs"))
+        except Exception as e:
+             logger.error(f"Error checking Redis Enterprise for {cluster.name}: {e}")
+
 
         # 2. Calculate Stats from collected resources
         nodes = snapshot_data.get("nodes", [])
@@ -390,6 +398,7 @@ def poll_cluster(
             licensed_node_count=lic_data["node_count"],
             service_mesh_json=json.dumps(sm_data, default=str),
             argocd_json=json.dumps(argocd_data, default=str),
+            redis_json=json.dumps(redis_data, default=str),
             data_json=json.dumps(snapshot_data, default=str) # default=str handles datetime objects in k8s responses
         )
         session.add(snapshot)
@@ -410,9 +419,10 @@ def poll_cluster(
                 compacted_any = False
                 for old in old_snaps:
                     needs_compact = False
-                    if old.service_mesh_json is not None or old.argocd_json is not None:
+                    if old.service_mesh_json is not None or old.argocd_json is not None or old.redis_json is not None:
                         old.service_mesh_json = None
                         old.argocd_json = None
+                        old.redis_json = None
                         needs_compact = True
                     if old.data_json and len(old.data_json) > 2 and '"compacted": true' not in old.data_json[:40]:
                         old.data_json = _compact_snapshot_data_json(old.data_json)

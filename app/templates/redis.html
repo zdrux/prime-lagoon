@@ -1,0 +1,360 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header" style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem;">
+    <div>
+        <h1 class="page-title"><i class="fas fa-database" style="color:#ef4444;"></i> Redis Enterprise Fleet</h1>
+        <p style="opacity:0.65; font-size:0.88rem; margin:0.25rem 0 0;">
+            Fleet-wide Redis Enterprise operator, REC image tag, database, and module version catalog.
+        </p>
+    </div>
+    <div style="display:flex; gap:0.5rem; align-items:center;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="exportRedisMatrix()">
+            <i class="fas fa-file-excel"></i> Export Excel
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="loadRedisFleet()">
+            <i class="fas fa-sync-alt"></i> Reload
+        </button>
+    </div>
+</div>
+
+<!-- KPI Summary Strip -->
+<div id="redis-fleet-kpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:1rem; margin-bottom:1.25rem;">
+    <div class="card" style="padding:1rem;">
+        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Redis Clusters</div>
+        <div id="kpi-redis-clusters" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem;">-</div>
+        <div id="kpi-redis-clusters-sub" style="font-size:0.76rem; opacity:0.65;">Loading...</div>
+    </div>
+    <div class="card" style="padding:1rem;">
+        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">API Linked</div>
+        <div id="kpi-api-linked" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem; color:var(--success-color);">-</div>
+        <div id="kpi-api-linked-sub" style="font-size:0.76rem; opacity:0.65;">Cluster Viewer API</div>
+    </div>
+    <div class="card" style="padding:1rem;">
+        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Total Databases</div>
+        <div id="kpi-total-dbs" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem;">-</div>
+        <div id="kpi-db-versions-sub" style="font-size:0.76rem; opacity:0.65; font-family:monospace;">-</div>
+    </div>
+    <div class="card" style="padding:1rem;">
+        <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Version Drift</div>
+        <div id="kpi-lagging-dbs" style="font-size:1.5rem; font-weight:700; margin-top:0.25rem;">-</div>
+        <div style="font-size:0.76rem; opacity:0.65;">DBs lagging bundled REC</div>
+    </div>
+</div>
+
+<!-- Sub-tabs -->
+<div class="ocp-tab-bar" style="margin-bottom:1rem;">
+    <button type="button" class="ocp-tab-btn active" id="tab-btn-matrix" onclick="switchRedisFleetTab('matrix')">
+        <i class="fas fa-table"></i> Version Matrix
+    </button>
+    <button type="button" class="ocp-tab-btn" id="tab-btn-databases" onclick="switchRedisFleetTab('databases')">
+        <i class="fas fa-list"></i> All Databases (<span id="tab-db-count">0</span>)
+    </button>
+</div>
+
+<!-- Tab 1: Version Matrix -->
+<div id="redis-tab-matrix" class="card fade-in" style="padding:1.25rem;">
+    <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; margin-bottom:1rem;">
+        <select id="matrix-env-filter" class="form-input" style="width:auto;" onchange="renderRedisMatrix()">
+            <option value="">All Environments</option>
+            <option value="PROD">PROD</option>
+            <option value="UAT">UAT</option>
+            <option value="DEV">DEV</option>
+        </select>
+        <select id="matrix-status-filter" class="form-input" style="width:auto;" onchange="renderRedisMatrix()">
+            <option value="">All API States</option>
+            <option value="connected">API Linked</option>
+            <option value="unconfigured">K8s Only (Not Linked)</option>
+            <option value="error">API Error</option>
+        </select>
+        <input type="text" id="matrix-search" class="form-input" style="max-width:280px;" placeholder="Filter cluster, operator, REC tag, module..." oninput="renderRedisMatrix()">
+    </div>
+    <div class="table-container">
+        <table class="data-table" id="redis-matrix-table">
+            <thead>
+                <tr>
+                    <th>Cluster</th>
+                    <th>Env</th>
+                    <th>Operator</th>
+                    <th>REC Image Tag</th>
+                    <th>Database Versions</th>
+                    <th>Modules</th>
+                    <th>DBs</th>
+                    <th>API Status</th>
+                </tr>
+            </thead>
+            <tbody id="redis-matrix-body">
+                <tr><td colspan="8" style="text-align:center; padding:2rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading Redis fleet inventory...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Tab 2: All Databases -->
+<div id="redis-tab-databases" class="card fade-in" style="padding:1.25rem; display:none;">
+    <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; margin-bottom:1rem;">
+        <select id="db-env-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
+            <option value="">All Environments</option>
+            <option value="PROD">PROD</option>
+            <option value="UAT">UAT</option>
+            <option value="DEV">DEV</option>
+        </select>
+        <select id="db-cluster-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
+            <option value="">All Clusters</option>
+        </select>
+        <select id="db-version-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
+            <option value="">All Redis Versions</option>
+        </select>
+        <select id="db-module-filter" class="form-input" style="width:auto;" onchange="renderRedisDatabases()">
+            <option value="">All Modules</option>
+        </select>
+        <input type="text" id="db-search" class="form-input" style="max-width:260px;" placeholder="Search database name..." oninput="renderRedisDatabases()">
+    </div>
+    <div class="table-container">
+        <table class="data-table" id="redis-dbs-table">
+            <thead>
+                <tr>
+                    <th>Database</th>
+                    <th>Cluster</th>
+                    <th>Env</th>
+                    <th>Redis Version</th>
+                    <th>Modules</th>
+                    <th>Memory</th>
+                    <th>Shards</th>
+                    <th>HA</th>
+                    <th>Persistence</th>
+                </tr>
+            </thead>
+            <tbody id="redis-dbs-body">
+                <tr><td colspan="9" style="text-align:center; padding:2rem;">No databases loaded yet.</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+let redisFleetData = { summary: {}, clusters: [], databases: [] };
+
+function escHtml(v) {
+    return String(v ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
+function fmtBytes(bytes) {
+    if (bytes === null || bytes === undefined || isNaN(Number(bytes))) return '-';
+    const b = Number(bytes);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(0)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+}
+
+function switchRedisFleetTab(tab) {
+    document.getElementById('redis-tab-matrix').style.display = tab === 'matrix' ? 'block' : 'none';
+    document.getElementById('redis-tab-databases').style.display = tab === 'databases' ? 'block' : 'none';
+    document.getElementById('tab-btn-matrix').classList.toggle('active', tab === 'matrix');
+    document.getElementById('tab-btn-databases').classList.toggle('active', tab === 'databases');
+}
+
+async function loadRedisFleet() {
+    try {
+        const res = await fetch('/api/redis/fleet');
+        if (!res.ok) throw new Error('Failed to load Redis fleet data');
+        redisFleetData = await res.json();
+        renderRedisKpis();
+        populateDbFilters();
+        renderRedisMatrix();
+        renderRedisDatabases();
+    } catch (err) {
+        document.getElementById('redis-matrix-body').innerHTML =
+            `<tr><td colspan="8" style="text-align:center; padding:1.5rem; color:var(--danger-color);">${escHtml(err.message)}</td></tr>`;
+    }
+}
+
+function renderRedisKpis() {
+    const s = redisFleetData.summary || {};
+    document.getElementById('kpi-redis-clusters').textContent = s.redis_clusters ?? 0;
+    document.getElementById('kpi-redis-clusters-sub').textContent = `of ${s.total_clusters ?? 0} total OCP clusters`;
+    document.getElementById('kpi-api-linked').textContent = s.api_linked_clusters ?? 0;
+    document.getElementById('kpi-api-linked-sub').textContent =
+        `${s.unconfigured_clusters ?? 0} K8s-only · ${s.error_clusters ?? 0} error`;
+    document.getElementById('kpi-total-dbs').textContent = s.total_databases ?? 0;
+    document.getElementById('kpi-db-versions-sub').textContent =
+        (s.distinct_db_versions || []).length ? s.distinct_db_versions.join(', ') : 'No linked DBs yet';
+    const lagEl = document.getElementById('kpi-lagging-dbs');
+    lagEl.textContent = s.lagging_databases ?? 0;
+    lagEl.style.color = (s.lagging_databases || 0) > 0 ? '#fcd34d' : 'var(--success-color)';
+    document.getElementById('tab-db-count').textContent = s.total_databases ?? 0;
+}
+
+function populateDbFilters() {
+    const dbs = redisFleetData.databases || [];
+    const clusters = [...new Set(dbs.map(d => d.cluster_name).filter(Boolean))].sort();
+    const versions = [...new Set(dbs.map(d => d.redis_version).filter(Boolean))].sort();
+    const modules = [...new Set(dbs.flatMap(d => (d.modules || []).map(m => m.display_name || m.module_name)).filter(Boolean))].sort();
+
+    const fill = (id, items, defaultLabel) => {
+        const el = document.getElementById(id);
+        const cur = el.value;
+        el.innerHTML = `<option value="">${defaultLabel}</option>` +
+            items.map(v => `<option value="${escHtml(v)}">${escHtml(v)}</option>`).join('');
+        el.value = cur;
+    };
+    fill('db-cluster-filter', clusters, 'All Clusters');
+    fill('db-version-filter', versions, 'All Redis Versions');
+    fill('db-module-filter', modules, 'All Modules');
+}
+
+function renderRedisMatrix() {
+    const tbody = document.getElementById('redis-matrix-body');
+    const envFilter = document.getElementById('matrix-env-filter').value;
+    const statusFilter = document.getElementById('matrix-status-filter').value;
+    const q = (document.getElementById('matrix-search').value || '').trim().toLowerCase();
+
+    const rows = (redisFleetData.clusters || []).filter(c => {
+        if (envFilter && (c.environment || '').toUpperCase() !== envFilter) return false;
+        if (statusFilter && c.api_status !== statusFilter) return false;
+        if (q) {
+            const hay = [
+                c.cluster_name, c.environment, c.datacenter, c.operator_version, c.rec_image_tag,
+                ...Object.keys(c.database_versions || {}),
+                ...(c.modules || []).map(m => `${m.display_name} ${m.module_name} ${m.semantic_version}`)
+            ].join(' ').toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; opacity:0.65;">No Redis Enterprise clusters detected in the latest snapshots. Run a cluster poll to auto-detect REC instances.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map(c => {
+        const dbVerEntries = Object.entries(c.database_versions || {}).sort((a, b) => b[1] - a[1]);
+        const dbVerHtml = c.api_status === 'connected'
+            ? (dbVerEntries.length
+                ? dbVerEntries.map(([v, cnt]) => `<span class="badge" style="background:rgba(255,255,255,0.07); font-family:monospace; font-size:0.75rem; margin:1px;">${escHtml(v)} (${cnt})</span>`).join(' ')
+                    + (c.has_version_drift ? ` <span title="${c.lagging_database_count} DB(s) lagging bundled REC ${escHtml(c.latest_bundled_redis_version)}" style="color:#fcd34d;">⚠</span>` : '')
+                : '<span style="opacity:0.45;">None</span>')
+            : '<span style="opacity:0.45; font-size:0.8rem;">API not linked</span>';
+
+        const modHtml = c.api_status === 'connected'
+            ? ((c.modules || []).length
+                ? c.modules.map(m => `<span class="badge badge-blue" style="font-size:0.72rem; margin:1px;">${escHtml(m.display_name || m.module_name)} ${escHtml(m.semantic_version)}</span>`).join(' ')
+                : '<span style="opacity:0.45;">None</span>')
+            : '<span style="opacity:0.45; font-size:0.8rem;">-</span>';
+
+        let statusHtml = '';
+        if (c.api_status === 'connected') {
+            statusHtml = '<span class="badge badge-green" style="font-size:0.72rem;">Linked</span>';
+        } else if (c.api_status === 'error') {
+            statusHtml = `<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.72rem;" title="${escHtml(c.api_error || '')}">API Error</span>`;
+        } else {
+            statusHtml = '<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; font-size:0.72rem;">K8s Only</span>';
+        }
+        if (window.isAdmin && c.api_status !== 'connected') {
+            statusHtml += ` <a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(c.cluster_id)}" style="font-size:0.75rem; margin-left:6px; color:var(--accent-color);">Configure →</a>`;
+        }
+
+        const envClass = c.environment === 'PROD' ? 'badge-purple' : (c.environment === 'UAT' ? 'badge-blue' : 'badge-green');
+        return `
+            <tr>
+                <td style="font-weight:600;">
+                    <a href="/dashboard?cluster=${encodeURIComponent(c.cluster_id)}&resource=redis" style="color:var(--accent-color); text-decoration:none;">
+                        ${escHtml(c.cluster_name)}
+                    </a>
+                </td>
+                <td><span class="badge ${envClass}" style="font-size:0.7rem;">${escHtml(c.environment)}</span></td>
+                <td style="font-family:monospace; font-size:0.84rem;">${escHtml(c.operator_version || '-')}</td>
+                <td style="font-family:monospace; font-size:0.84rem;">${escHtml(c.rec_image_tag || '-')}</td>
+                <td>${dbVerHtml}</td>
+                <td>${modHtml}</td>
+                <td style="font-family:monospace;">${c.api_status === 'connected' ? c.database_count : '-'}</td>
+                <td>${statusHtml}</td>
+            </tr>`;
+    }).join('');
+}
+
+function renderRedisDatabases() {
+    const tbody = document.getElementById('redis-dbs-body');
+    const envF = document.getElementById('db-env-filter').value;
+    const clF = document.getElementById('db-cluster-filter').value;
+    const verF = document.getElementById('db-version-filter').value;
+    const modF = document.getElementById('db-module-filter').value;
+    const q = (document.getElementById('db-search').value || '').trim().toLowerCase();
+
+    const rows = (redisFleetData.databases || []).filter(d => {
+        if (envF && (d.environment || '').toUpperCase() !== envF) return false;
+        if (clF && d.cluster_name !== clF) return false;
+        if (verF && d.redis_version !== verF) return false;
+        if (modF && !(d.modules || []).some(m => (m.display_name || m.module_name) === modF)) return false;
+        if (q && !(d.name || '').toLowerCase().includes(q)) return false;
+        return true;
+    });
+
+    if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:2rem; opacity:0.65;">No matching databases found.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map(d => {
+        const mods = (d.modules || []).length
+            ? d.modules.map(m => `<span class="badge badge-blue" style="font-size:0.72rem; margin:1px;">${escHtml(m.display_name || m.module_name)} ${escHtml(m.semantic_version)}</span>`).join(' ')
+            : '<span style="opacity:0.45;">None</span>';
+        const drift = d.is_lagging
+            ? ` <span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.68rem;" title="Older than bundled REC ${escHtml(d.latest_bundled_redis_version)}">Lagging</span>`
+            : '';
+        return `
+            <tr>
+                <td style="font-weight:600;">${escHtml(d.name)}</td>
+                <td><a href="/dashboard?cluster=${encodeURIComponent(d.cluster_id)}&resource=redis" style="color:var(--accent-color); text-decoration:none;">${escHtml(d.cluster_name)}</a></td>
+                <td><span class="badge badge-green" style="font-size:0.7rem;">${escHtml(d.environment)}</span></td>
+                <td style="font-family:monospace;">${escHtml(d.redis_version)}${drift}</td>
+                <td>${mods}</td>
+                <td style="font-family:monospace;">${fmtBytes(d.memory_size)}</td>
+                <td style="font-family:monospace;">${d.shards_count ?? '-'}</td>
+                <td>${d.replication ? '<span class="badge badge-green" style="font-size:0.7rem;">HA</span>' : '<span style="opacity:0.5;">No</span>'}</td>
+                <td style="font-size:0.82rem; opacity:0.85;">${escHtml(d.persistence || 'disabled')}</td>
+            </tr>`;
+    }).join('');
+}
+
+function exportRedisMatrix() {
+    if (typeof XLSX === 'undefined') {
+        alert('Excel export library not loaded.');
+        return;
+    }
+    const matrixRows = (redisFleetData.clusters || []).map(c => ({
+        Cluster: c.cluster_name,
+        Environment: c.environment,
+        Datacenter: c.datacenter,
+        Operator: c.operator_version || '',
+        'REC Image Tag': c.rec_image_tag || '',
+        'Database Versions': Object.entries(c.database_versions || {}).map(([v, n]) => `${v} (${n})`).join(', '),
+        Modules: (c.modules || []).map(m => `${m.display_name || m.module_name} ${m.semantic_version}`).join(', '),
+        'Database Count': c.api_status === 'connected' ? c.database_count : '',
+        'API Status': c.api_status
+    }));
+    const dbRows = (redisFleetData.databases || []).map(d => ({
+        Database: d.name,
+        Cluster: d.cluster_name,
+        Environment: d.environment,
+        'Redis Version': d.redis_version,
+        Lagging: d.is_lagging ? 'Yes' : 'No',
+        Modules: (d.modules || []).map(m => `${m.display_name || m.module_name} ${m.semantic_version}`).join(', '),
+        Memory: fmtBytes(d.memory_size),
+        Shards: d.shards_count ?? '',
+        Replication: d.replication ? 'Yes' : 'No',
+        Persistence: d.persistence || ''
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(matrixRows), 'Version Matrix');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dbRows), 'All Databases');
+    XLSX.writeFile(wb, 'redis-enterprise-inventory.xlsx');
+}
+
+document.addEventListener('DOMContentLoaded', loadRedisFleet);
+</script>
+{% endblock %}

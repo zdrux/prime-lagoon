@@ -8,6 +8,12 @@ from pydantic import BaseModel
 from app.database import get_session
 from app.models import Cluster, ClusterCreate, ClusterRead, ClusterUpdate, AppConfig, ClusterSnapshot, NamespaceCPUCollection, NamespaceCPUDaily, User
 from app.services.namespace_cpu import ThanosQueryError, eastern_today, test_monitoring_connection, valid_thanos_url
+from app.services.redis_enterprise import (
+    discover_redis_k8s,
+    normalize_redis_api_url,
+    test_redis_connection,
+    valid_redis_api_url,
+)
 from app.services.scheduler import refresh_jobs
 from app.dependencies import admin_required, operator_allowed
 import os
@@ -126,6 +132,63 @@ class MonitoringTestRequest(BaseModel):
     cluster_id: Optional[int] = None
 
 
+class RedisTestRequest(BaseModel):
+    redis_api_url: Optional[str] = None
+    redis_username: str
+    redis_password: str
+    cluster_id: Optional[int] = None
+
+
+@router.post("/clusters/test-redis")
+def test_cluster_redis(
+    data: RedisTestRequest,
+    session: Session = Depends(get_session),
+    user: User = Depends(admin_required),
+):
+    username = (data.redis_username or "").strip()
+    password = data.redis_password or ""
+    db_cluster = session.get(Cluster, data.cluster_id) if data.cluster_id is not None else None
+
+    if password == "********":
+        password = (db_cluster.redis_password or "") if db_cluster else ""
+    if not username or not password:
+        raise HTTPException(422, "Enter both Redis Cluster Viewer username and password.")
+
+    api_url = normalize_redis_api_url(data.redis_api_url)
+    if not api_url and db_cluster:
+        # Try latest snapshot's discovered Route URL first
+        snap = session.exec(
+            select(ClusterSnapshot)
+            .where(ClusterSnapshot.cluster_id == db_cluster.id, ClusterSnapshot.status == "Success")
+            .order_by(ClusterSnapshot.timestamp.desc())
+            .limit(1)
+        ).first()
+        if snap and snap.redis_json:
+            try:
+                api_url = json.loads(snap.redis_json).get("discovered_api_url") or json.loads(snap.redis_json).get("api_url")
+            except Exception:
+                pass
+        if not api_url:
+            try:
+                discovered = discover_redis_k8s(db_cluster)
+                api_url = discovered.get("discovered_api_url")
+            except Exception:
+                pass
+
+    if not api_url or not valid_redis_api_url(api_url):
+        raise HTTPException(
+            422,
+            "Could not auto-discover a Redis API Route for this cluster. Enter a Redis API URL override (e.g. https://api-redis.example.com).",
+        )
+
+    try:
+        return test_redis_connection(api_url, username, password)
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"Redis API connection failed ({exc}).") from exc
+
+
 @router.post("/clusters/test-monitoring")
 def test_cluster_monitoring(
     data: MonitoringTestRequest, session: Session = Depends(get_session),
@@ -147,10 +210,33 @@ def test_cluster_monitoring(
     return {"message": "Thanos accepted the cluster token and returned a query result."}
 
 
+def configure_redis_credentials(
+    cluster: Cluster,
+    redis_api_url: Optional[str],
+    redis_username: Optional[str],
+    redis_password: Optional[str],
+    update_password: bool = True,
+):
+    cleaned_url = normalize_redis_api_url(redis_api_url)
+    if cleaned_url and not valid_redis_api_url(cleaned_url):
+        raise HTTPException(status_code=422, detail="Enter a valid HTTP/HTTPS Redis Enterprise API URL.")
+    cluster.redis_api_url = cleaned_url
+    cluster.redis_username = (redis_username or "").strip() or None
+    if update_password:
+        cluster.redis_password = (redis_password or "").strip() or None
+
+
 @router.post("/clusters/", response_model=ClusterRead)
 def create_cluster(cluster: ClusterCreate, session: Session = Depends(get_session), user: User = Depends(admin_required)):
     db_cluster = Cluster.model_validate(cluster)
     configure_namespace_cpu(db_cluster, cluster.namespace_cpu_enabled, cluster.thanos_url)
+    configure_redis_credentials(
+        db_cluster,
+        cluster.redis_api_url,
+        cluster.redis_username,
+        cluster.redis_password,
+        update_password=True,
+    )
     
     # Try to fetch unique ID immediately
     try:
@@ -589,6 +675,14 @@ def update_cluster(cluster_id: int, cluster: ClusterUpdate, session: Session = D
     # If token is masked, remove it from update so we don't overwrite with '********'
     if cluster_data.get('token') == "********":
         del cluster_data['token']
+
+    if any(k in cluster_data for k in ("redis_api_url", "redis_username", "redis_password")):
+        r_url = cluster_data.pop("redis_api_url", db_cluster.redis_api_url)
+        r_user = cluster_data.pop("redis_username", db_cluster.redis_username)
+        has_pwd_key = "redis_password" in cluster_data
+        r_pwd = cluster_data.pop("redis_password", None)
+        update_pwd = has_pwd_key and r_pwd != "********"
+        configure_redis_credentials(db_cluster, r_url, r_user, r_pwd, update_password=update_pwd)
         
     for key, value in cluster_data.items():
         setattr(db_cluster, key, value)

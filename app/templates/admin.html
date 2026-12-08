@@ -548,6 +548,31 @@
                 </div>
             </div>
 
+            <div class="form-group" style="padding:0.85rem; background:rgba(255,255,255,0.02); border:1px solid var(--border-color); border-radius:8px;">
+                <label class="form-label" style="margin-bottom:0.5rem; display:flex; align-items:center; gap:0.4rem;">
+                    <i class="fas fa-database" style="color:#ef4444;"></i> Redis Enterprise API (Optional)
+                </label>
+                <div style="margin-bottom:0.6rem;">
+                    <label class="form-label" for="c-redis-api-url" style="font-size:0.8rem;">Redis API URL Override</label>
+                    <input type="url" id="c-redis-api-url" class="form-input" placeholder="Auto-discovered from OpenShift Route">
+                    <small style="opacity:0.75;">Leave blank to auto-discover from the <code>api</code> Route in the REC namespace.</small>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-bottom:0.6rem;">
+                    <div>
+                        <label class="form-label" for="c-redis-username" style="font-size:0.8rem;">Cluster Viewer Username</label>
+                        <input type="text" id="c-redis-username" class="form-input" placeholder="ocp-inventory-readonly">
+                    </div>
+                    <div>
+                        <label class="form-label" for="c-redis-password" style="font-size:0.8rem;">Cluster Viewer Password</label>
+                        <input type="password" id="c-redis-password" class="form-input" placeholder="Leave blank if not linked">
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+                    <button class="btn btn-secondary btn-sm" type="button" onclick="testRedisConnection(this)">Test Redis API</button>
+                    <small id="redis-test-status" role="status"></small>
+                </div>
+            </div>
+
             <div class="form-group" style="display:grid; grid-template-columns:1fr 1fr; gap:1rem;">
                 <div>
                     <label class="form-label">Datacenter</label>
@@ -639,6 +664,39 @@
             status.textContent = result.message || result.detail || 'Monitoring connection failed.';
         } catch {
             status.textContent = 'Unable to test the monitoring connection.';
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    async function testRedisConnection(button) {
+        const status = document.getElementById('redis-test-status');
+        const id = document.getElementById('c-id').value;
+        status.textContent = 'Testing…';
+        status.style.color = 'var(--text-secondary)';
+        button.disabled = true;
+        try {
+            const response = await fetch('/api/admin/clusters/test-redis', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    cluster_id: id ? Number(id) : null,
+                    redis_api_url: document.getElementById('c-redis-api-url').value.trim() || null,
+                    redis_username: document.getElementById('c-redis-username').value.trim(),
+                    redis_password: document.getElementById('c-redis-password').value
+                })
+            });
+            const result = await response.json();
+            if (response.ok && result.success) {
+                status.style.color = 'var(--success-color)';
+                status.textContent = result.message || 'Connected to Redis Enterprise API!';
+            } else {
+                status.style.color = 'var(--danger-color)';
+                status.textContent = result.detail || result.message || 'Redis API connection failed.';
+            }
+        } catch {
+            status.style.color = 'var(--danger-color)';
+            status.textContent = 'Unable to test the Redis API connection.';
         } finally {
             button.disabled = false;
         }
@@ -1273,6 +1331,10 @@
         document.getElementById('c-namespace-cpu').checked = false;
         document.getElementById('c-thanos-url').value = '';
         document.getElementById('monitoring-status').textContent = '';
+        document.getElementById('c-redis-api-url').value = '';
+        document.getElementById('c-redis-username').value = '';
+        document.getElementById('c-redis-password').value = '';
+        document.getElementById('redis-test-status').textContent = '';
         document.getElementById('modal-title').innerText = "Add Cluster";
 
         // Reset status
@@ -1299,6 +1361,10 @@
         document.getElementById('c-namespace-cpu').checked = c.namespace_cpu_enabled;
         document.getElementById('c-thanos-url').value = c.thanos_url || '';
         document.getElementById('monitoring-status').textContent = '';
+        document.getElementById('c-redis-api-url').value = c.redis_api_url || '';
+        document.getElementById('c-redis-username').value = c.redis_username || '';
+        document.getElementById('c-redis-password').value = c.redis_password || '';
+        document.getElementById('redis-test-status').textContent = '';
         document.getElementById('c-dc').value = c.datacenter || 'Azure';
         document.getElementById('c-env').value = c.environment || 'DEV';
 
@@ -1326,6 +1392,9 @@
             token: document.getElementById('c-token').value,
             namespace_cpu_enabled: document.getElementById('c-namespace-cpu').checked,
             thanos_url: document.getElementById('c-thanos-url').value.trim() || null,
+            redis_api_url: document.getElementById('c-redis-api-url').value.trim() || null,
+            redis_username: document.getElementById('c-redis-username').value.trim() || null,
+            redis_password: document.getElementById('c-redis-password').value || null,
             datacenter: document.getElementById('c-dc').value,
             environment: document.getElementById('c-env').value,
             tags: JSON.stringify(currentTags)
@@ -1352,6 +1421,11 @@
     }
     // Initialize from URL
     switchTab('{{ active_tab }}');
+    const urlParams = new URLSearchParams(window.location.search);
+    const editClusterId = urlParams.get('edit_cluster');
+    if (editClusterId && window.isAdmin) {
+        editCluster(Number(editClusterId));
+    }
 
     // Missing function to prevent errors
     async function loadDbStats() {

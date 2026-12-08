@@ -50,6 +50,12 @@
                         <span class="nav-label">Cluster Operators</span>
                     </a>
                     {% endif %}
+                    {% if access.get('redis', true) %}
+                    <a href="/redis" class="nav-rail-link {% if page == 'redis' %}active{% endif %}">
+                        <i class="fas fa-database"></i>
+                        <span class="nav-label">Redis Enterprise</span>
+                    </a>
+                    {% endif %}
                 </div>
 
                 <!-- ANALYTICS -->
@@ -227,7 +233,7 @@
             <div class="cmd-input-wrap">
                 <i class="fas fa-search" id="universal-search-icon" style="color:var(--text-secondary);"></i>
                 <i class="fas fa-circle-notch fa-spin" id="universal-search-spinner" style="display:none; color:var(--accent-color);"></i>
-                <input type="text" id="universal-search-input" placeholder="Search MAPID (e.g. 4021), cluster, project, or node..." oninput="handleUniversalSearchInput()">
+                <input type="text" id="universal-search-input" placeholder="Search MAPID (e.g. 4021), cluster, project, node, or Redis DB..." oninput="handleUniversalSearchInput()">
                 <span id="universal-search-status" style="font-size:0.72rem; color:var(--text-secondary); display:none;">Searching...</span>
                 <span class="kbd" style="font-size:0.7rem; padding:2px 6px; border-radius:4px; background:var(--bg-primary); border:1px solid var(--border-color); color:var(--text-secondary);">ESC</span>
             </div>
@@ -237,10 +243,17 @@
                 <button type="button" class="filter-btn" data-scope="projects" onclick="setUniversalSearchScope('projects', this)">Projects</button>
                 <button type="button" class="filter-btn" data-scope="nodes" onclick="setUniversalSearchScope('nodes', this)">Nodes</button>
                 <button type="button" class="filter-btn" data-scope="clusters" onclick="setUniversalSearchScope('clusters', this)">Clusters</button>
+                <button type="button" class="filter-btn" data-scope="redis" onclick="setUniversalSearchScope('redis', this)">Redis</button>
+                <button type="button" class="filter-btn" data-scope="operators" onclick="setUniversalSearchScope('operators', this)">Operators</button>
+                <button type="button" class="filter-btn" data-scope="storage" onclick="setUniversalSearchScope('storage', this)">Storage</button>
+                {% if user and user.is_operator %}
+                <button type="button" class="filter-btn" data-scope="argocd" onclick="setUniversalSearchScope('argocd', this)">ArgoCD</button>
+                <button type="button" class="filter-btn" data-scope="servicemesh" onclick="setUniversalSearchScope('servicemesh', this)">Mesh</button>
+                {% endif %}
             </div>
             <div class="cmd-results" id="universal-search-results">
                 <div style="padding:20px; text-align:center; color:var(--text-secondary); font-size:0.85rem;">
-                    Start typing a MAPID, cluster name, project, or node to search across the fleet.
+                    Start typing a MAPID, cluster name, project, node, or Redis DB to search across the fleet.
                 </div>
             </div>
         </div>
@@ -266,7 +279,9 @@
                         environment: {{ (cl.environment or 'DEV') | tojson }},
                         api_url: {{ (cl.api_url or '') | tojson }},
                         has_service_mesh: {{ 'true' if cl.has_service_mesh else 'false' }},
-                        has_argocd: {{ 'true' if cl.has_argocd else 'false' }}
+                        has_argocd: {{ 'true' if cl.has_argocd else 'false' }},
+                        has_redis: {{ 'true' if cl.has_redis else 'false' }},
+                        redis_api_status: {{ (cl.redis_api_status or 'not_detected') | tojson }}
                     },
                     {% endfor %}
                 {% endfor %}
@@ -279,7 +294,9 @@
                     environment: {{ (cl.environment or 'DEV') | tojson }},
                     api_url: {{ (cl.api_url or '') | tojson }},
                     has_service_mesh: false,
-                    has_argocd: false
+                    has_argocd: false,
+                    has_redis: false,
+                    redis_api_status: "not_detected"
                 },
                 {% endfor %}
             {% endif %}

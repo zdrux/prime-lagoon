@@ -1021,8 +1021,23 @@ function renderClusterRows(clusters) {
         const meta = (window.OCP_CLUSTERS || []).find(x => x.id === c.id) || {};
         const safeName = (c.name || '').replace(/'/g, "\\'");
         const apiUrl = c.api_url || meta.api_url || '';
-        const hasSm = Boolean(c.has_service_mesh || meta.has_service_mesh);
-        const hasCd = Boolean(c.has_argocd || meta.has_argocd);
+        const hasSm = Boolean(c.has_service_mesh || stats.has_service_mesh || meta.has_service_mesh);
+        const hasCd = Boolean(c.has_argocd || stats.has_argocd || meta.has_argocd);
+        const hasRe = Boolean(c.has_redis || stats.has_redis || meta.has_redis);
+        const reStatus = c.redis_api_status || stats.redis_api_status || meta.redis_api_status || (hasRe ? 'unconfigured' : 'not_detected');
+        if (meta && meta.id) {
+            if (hasSm) meta.has_service_mesh = true;
+            if (hasCd) meta.has_argocd = true;
+            if (hasRe) {
+                meta.has_redis = true;
+                meta.redis_api_status = reStatus;
+            }
+        }
+        const reUnlinked = hasRe && reStatus !== 'connected';
+        const reTitle = !hasRe ? 'Redis Enterprise'
+            : (reStatus === 'connected' ? 'Redis Enterprise · API Connected'
+                : (reStatus === 'error' ? 'Redis Enterprise · API Error'
+                    : 'Redis Enterprise · Detected (API credentials not configured)'));
 
         return `
         <tr id="cluster-row-${c.id}">
@@ -1037,6 +1052,7 @@ function renderClusterRows(clusters) {
                     <span class="cluster-tags-aligned">
                         <span class="mini-tag sm ${hasSm ? '' : 'placeholder'}" title="Service Mesh Installed">SM</span>
                         <span class="mini-tag cd ${hasCd ? '' : 'placeholder'}" title="ArgoCD Installed">CD</span>
+                        <span class="mini-tag re ${hasRe ? (reUnlinked ? 're-unlinked' : '') : 'placeholder'}" style="${hasRe ? 'cursor:pointer;' : ''}" ${hasRe ? `onclick="openClusterWorkspace(${c.id}, 'redis', '${safeName}')"` : ''} title="${reTitle}">RE</span>
                     </span>
                 </div>
             </td>
@@ -8827,6 +8843,9 @@ function renderClusterWorkspaceBar(clusterId, activeTab, clusterName) {
     if (window.isAdmin && meta.has_argocd) {
         tabs.push({ id: 'argocd', label: 'ArgoCD', icon: 'fa-sync', action: `openClusterWorkspace(${clusterId}, 'argocd', '${safeName}')` });
     }
+    if (meta.has_redis || activeTab === 'redis') {
+        tabs.push({ id: 'redis', label: 'Redis', icon: 'fa-database', action: `openClusterWorkspace(${clusterId}, 'redis', '${safeName}')` });
+    }
 
     const existing = document.getElementById('cluster-workspace-header');
     if (existing) existing.remove();
@@ -8883,6 +8902,8 @@ function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = n
         loadServiceMesh(clusterId);
     } else if (resourceType === 'argocd' && typeof loadArgoCD === 'function') {
         loadArgoCD(clusterId);
+    } else if (resourceType === 'redis' && typeof loadRedis === 'function') {
+        loadRedis(clusterId);
     } else if (resourceType === 'storage') {
         loadClusterStorageInline(clusterId, name);
     } else if (typeof loadResource === 'function') {
@@ -9136,6 +9157,86 @@ function renderUniversalSearchResults(data) {
         `).join('');
     }
 
+    if ((scope === 'all' || scope === 'redis') && data.redis_databases && data.redis_databases.length) {
+        html += `<div class="cmd-group-label">Redis Databases</div>`;
+        html += data.redis_databases.slice(0, 10).map(db => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${db.cluster_id}, 'redis', '${(db.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-database" style="color:#ef4444; margin-right:8px;"></i><strong>${_escRedisHtml(db.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${_escRedisHtml(db.cluster_name)}</span></span>
+                <span style="display:flex; gap:6px; align-items:center;">
+                    <span class="badge" style="background:rgba(255,255,255,0.07); font-family:monospace; font-size:0.68rem;">${_escRedisHtml(db.redis_version)}</span>
+                    ${db.is_lagging ? `<span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.65rem;">Lagging</span>` : ''}
+                    <span class="badge badge-green" style="font-size:0.68rem;">${_escRedisHtml(db.environment)}</span>
+                </span>
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'all' || scope === 'redis') && data.redis_clusters && data.redis_clusters.length) {
+        html += `<div class="cmd-group-label">Redis Enterprise Clusters</div>`;
+        html += data.redis_clusters.slice(0, 8).map(rc => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${rc.cluster_id}, 'redis', '${(rc.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-database" style="color:#f87171; margin-right:8px;"></i><strong>${_escRedisHtml(rc.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">on ${_escRedisHtml(rc.cluster_name)}${rc.namespace ? ` (${_escRedisHtml(rc.namespace)})` : ''}</span></span>
+                <span style="display:flex; gap:6px; align-items:center;">
+                    ${rc.rec_image_tag ? `<span class="badge badge-blue" style="font-family:monospace; font-size:0.68rem;">${_escRedisHtml(rc.rec_image_tag)}</span>` : ''}
+                    <span class="badge badge-green" style="font-size:0.68rem;">${_escRedisHtml(rc.environment)}</span>
+                </span>
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'all' || scope === 'operators') && data.operators && data.operators.length) {
+        html += `<div class="cmd-group-label">Operators</div>`;
+        html += data.operators.slice(0, 8).map(op => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); window.location.href='/operators';">
+                <span><i class="fas fa-boxes-stacked" style="color:var(--accent-color); margin-right:8px;"></i><strong>${_escRedisHtml(op.display_name || op.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">on ${_escRedisHtml(op.cluster_name)}</span></span>
+                <span style="display:flex; gap:6px; align-items:center;">
+                    ${op.version ? `<span class="badge badge-blue" style="font-family:monospace; font-size:0.68rem;">${_escRedisHtml(op.version)}</span>` : ''}
+                    <span class="badge badge-green" style="font-size:0.68rem;">${_escRedisHtml(op.environment)}</span>
+                </span>
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'all' || scope === 'storage') && data.pvcs && data.pvcs.length) {
+        html += `<div class="cmd-group-label">Storage (PVCs)</div>`;
+        html += data.pvcs.slice(0, 8).map(pvc => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${pvc.cluster_id}, 'storage', '${(pvc.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-hard-drive" style="color:#38bdf8; margin-right:8px;"></i><strong>${_escRedisHtml(pvc.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${_escRedisHtml(pvc.namespace)} · ${_escRedisHtml(pvc.cluster_name)}</span></span>
+                <span style="display:flex; gap:6px; align-items:center;">
+                    ${pvc.capacity ? `<span class="badge" style="background:rgba(255,255,255,0.07); font-family:monospace; font-size:0.68rem;">${_escRedisHtml(pvc.capacity)}</span>` : ''}
+                    ${pvc.storage_class ? `<span class="badge badge-blue" style="font-size:0.68rem;">${_escRedisHtml(pvc.storage_class)}</span>` : ''}
+                </span>
+            </div>
+        `).join('');
+    }
+
+    if ((scope === 'all' || scope === 'argocd') && data.argocd_apps && data.argocd_apps.length) {
+        html += `<div class="cmd-group-label">ArgoCD Applications</div>`;
+        html += data.argocd_apps.slice(0, 8).map(app => {
+            const syncColor = app.sync_status === 'Synced' ? 'badge-green' : 'badge-purple';
+            return `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${app.cluster_id}, 'argocd', '${(app.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-sync" style="color:#fdba74; margin-right:8px;"></i><strong>${_escRedisHtml(app.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">on ${_escRedisHtml(app.cluster_name)}</span></span>
+                <span style="display:flex; gap:6px; align-items:center;">
+                    <span class="badge ${syncColor}" style="font-size:0.68rem;">${_escRedisHtml(app.sync_status)}</span>
+                    <span class="badge badge-blue" style="font-size:0.68rem;">${_escRedisHtml(app.health_status)}</span>
+                </span>
+            </div>`;
+        }).join('');
+    }
+
+    if ((scope === 'all' || scope === 'servicemesh') && data.service_mesh && data.service_mesh.length) {
+        html += `<div class="cmd-group-label">Service Mesh</div>`;
+        html += data.service_mesh.slice(0, 10).map(sm => {
+            const hostHint = (sm.hosts && sm.hosts.length) ? ` · ${sm.hosts.join(', ')}` : (sm.meta ? ` · ${sm.meta}` : '');
+            return `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${sm.cluster_id}, 'servicemesh', '${(sm.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-project-diagram" style="color:#a5b4fc; margin-right:8px;"></i><span class="badge" style="background:rgba(99,102,241,0.2); color:#a5b4fc; font-size:0.65rem; margin-right:6px;">${_escRedisHtml(sm.kind)}</span><strong>${_escRedisHtml(sm.name)}</strong> <span style="color:var(--text-secondary); font-size:0.76rem;">${_escRedisHtml(sm.namespace)} · ${_escRedisHtml(sm.cluster_name)}${_escRedisHtml(hostHint)}</span></span>
+                <span class="badge badge-green" style="font-size:0.68rem;">${_escRedisHtml(sm.environment)}</span>
+            </div>`;
+        }).join('');
+    }
+
     if ((scope === 'all' || scope === 'clusters') && data.clusters && data.clusters.length) {
         html += `<div class="cmd-group-label">Clusters</div>`;
         html += data.clusters.map(c => `
@@ -9146,7 +9247,7 @@ function renderUniversalSearchResults(data) {
         `).join('');
     }
 
-    box.innerHTML = html || `<div style="padding:24px; text-align:center; color:var(--text-secondary);">No matching MAPIDs, clusters, projects, or nodes found.</div>`;
+    box.innerHTML = html || `<div style="padding:24px; text-align:center; color:var(--text-secondary);">No matching MAPIDs, clusters, projects, nodes, or Redis databases found.</div>`;
 }
 
 /* === Fleet Cluster Switcher Flyout Drawer === */
@@ -9293,6 +9394,233 @@ document.addEventListener('DOMContentLoaded', function() {
         setTimeout(() => openClusterWorkspace(Number(cid), res, null, false), 120);
     }
 });
+
+function _formatRedisBytes(bytes) {
+    if (bytes === null || bytes === undefined || isNaN(Number(bytes))) return '-';
+    const b = Number(bytes);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(0)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+}
+
+function _escRedisHtml(val) {
+    return String(val ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
+async function loadRedis(clusterId, refresh = false) {
+    const contentDiv = document.getElementById('dashboard-content');
+    if (!contentDiv) return;
+    contentDiv.innerHTML = `<div class="card" style="text-align:center; padding: 2rem;"><i class="fas fa-circle-notch fa-spin"></i> ${refresh ? 'Refreshing live Redis Enterprise data...' : 'Loading Redis Enterprise details...'}</div>`;
+
+    try {
+        const snapParam = (typeof currentSnapshotTime !== 'undefined' && currentSnapshotTime && !refresh)
+            ? `&snapshot_time=${encodeURIComponent(currentSnapshotTime)}` : '';
+        const res = await fetch(`/api/dashboard/${encodeURIComponent(clusterId)}/redis?refresh=${refresh ? 'true' : 'false'}${snapParam}`);
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || 'Failed to load Redis Enterprise details');
+        }
+        const data = await res.json();
+        renderRedisTab(clusterId, data);
+    } catch (err) {
+        contentDiv.innerHTML = `
+            <div class="card" style="padding:1.5rem; border-left:4px solid var(--danger-color);">
+                <h4 style="margin:0 0 0.5rem; color:var(--danger-color);"><i class="fas fa-exclamation-triangle"></i> Redis Enterprise Load Error</h4>
+                <p style="margin:0; opacity:0.85;">${_escRedisHtml(err.message)}</p>
+            </div>`;
+    }
+}
+
+function renderRedisTab(clusterId, data) {
+    const contentDiv = document.getElementById('dashboard-content');
+    if (!contentDiv) return;
+
+    const recs = data.rec_instances || [];
+    const dbs = data.databases || [];
+    const mods = data.modules || [];
+    const dbVersions = data.database_versions || {};
+    const versionSummary = Object.entries(dbVersions)
+        .sort((a, b) => b[1] - a[1])
+        .map(([v, cnt]) => `${v} (${cnt})`)
+        .join(', ');
+
+    const statusBadge = data.api_status === 'connected'
+        ? '<span class="badge badge-green"><i class="fas fa-check-circle"></i> API Linked</span>'
+        : (data.api_status === 'error'
+            ? '<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5;"><i class="fas fa-exclamation-circle"></i> API Error</span>'
+            : '<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d;"><i class="fas fa-key"></i> K8s Only (API Not Linked)</span>');
+
+    const configBtn = window.isAdmin
+        ? `<a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(clusterId)}" class="btn btn-secondary btn-sm"><i class="fas fa-key"></i> Configure Credentials</a>`
+        : '';
+
+    const uiBtn = data.ui_url
+        ? `<a href="${_escRedisHtml(data.ui_url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm"><i class="fas fa-external-link-alt"></i> Redis Admin UI</a>`
+        : '';
+
+    const dbRowsHtml = dbs.map(db => {
+        const modPills = (db.modules || []).length
+            ? db.modules.map(m => `<span class="badge badge-blue" style="font-size:0.72rem; margin:1px;">${_escRedisHtml(m.display_name || m.module_name)} ${_escRedisHtml(m.semantic_version)}</span>`).join(' ')
+            : '<span style="opacity:0.45;">None</span>';
+        const driftBadge = db.is_lagging
+            ? `<span class="badge" style="background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.7rem; margin-left:4px;" title="Older than bundled Redis ${_escRedisHtml(data.latest_bundled_redis_version)}">Lagging</span>`
+            : '';
+        return `
+            <tr data-redis-db-search="${_escRedisHtml((db.name + ' ' + db.redis_version + ' ' + (db.modules || []).map(m => m.module_name + ' ' + m.display_name).join(' ')).toLowerCase())}">
+                <td style="font-weight:600;">${_escRedisHtml(db.name)}</td>
+                <td style="font-family:monospace;">${_escRedisHtml(db.redis_version)}${driftBadge}</td>
+                <td>${modPills}</td>
+                <td style="font-family:monospace;">${_formatRedisBytes(db.memory_size)}</td>
+                <td style="font-family:monospace;">${db.shards_count ?? '-'}</td>
+                <td>${db.replication ? '<span class="badge badge-green" style="font-size:0.7rem;">HA</span>' : '<span style="opacity:0.5;">No</span>'}</td>
+                <td style="font-size:0.82rem; opacity:0.85;">${_escRedisHtml(db.persistence || 'disabled')}</td>
+                <td style="font-size:0.82rem; opacity:0.85;">${_escRedisHtml(db.tls_mode || 'disabled')}</td>
+            </tr>`;
+    }).join('');
+
+    const recRowsHtml = recs.map(r => `
+        <tr>
+            <td style="font-weight:600;">${_escRedisHtml(r.name)}</td>
+            <td><span class="badge badge-blue">${_escRedisHtml(r.namespace)}</span></td>
+            <td><span class="badge ${String(r.state || '').toLowerCase() === 'running' ? 'badge-green' : 'badge-purple'}">${_escRedisHtml(r.state || 'Unknown')}</span></td>
+            <td style="font-family:monospace;">${r.nodes ?? '-'}</td>
+            <td style="font-family:monospace;">${_escRedisHtml(r.image_tag || '-')}</td>
+            <td style="font-size:0.8rem; font-family:monospace;">${r.api_url ? _escRedisHtml(r.api_url) : '<span style="opacity:0.45;">Not discovered</span>'}</td>
+        </tr>`).join('');
+
+    const modRowsHtml = mods.map(m => `
+        <tr>
+            <td style="font-weight:600;">${_escRedisHtml(m.display_name || m.module_name)}</td>
+            <td style="font-family:monospace;">${_escRedisHtml(m.module_name)}</td>
+            <td style="font-family:monospace;"><span class="badge badge-purple">${_escRedisHtml(m.semantic_version || '-')}</span></td>
+            <td style="font-family:monospace; opacity:0.85;">${_escRedisHtml(m.min_redis_version || '-')}</td>
+        </tr>`).join('');
+
+    const bundledHtml = recs.flatMap(r => (r.bundled_database_versions || []).map(b =>
+        `<div style="margin-bottom:0.4rem;"><strong>${_escRedisHtml(r.name)} (${_escRedisHtml(b.type)}):</strong> ${b.versions.map(v => `<span class="badge" style="background:rgba(255,255,255,0.06); font-family:monospace; font-size:0.75rem; margin:1px;">${_escRedisHtml(v)}</span>`).join(' ')}</div>`
+    )).join('');
+
+    const dbSectionBody = data.api_status === 'connected'
+        ? (dbs.length ? `
+            <div style="margin-bottom:0.75rem; display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                <input type="text" class="form-input" style="max-width:320px;" placeholder="Filter databases by name, version, or module..." oninput="filterClusterRedisDbs(this.value)">
+                <span style="font-size:0.8rem; opacity:0.75;">Showing ${dbs.length} database(s)</span>
+            </div>
+            <div class="table-container">
+                <table class="data-table" id="cluster-redis-db-table">
+                    <thead>
+                        <tr>
+                            <th>Database</th>
+                            <th>Redis Version</th>
+                            <th>Modules</th>
+                            <th>Memory</th>
+                            <th>Shards</th>
+                            <th>Replication</th>
+                            <th>Persistence</th>
+                            <th>TLS</th>
+                        </tr>
+                    </thead>
+                    <tbody>${dbRowsHtml}</tbody>
+                </table>
+            </div>`
+            : '<div style="padding:1.25rem; text-align:center; opacity:0.7;">No databases returned by Redis Enterprise API.</div>')
+        : `<div style="padding:1.25rem; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28); border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
+                <div>
+                    <div style="font-weight:600; color:#fcd34d; margin-bottom:0.25rem;">
+                        <i class="fas fa-info-circle"></i> ${data.api_status === 'error' ? 'Redis API Connection Error' : 'Redis Enterprise API Credentials Not Configured'}
+                    </div>
+                    <div style="font-size:0.85rem; opacity:0.85;">
+                        ${data.api_status === 'error'
+                            ? _escRedisHtml(data.api_error || 'Failed to query Redis Enterprise API.')
+                            : 'Kubernetes discovery detected Redis Enterprise on this cluster. Add a read-only Cluster Viewer account in Cluster Config to view databases and module versions.'}
+                    </div>
+                </div>
+                ${configBtn}
+            </div>`;
+
+    contentDiv.innerHTML = `
+        <div class="fade-in">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
+                <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
+                    <h3 style="margin:0;"><i class="fas fa-database" style="color:#ef4444;"></i> Redis Enterprise</h3>
+                    ${statusBadge}
+                    ${data.snapshot_timestamp ? `<span style="font-size:0.78rem; opacity:0.65;">Source: ${_escRedisHtml(data.source || 'snapshot')}</span>` : ''}
+                </div>
+                <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                    ${uiBtn}
+                    ${data.api_status !== 'connected' ? configBtn : ''}
+                    <a href="/redis" class="btn btn-secondary btn-sm"><i class="fas fa-layer-group"></i> Fleet Redis View</a>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="loadRedis(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Refresh Live</button>
+                </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:1rem; margin-bottom:1.25rem;">
+                <div class="card" style="padding:1rem;">
+                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Operator Version</div>
+                    <div style="font-size:1.2rem; font-weight:700; font-family:monospace; margin-top:0.25rem;">${_escRedisHtml(data.operator_version || '-')}</div>
+                    <div style="font-size:0.75rem; opacity:0.6; margin-top:0.2rem;">${_escRedisHtml(data.operator_namespace || '')}</div>
+                </div>
+                <div class="card" style="padding:1rem;">
+                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">REC Image Tag</div>
+                    <div style="font-size:1.2rem; font-weight:700; font-family:monospace; margin-top:0.25rem;">${_escRedisHtml(data.rec_image_tag || '-')}</div>
+                    <div style="font-size:0.75rem; opacity:0.6; margin-top:0.2rem;">${recs.length} REC instance(s)</div>
+                </div>
+                <div class="card" style="padding:1rem;">
+                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Databases</div>
+                    <div style="font-size:1.2rem; font-weight:700; margin-top:0.25rem;">${data.api_status === 'connected' ? dbs.length : '-'}</div>
+                    <div style="font-size:0.75rem; opacity:0.7; margin-top:0.2rem; font-family:monospace;">${_escRedisHtml(versionSummary || (data.api_status === 'connected' ? 'None' : 'API not linked'))}</div>
+                </div>
+                <div class="card" style="padding:1rem;">
+                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Installed Modules</div>
+                    <div style="font-size:1.2rem; font-weight:700; margin-top:0.25rem;">${data.api_status === 'connected' ? mods.length : '-'}</div>
+                    <div style="font-size:0.75rem; opacity:0.7; margin-top:0.2rem;">${data.has_version_drift ? `<span style="color:#fcd34d;">⚠ ${data.lagging_database_count} lagging DB(s)</span>` : (data.api_status === 'connected' ? 'No DB version drift' : 'API not linked')}</div>
+                </div>
+            </div>
+
+            <div class="card" style="padding:1.25rem; margin-bottom:1.25rem;">
+                <h4 style="margin:0 0 0.85rem;">Databases</h4>
+                ${dbSectionBody}
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); gap:1.25rem;">
+                <div class="card" style="padding:1.25rem;">
+                    <h4 style="margin:0 0 0.85rem;">REC Instances (Kubernetes)</h4>
+                    ${recs.length ? `
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead><tr><th>Name</th><th>Namespace</th><th>State</th><th>Nodes</th><th>Image Tag</th><th>API Route</th></tr></thead>
+                            <tbody>${recRowsHtml}</tbody>
+                        </table>
+                    </div>` : '<div style="opacity:0.65; font-size:0.85rem;">No RedisEnterpriseCluster CRs found.</div>'}
+                    ${bundledHtml ? `<div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-color); font-size:0.82rem;"><div style="font-weight:600; margin-bottom:0.4rem;">Bundled Database Versions (Available)</div>${bundledHtml}</div>` : ''}
+                </div>
+
+                <div class="card" style="padding:1.25rem;">
+                    <h4 style="margin:0 0 0.85rem;">Installed Cluster Modules</h4>
+                    ${data.api_status === 'connected'
+                        ? (mods.length ? `
+                        <div class="table-container">
+                            <table class="data-table">
+                                <thead><tr><th>Display Name</th><th>Module</th><th>Version</th><th>Min Redis</th></tr></thead>
+                                <tbody>${modRowsHtml}</tbody>
+                            </table>
+                        </div>` : '<div style="opacity:0.65; font-size:0.85rem;">No modules installed on cluster.</div>')
+                        : '<div style="opacity:0.65; font-size:0.85rem;">Link Redis Enterprise API credentials to inspect installed modules.</div>'}
+                </div>
+            </div>
+        </div>`;
+}
+
+function filterClusterRedisDbs(query) {
+    const q = (query || '').trim().toLowerCase();
+    document.querySelectorAll('#cluster-redis-db-table tbody tr').forEach(tr => {
+        const hay = tr.getAttribute('data-redis-db-search') || '';
+        tr.style.display = (!q || hay.includes(q)) ? '' : 'none';
+    });
+}
 
 window.addEventListener('popstate', function() {
     if (!document.getElementById('dashboard-content')) return;

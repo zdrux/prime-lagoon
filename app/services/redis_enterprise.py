@@ -361,27 +361,26 @@ def _redis_api_get(
     timeout: int = 15,
 ) -> requests.Response:
     """
-    Calls a Redis Enterprise REST API GET endpoint supporting both
-    HTTP Digest auth (common on newer REC clusters) and HTTP Basic auth.
+    Calls a Redis Enterprise REST API GET endpoint.
+    Tries HTTP Basic auth first (standard for Redis Enterprise REST API),
+    then falls back to HTTP Digest auth if the server returns 401.
     """
     headers = {"Accept": "application/json"}
     resp = requests.get(
         url,
-        auth=HTTPDigestAuth(username, password),
+        auth=HTTPBasicAuth(username, password),
         headers=headers,
         verify=False,
         timeout=timeout,
     )
     if resp.status_code == 401:
-        www_auth = (resp.headers.get("www-authenticate") or "").lower()
-        if "digest" not in www_auth:
-            resp = requests.get(
-                url,
-                auth=HTTPBasicAuth(username, password),
-                headers=headers,
-                verify=False,
-                timeout=timeout,
-            )
+        resp = requests.get(
+            url,
+            auth=HTTPDigestAuth(username, password),
+            headers=headers,
+            verify=False,
+            timeout=timeout,
+        )
     return resp
 
 

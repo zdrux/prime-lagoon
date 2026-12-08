@@ -9551,12 +9551,8 @@ function renderRedisTab(clusterId, data) {
 
     const dbSectionBody = data.api_status === 'connected'
         ? (dbs.length ? `
-            <div style="margin-bottom:0.75rem; display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
-                <input type="text" class="form-input" style="max-width:320px;" placeholder="Filter databases by name, version, or module..." oninput="filterClusterRedisDbs(this.value)">
-                <span style="font-size:0.8rem; opacity:0.75;">Showing ${dbs.length} database(s)</span>
-            </div>
             <div class="table-container">
-                <table class="data-table" id="cluster-redis-db-table">
+                <table class="data-table" id="cluster-redis-db-table" style="margin:0;">
                     <thead>
                         <tr>
                             <th>ID</th>
@@ -9574,12 +9570,12 @@ function renderRedisTab(clusterId, data) {
                 </table>
             </div>`
             : '<div style="padding:1.25rem; text-align:center; opacity:0.7;">No databases returned by Redis Enterprise API.</div>')
-        : `<div style="padding:1.25rem; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28); border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
+        : `<div style="padding:1rem 1.25rem; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28); border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
                 <div>
-                    <div style="font-weight:600; color:#fcd34d; margin-bottom:0.25rem;">
+                    <div style="font-weight:600; color:#fcd34d; margin-bottom:0.2rem; font-size:0.9rem;">
                         <i class="fas fa-info-circle"></i> ${data.api_status === 'error' ? 'Redis API Connection Error' : 'Redis Enterprise API Credentials Not Configured'}
                     </div>
-                    <div style="font-size:0.85rem; opacity:0.85;">
+                    <div style="font-size:0.82rem; opacity:0.85;">
                         ${data.api_status === 'error'
                             ? _escRedisHtml(data.api_error || 'Failed to query Redis Enterprise API.')
                             : 'Kubernetes discovery detected Redis Enterprise on this cluster. Add a read-only Cluster Viewer account in Cluster Config to view databases and module versions.'}
@@ -9588,53 +9584,50 @@ function renderRedisTab(clusterId, data) {
                 ${configBtn}
             </div>`;
 
+    const summaryPill = `
+        <div style="display:inline-flex; align-items:center; gap:0.5rem; flex-wrap:wrap; font-size:0.74rem; padding:0.24rem 0.65rem; background:rgba(15,23,42,0.5); border-radius:6px; border:1px solid var(--border-color); color:var(--text-secondary);">
+            <span>Op <strong style="color:var(--text-primary); font-family:monospace;">${_escRedisHtml(data.operator_version || '-')}</strong></span>
+            <span style="opacity:0.35;">·</span>
+            <span>REC <strong style="color:var(--text-primary); font-family:monospace;">${_escRedisHtml(data.rec_image_tag || '-')}</strong></span>
+            ${data.api_status === 'connected' ? `
+                <span style="opacity:0.35;">·</span>
+                <span><strong style="color:var(--text-primary);">${dbs.length}</strong> DBs${versionSummary ? ` <span style="font-family:monospace; opacity:0.75;">(${_escRedisHtml(versionSummary)})</span>` : ''}</span>
+                <span style="opacity:0.35;">·</span>
+                <span><strong style="color:var(--text-primary);">${mods.length}</strong> modules</span>
+                ${data.has_version_drift ? `<span style="opacity:0.35;">·</span><span style="color:#fcd34d; font-weight:600;">⚠ ${data.lagging_database_count} lagging</span>` : ''}
+            ` : ''}
+        </div>`;
+
     contentDiv.innerHTML = `
         <div class="fade-in">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
-                <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
-                    <h3 style="margin:0;"><i class="fas fa-database" style="color:#ef4444;"></i> Redis Enterprise</h3>
-                    ${statusBadge}
-                    ${data.snapshot_timestamp ? `<span style="font-size:0.78rem; opacity:0.65;">Source: ${_escRedisHtml(data.source || 'snapshot')}</span>` : ''}
-                </div>
-                <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-                    ${uiBtn}
-                    ${data.api_status !== 'connected' ? configBtn : ''}
-                    <a href="/redis" class="btn btn-secondary btn-sm"><i class="fas fa-layer-group"></i> Fleet Redis View</a>
-                    <button type="button" class="btn btn-primary btn-sm" onclick="loadRedis(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Refresh Live</button>
-                </div>
-            </div>
-
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:1rem; margin-bottom:1.25rem;">
-                <div class="card" style="padding:1rem;">
-                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Operator Version</div>
-                    <div style="font-size:1.2rem; font-weight:700; font-family:monospace; margin-top:0.25rem;">${_escRedisHtml(data.operator_version || '-')}</div>
-                    <div style="font-size:0.75rem; opacity:0.6; margin-top:0.2rem;">${_escRedisHtml(data.operator_namespace || '')}</div>
-                </div>
-                <div class="card" style="padding:1rem;">
-                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">REC Image Tag</div>
-                    <div style="font-size:1.2rem; font-weight:700; font-family:monospace; margin-top:0.25rem;">${_escRedisHtml(data.rec_image_tag || '-')}</div>
-                    <div style="font-size:0.75rem; opacity:0.6; margin-top:0.2rem;">${recs.length} REC instance(s)</div>
-                </div>
-                <div class="card" style="padding:1rem;">
-                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Databases</div>
-                    <div style="font-size:1.2rem; font-weight:700; margin-top:0.25rem;">${data.api_status === 'connected' ? dbs.length : '-'}</div>
-                    <div style="font-size:0.75rem; opacity:0.7; margin-top:0.2rem; font-family:monospace;">${_escRedisHtml(versionSummary || (data.api_status === 'connected' ? 'None' : 'API not linked'))}</div>
-                </div>
-                <div class="card" style="padding:1rem;">
-                    <div style="font-size:0.75rem; text-transform:uppercase; opacity:0.65;">Installed Modules</div>
-                    <div style="font-size:1.2rem; font-weight:700; margin-top:0.25rem;">${data.api_status === 'connected' ? mods.length : '-'}</div>
-                    <div style="font-size:0.75rem; opacity:0.7; margin-top:0.2rem;">${data.has_version_drift ? `<span style="color:#fcd34d;">⚠ ${data.lagging_database_count} lagging DB(s)</span>` : (data.api_status === 'connected' ? 'No DB version drift' : 'API not linked')}</div>
+            <!-- Compact Unified Cluster Redis Bar -->
+            <div class="card" style="padding:0.55rem 0.85rem; margin-bottom:0.75rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.55rem;">
+                    <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                        ${data.api_status === 'connected' ? `
+                        <div class="inventory-search">
+                            <i class="fas fa-search"></i>
+                            <input type="text" placeholder="Filter DBs by name, version, module..." oninput="filterClusterRedisDbs(this.value)" style="width:220px;">
+                        </div>` : ''}
+                        ${statusBadge}
+                        ${summaryPill}
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap; margin-left:auto;">
+                        ${uiBtn}
+                        ${data.api_status !== 'connected' ? configBtn : ''}
+                        <a href="/redis" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;"><i class="fas fa-layer-group"></i> Fleet</a>
+                        <button type="button" class="btn btn-primary btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="loadRedis(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Refresh</button>
+                    </div>
                 </div>
             </div>
 
-            <div class="card" style="padding:1.25rem; margin-bottom:1.25rem;">
-                <h4 style="margin:0 0 0.85rem;">Databases</h4>
+            <div class="card" style="padding:${data.api_status === 'connected' ? '0' : '1rem'}; overflow:hidden; margin-bottom:1rem;">
                 ${dbSectionBody}
             </div>
 
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); gap:1.25rem;">
-                <div class="card" style="padding:1.25rem;">
-                    <h4 style="margin:0 0 0.85rem;">REC Instances (Kubernetes)</h4>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); gap:1rem;">
+                <div class="card" style="padding:1rem;">
+                    <h4 style="margin:0 0 0.7rem; font-size:0.9rem;">REC Instances (Kubernetes)</h4>
                     ${recs.length ? `
                     <div class="table-container">
                         <table class="data-table">
@@ -9642,14 +9635,14 @@ function renderRedisTab(clusterId, data) {
                             <tbody>${recRowsHtml}</tbody>
                         </table>
                     </div>` : '<div style="opacity:0.65; font-size:0.85rem;">No RedisEnterpriseCluster CRs found.</div>'}
-                    ${bundledHtml ? `<div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-color); font-size:0.82rem;"><div style="font-weight:600; margin-bottom:0.4rem;">Bundled Database Versions (Available)</div>${bundledHtml}</div>` : ''}
+                    ${bundledHtml ? `<div style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid var(--border-color); font-size:0.8rem;"><div style="font-weight:600; margin-bottom:0.35rem;">Bundled Database Versions (Available)</div>${bundledHtml}</div>` : ''}
                 </div>
 
-                <div class="card" style="padding:1.25rem;">
-                    <h4 style="margin:0 0 0.85rem;">Installed Cluster Modules</h4>
+                <div class="card" style="padding:1rem;">
+                    <h4 style="margin:0 0 0.7rem; font-size:0.9rem;">Installed Cluster Modules (${mods.length})</h4>
                     ${data.api_status === 'connected'
                         ? (mods.length ? `
-                        <div class="table-container">
+                        <div class="table-container" style="max-height:320px; overflow-y:auto;">
                             <table class="data-table">
                                 <thead><tr><th>Display Name</th><th>Module</th><th>Version</th><th>Min Redis</th></tr></thead>
                                 <tbody>${modRowsHtml}</tbody>

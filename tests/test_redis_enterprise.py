@@ -384,7 +384,8 @@ def test_redis_fleet_and_cluster_endpoints(test_client):
     # Stand-alone HTML page
     html_res = client.get("/redis")
     assert html_res.status_code == 200
-    assert "Redis Enterprise Fleet" in html_res.text
+    assert "Redis Enterprise" in html_res.text
+    assert "redis-matrix-table" in html_res.text
 
     # Universal Ctrl-K search finds Redis DBs and Redis clusters
     from app.routers.dashboard import _SEARCH_INDEX, _SEARCH_INDEX_LOCK

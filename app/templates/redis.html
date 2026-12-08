@@ -2,33 +2,6 @@
 
 {% block content %}
 <style>
-    .redis-toolbar-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0.75rem;
-        border-bottom: 1px solid var(--border-color);
-        margin-bottom: 1rem;
-        padding-bottom: 0.35rem;
-    }
-    .redis-toolbar-row .ocp-tab-bar {
-        margin-bottom: 0;
-        border-bottom: none;
-        padding-bottom: 0;
-    }
-    .redis-compact-filters {
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        flex-wrap: wrap;
-    }
-    .redis-compact-filters .form-input {
-        height: 30px;
-        padding: 0.2rem 0.55rem;
-        font-size: 0.78rem;
-        width: auto;
-    }
     .redis-mem-cell {
         min-width: 130px;
     }
@@ -77,106 +50,112 @@
         opacity: 1;
         color: var(--accent-color);
     }
+    .redis-compact-select {
+        height: 28px;
+        padding: 0 0.45rem;
+        font-size: 0.74rem;
+        width: auto;
+        border-radius: 6px;
+    }
+    .redis-stat-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        font-size: 0.72rem;
+        padding: 0.22rem 0.6rem;
+        background: rgba(15, 23, 42, 0.5);
+        border-radius: 6px;
+        border: 1px solid var(--border-color);
+        color: var(--text-secondary);
+        white-space: nowrap;
+    }
+    .redis-stat-pill strong {
+        color: var(--text-primary);
+        font-weight: 600;
+    }
 </style>
 
-<div class="page-header" style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem;">
-    <div>
-        <h1 class="page-title"><i class="fas fa-database" style="color:#ef4444;"></i> Redis Enterprise Fleet</h1>
-        <p style="opacity:0.65; font-size:0.88rem; margin:0.25rem 0 0;">
-            Fleet-wide Redis Enterprise operator, REC image tag, database, and module version catalog.
-        </p>
-    </div>
-    <div style="display:flex; gap:0.5rem; align-items:center;">
-        <button type="button" class="btn btn-secondary btn-sm" onclick="exportRedisMatrix()">
-            <i class="fas fa-file-excel"></i> Export Excel
-        </button>
-        {% if user and user.is_operator %}
-        <button type="button" class="btn btn-primary btn-sm" id="btn-sync-redis-fleet" onclick="syncRedisFleet(this)">
-            <i class="fas fa-sync-alt"></i> Sync Redis Fleet
-        </button>
-        {% else %}
-        <button type="button" class="btn btn-primary btn-sm" onclick="loadRedisFleet()">
-            <i class="fas fa-sync-alt"></i> Reload
-        </button>
-        {% endif %}
-    </div>
-</div>
+<!-- Compact Unified Redis Fleet Toolbar (matches Cluster Operators) -->
+<div class="card" style="padding: 0.55rem 0.85rem; margin-bottom: 0.75rem;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+            <!-- View switcher pills -->
+            <button type="button" class="filter-btn active" id="tab-btn-matrix" onclick="switchRedisFleetTab('matrix')" style="font-size:0.74rem; padding:0.25rem 0.6rem;">
+                <i class="fas fa-table" style="margin-right:4px;"></i>Matrix
+            </button>
+            <button type="button" class="filter-btn" id="tab-btn-databases" onclick="switchRedisFleetTab('databases')" style="font-size:0.74rem; padding:0.25rem 0.6rem;">
+                <i class="fas fa-database" style="margin-right:4px;"></i>Databases (<span id="tab-db-count">0</span>)
+            </button>
 
-<!-- KPI Summary Strip -->
-<div id="redis-fleet-kpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:1rem; margin-bottom:1.1rem;">
-    <div class="card" style="padding:0.9rem 1rem;">
-        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">Redis Clusters</div>
-        <div id="kpi-redis-clusters" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem;">-</div>
-        <div id="kpi-redis-clusters-sub" style="font-size:0.75rem; opacity:0.65;">Loading...</div>
-    </div>
-    <div class="card" style="padding:0.9rem 1rem;">
-        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">API Linked</div>
-        <div id="kpi-api-linked" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem; color:var(--success-color);">-</div>
-        <div id="kpi-api-linked-sub" style="font-size:0.75rem; opacity:0.65;">Cluster Viewer API</div>
-    </div>
-    <div class="card" style="padding:0.9rem 1rem;">
-        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">Total Databases</div>
-        <div id="kpi-total-dbs" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem;">-</div>
-        <div id="kpi-db-versions-sub" style="font-size:0.75rem; opacity:0.65; font-family:monospace;">-</div>
-    </div>
-    <div class="card" style="padding:0.9rem 1rem;">
-        <div style="font-size:0.72rem; text-transform:uppercase; opacity:0.65;">Version Drift</div>
-        <div id="kpi-lagging-dbs" style="font-size:1.45rem; font-weight:700; margin-top:0.2rem;">-</div>
-        <div style="font-size:0.75rem; opacity:0.65;">DBs lagging bundled REC</div>
-    </div>
-</div>
+            <div style="width:1px; background:var(--border-color); height:18px;"></div>
 
-<!-- Combined Tab Bar + Inline Compact Filters -->
-<div class="redis-toolbar-row">
-    <div class="ocp-tab-bar">
-        <button type="button" class="ocp-tab-btn active" id="tab-btn-matrix" onclick="switchRedisFleetTab('matrix')">
-            <i class="fas fa-table"></i> Version Matrix
-        </button>
-        <button type="button" class="ocp-tab-btn" id="tab-btn-databases" onclick="switchRedisFleetTab('databases')">
-            <i class="fas fa-list"></i> All Databases (<span id="tab-db-count">0</span>)
-        </button>
-    </div>
+            <!-- Search -->
+            <div class="inventory-search">
+                <i class="fas fa-search"></i>
+                <input type="text" id="redis-fleet-search" placeholder="Search cluster, DB, version, module..." oninput="onRedisFleetFilterChange()" style="width:215px;">
+            </div>
 
-    <div id="filters-matrix" class="redis-compact-filters">
-        <select id="matrix-env-filter" class="form-input" onchange="renderRedisMatrix()">
-            <option value="">All Envs</option>
-            <option value="PROD">PROD</option>
-            <option value="UAT">UAT</option>
-            <option value="DEV">DEV</option>
-        </select>
-        <select id="matrix-status-filter" class="form-input" onchange="renderRedisMatrix()">
-            <option value="">All States</option>
-            <option value="connected">API Linked</option>
-            <option value="unconfigured">K8s Only</option>
-            <option value="error">API Error</option>
-        </select>
-        <input type="text" id="matrix-search" class="form-input" style="width:210px;" placeholder="Filter cluster, tag, module..." oninput="renderRedisMatrix()">
-    </div>
+            <!-- Env toggle pills -->
+            <button type="button" class="filter-btn" data-env="DEV" onclick="toggleRedisEnvFilter(this, 'DEV')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">DEV</button>
+            <button type="button" class="filter-btn" data-env="UAT" onclick="toggleRedisEnvFilter(this, 'UAT')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">UAT</button>
+            <button type="button" class="filter-btn" data-env="PROD" onclick="toggleRedisEnvFilter(this, 'PROD')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">PROD</button>
 
-    <div id="filters-databases" class="redis-compact-filters" style="display:none;">
-        <select id="db-env-filter" class="form-input" onchange="renderRedisDatabases()">
-            <option value="">All Envs</option>
-            <option value="PROD">PROD</option>
-            <option value="UAT">UAT</option>
-            <option value="DEV">DEV</option>
-        </select>
-        <select id="db-cluster-filter" class="form-input" onchange="renderRedisDatabases()">
-            <option value="">All Clusters</option>
-        </select>
-        <select id="db-version-filter" class="form-input" onchange="renderRedisDatabases()">
-            <option value="">All Versions</option>
-        </select>
-        <select id="db-module-filter" class="form-input" onchange="renderRedisDatabases()">
-            <option value="">All Modules</option>
-        </select>
-        <input type="text" id="db-search" class="form-input" style="width:185px;" placeholder="Search DB name..." oninput="renderRedisDatabases()">
+            <!-- Matrix-only status dropdown -->
+            <select id="matrix-status-filter" class="form-input redis-compact-select" onchange="renderRedisMatrix()">
+                <option value="">All States</option>
+                <option value="connected">Linked</option>
+                <option value="unconfigured">K8s Only</option>
+                <option value="error">Error</option>
+            </select>
+
+            <!-- Databases-only compact dropdowns -->
+            <div id="filters-databases" style="display:none; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                <select id="db-cluster-filter" class="form-input redis-compact-select" onchange="renderRedisDatabases()">
+                    <option value="">All Clusters</option>
+                </select>
+                <select id="db-version-filter" class="form-input redis-compact-select" onchange="renderRedisDatabases()">
+                    <option value="">All Versions</option>
+                </select>
+                <select id="db-module-filter" class="form-input redis-compact-select" onchange="renderRedisDatabases()">
+                    <option value="">All Modules</option>
+                </select>
+            </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-left:auto;">
+            <!-- Compact inline stats summary -->
+            <div class="redis-stat-pill" id="redis-inline-stats">
+                <span><strong id="kpi-redis-clusters">-</strong> clusters</span>
+                <span style="opacity:0.35;">·</span>
+                <span><strong id="kpi-api-linked" style="color:var(--success-color);">-</strong> linked</span>
+                <span style="opacity:0.35;">·</span>
+                <span><strong id="kpi-total-dbs">-</strong> DBs</span>
+                <span id="kpi-drift-wrap" style="display:none;">
+                    <span style="opacity:0.35; margin-right:4px;">·</span>
+                    <span style="color:#fcd34d; font-weight:600;"><i class="fas fa-exclamation-triangle" style="margin-right:3px;"></i><span id="kpi-lagging-dbs">0</span> lagging</span>
+                </span>
+            </div>
+
+            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="exportRedisMatrix()" title="Export to Excel">
+                <i class="fas fa-file-excel"></i> Excel
+            </button>
+            {% if user and user.is_operator %}
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-redis-fleet" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="syncRedisFleet(this)" title="Sync Redis Enterprise discovery across all clusters">
+                <i class="fas fa-sync-alt"></i> Sync
+            </button>
+            {% else %}
+            <button type="button" class="btn btn-primary btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="loadRedisFleet()">
+                <i class="fas fa-sync-alt"></i> Reload
+            </button>
+            {% endif %}
+        </div>
     </div>
 </div>
 
 <!-- Tab 1: Version Matrix -->
-<div id="redis-tab-matrix" class="card fade-in" style="padding:1rem 1.25rem;">
+<div id="redis-tab-matrix" class="card fade-in" style="padding:0; overflow:hidden;">
     <div class="table-container">
-        <table class="data-table" id="redis-matrix-table">
+        <table class="data-table" id="redis-matrix-table" style="margin:0;">
             <thead>
                 <tr>
                     <th>Cluster</th>
@@ -197,9 +176,9 @@
 </div>
 
 <!-- Tab 2: All Databases -->
-<div id="redis-tab-databases" class="card fade-in" style="padding:1rem 1.25rem; display:none;">
+<div id="redis-tab-databases" class="card fade-in" style="padding:0; overflow:hidden; display:none;">
     <div class="table-container">
-        <table class="data-table" id="redis-dbs-table">
+        <table class="data-table" id="redis-dbs-table" style="margin:0;">
             <thead>
                 <tr>
                     <th>ID</th>
@@ -222,6 +201,8 @@
 
 <script>
 let redisFleetData = { summary: {}, clusters: [], databases: [] };
+let activeRedisTab = 'matrix';
+const activeEnvFilters = new Set();
 
 function escHtml(v) {
     return String(v ?? '').replace(/[&<>"']/g, ch => ({
@@ -251,14 +232,32 @@ function renderMemCell(used, limit, pct) {
     return `<span style="font-family:monospace; font-size:0.82rem;">${fmtBytes(limit)}</span>`;
 }
 
+function toggleRedisEnvFilter(btn, env) {
+    if (activeEnvFilters.has(env)) {
+        activeEnvFilters.delete(env);
+        btn.classList.remove('active');
+    } else {
+        activeEnvFilters.add(env);
+        btn.classList.add('active');
+    }
+    onRedisFleetFilterChange();
+}
+
+function onRedisFleetFilterChange() {
+    if (activeRedisTab === 'matrix') renderRedisMatrix();
+    else renderRedisDatabases();
+}
+
 function switchRedisFleetTab(tab) {
+    activeRedisTab = tab;
     const isMatrix = tab === 'matrix';
     document.getElementById('redis-tab-matrix').style.display = isMatrix ? 'block' : 'none';
     document.getElementById('redis-tab-databases').style.display = isMatrix ? 'none' : 'block';
-    document.getElementById('filters-matrix').style.display = isMatrix ? 'flex' : 'none';
-    document.getElementById('filters-databases').style.display = isMatrix ? 'none' : 'flex';
+    document.getElementById('matrix-status-filter').style.display = isMatrix ? 'inline-block' : 'none';
+    document.getElementById('filters-databases').style.display = isMatrix ? 'none' : 'inline-flex';
     document.getElementById('tab-btn-matrix').classList.toggle('active', isMatrix);
     document.getElementById('tab-btn-databases').classList.toggle('active', !isMatrix);
+    onRedisFleetFilterChange();
 }
 
 async function loadRedisFleet() {
@@ -279,17 +278,12 @@ async function loadRedisFleet() {
 function renderRedisKpis() {
     const s = redisFleetData.summary || {};
     document.getElementById('kpi-redis-clusters').textContent = s.redis_clusters ?? 0;
-    document.getElementById('kpi-redis-clusters-sub').textContent = `of ${s.total_clusters ?? 0} total OCP clusters`;
     document.getElementById('kpi-api-linked').textContent = s.api_linked_clusters ?? 0;
-    document.getElementById('kpi-api-linked-sub').textContent =
-        `${s.unconfigured_clusters ?? 0} K8s-only · ${s.error_clusters ?? 0} error`;
     document.getElementById('kpi-total-dbs').textContent = s.total_databases ?? 0;
-    document.getElementById('kpi-db-versions-sub').textContent =
-        (s.distinct_db_versions || []).length ? s.distinct_db_versions.join(', ') : 'No linked DBs yet';
-    const lagEl = document.getElementById('kpi-lagging-dbs');
-    lagEl.textContent = s.lagging_databases ?? 0;
-    lagEl.style.color = (s.lagging_databases || 0) > 0 ? '#fcd34d' : 'var(--success-color)';
     document.getElementById('tab-db-count').textContent = s.total_databases ?? 0;
+    const lag = s.lagging_databases ?? 0;
+    document.getElementById('kpi-lagging-dbs').textContent = lag;
+    document.getElementById('kpi-drift-wrap').style.display = lag > 0 ? 'inline' : 'none';
 }
 
 function populateDbFilters() {
@@ -312,12 +306,11 @@ function populateDbFilters() {
 
 function renderRedisMatrix() {
     const tbody = document.getElementById('redis-matrix-body');
-    const envFilter = document.getElementById('matrix-env-filter').value;
     const statusFilter = document.getElementById('matrix-status-filter').value;
-    const q = (document.getElementById('matrix-search').value || '').trim().toLowerCase();
+    const q = (document.getElementById('redis-fleet-search').value || '').trim().toLowerCase();
 
     const rows = (redisFleetData.clusters || []).filter(c => {
-        if (envFilter && (c.environment || '').toUpperCase() !== envFilter) return false;
+        if (activeEnvFilters.size && !activeEnvFilters.has((c.environment || '').toUpperCase())) return false;
         if (statusFilter && c.api_status !== statusFilter) return false;
         if (q) {
             const hay = [
@@ -335,7 +328,7 @@ function renderRedisMatrix() {
         const syncAction = window.isOperator
             ? `<div style="margin-top:0.75rem;"><button type="button" class="btn btn-primary btn-sm" onclick="syncRedisFleet(this)"><i class="fas fa-sync-alt"></i> Sync Redis Fleet Now</button></div>`
             : '';
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; opacity:0.75;">No Redis Enterprise clusters cached in snapshots yet.${syncAction}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; opacity:0.75;">No matching Redis Enterprise clusters.${syncAction}</td></tr>`;
         return;
     }
 
@@ -397,18 +390,20 @@ function renderRedisMatrix() {
 
 function renderRedisDatabases() {
     const tbody = document.getElementById('redis-dbs-body');
-    const envF = document.getElementById('db-env-filter').value;
     const clF = document.getElementById('db-cluster-filter').value;
     const verF = document.getElementById('db-version-filter').value;
     const modF = document.getElementById('db-module-filter').value;
-    const q = (document.getElementById('db-search').value || '').trim().toLowerCase();
+    const q = (document.getElementById('redis-fleet-search').value || '').trim().toLowerCase();
 
     const rows = (redisFleetData.databases || []).filter(d => {
-        if (envF && (d.environment || '').toUpperCase() !== envF) return false;
+        if (activeEnvFilters.size && !activeEnvFilters.has((d.environment || '').toUpperCase())) return false;
         if (clF && d.cluster_name !== clF) return false;
         if (verF && d.redis_version !== verF) return false;
         if (modF && !(d.modules || []).some(m => (m.display_name || m.module_name) === modF)) return false;
-        if (q && !(d.name || '').toLowerCase().includes(q)) return false;
+        if (q) {
+            const hay = `${d.name || ''} ${d.cluster_name || ''} ${d.redis_version || ''} ${(d.modules || []).map(m => `${m.display_name} ${m.module_name}`).join(' ')}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
         return true;
     });
 

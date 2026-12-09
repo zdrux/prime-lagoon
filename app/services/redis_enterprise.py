@@ -425,9 +425,19 @@ def _parse_databases(
 
         uid = bdb.get("uid")
         st = stats_map.get(str(uid), {}) if uid is not None else {}
+        if isinstance(st.get("intervals"), list) and st["intervals"]:
+            last_iv = st["intervals"][-1]
+            if isinstance(last_iv, dict):
+                st = last_iv
         used_mem = st.get("used_memory")
-        total_req = st.get("total_req")
+        total_req = st.get("instantaneous_ops_per_sec")
+        if total_req is None:
+            total_req = st.get("total_req")
         avg_lat_us = st.get("avg_latency")
+        if avg_lat_us is None:
+            avg_lat_us = st.get("avg_latency_max")
+        if avg_lat_us is None:
+            avg_lat_us = st.get("avg_read_latency")
         avg_lat_ms = round(float(avg_lat_us) / 1000.0, 2) if avg_lat_us is not None else None
         no_of_keys = st.get("no_of_keys")
         conns = st.get("conns")
@@ -539,11 +549,12 @@ def fetch_redis_api_details(
     bdbs_resp.raise_for_status()
     raw_bdbs = bdbs_resp.json()
 
-    # Best-effort fetch of live database stats (used_memory, ops/sec, latency, keys, conns)
+    # Best-effort fetch of live database stats (used_memory, ops/sec, latency, keys, conns).
+    # Omit ?metrics=... filter because unknown metric names across REC versions cause 400 Bad Request.
     stats_by_uid: Dict[str, Dict[str, Any]] = {}
     try:
         stats_resp = _redis_api_get(
-            f"{base}/v1/bdbs/stats/last?metrics=used_memory,total_req,avg_latency,no_of_keys,conns",
+            f"{base}/v1/bdbs/stats/last",
             username,
             password,
             timeout=timeout,
@@ -552,8 +563,10 @@ def fetch_redis_api_details(
             raw_stats = stats_resp.json()
             if isinstance(raw_stats, dict):
                 stats_by_uid = {str(k): v for k, v in raw_stats.items() if isinstance(v, dict)}
+        else:
+            logger.warning("Redis /v1/bdbs/stats/last returned HTTP %s for %s", stats_resp.status_code, base)
     except Exception as exc:
-        logger.debug("Redis /v1/bdbs/stats/last skipped for %s: %s", base, exc)
+        logger.warning("Redis /v1/bdbs/stats/last failed for %s: %s", base, exc)
 
     databases = _parse_databases(raw_bdbs, stats_by_uid=stats_by_uid)
 

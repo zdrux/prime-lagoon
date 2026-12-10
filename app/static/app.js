@@ -9467,6 +9467,7 @@ function renderRedisTab(clusterId, data) {
     if (!contentDiv) return;
 
     const recs = data.rec_instances || [];
+    window._currentClusterRedisData = data;
     const dbs = data.databases || [];
     const mods = data.modules || [];
     const dbVersions = data.database_versions || {};
@@ -9482,11 +9483,11 @@ function renderRedisTab(clusterId, data) {
             : '<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d;"><i class="fas fa-key"></i> K8s Only (API Not Linked)</span>');
 
     const configBtn = window.isAdmin
-        ? `<a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(clusterId)}" class="btn btn-secondary btn-sm"><i class="fas fa-key"></i> Configure Credentials</a>`
+        ? `<a href="/admin?tab=clusters&edit_cluster=${encodeURIComponent(clusterId)}" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;"><i class="fas fa-key"></i> Configure Credentials</a>`
         : '';
 
     const uiBtn = data.ui_url
-        ? `<a href="${_escRedisHtml(data.ui_url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm"><i class="fas fa-external-link-alt"></i> Redis Admin UI</a>`
+        ? `<a href="${_escRedisHtml(data.ui_url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;"><i class="fas fa-external-link-alt"></i> Redis Admin UI</a>`
         : '';
 
     const dbRowsHtml = dbs.map(db => {
@@ -9615,6 +9616,7 @@ function renderRedisTab(clusterId, data) {
                     <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap; margin-left:auto;">
                         ${uiBtn}
                         ${data.api_status !== 'connected' ? configBtn : ''}
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="exportClusterRedisExcel()" title="Export cluster Redis data to Excel"><i class="fas fa-file-excel"></i> Excel</button>
                         <a href="/redis" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;"><i class="fas fa-layer-group"></i> Fleet</a>
                         <button type="button" class="btn btn-primary btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="loadRedis(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Refresh</button>
                     </div>
@@ -9660,6 +9662,64 @@ function filterClusterRedisDbs(query) {
         const hay = tr.getAttribute('data-redis-db-search') || '';
         tr.style.display = (!q || hay.includes(q)) ? '' : 'none';
     });
+}
+
+function exportClusterRedisExcel() {
+    const data = window._currentClusterRedisData;
+    if (!data) return;
+    if (typeof XLSX === 'undefined') {
+        alert('Excel export library not loaded.');
+        return;
+    }
+    const clusterName = data.cluster_name || `cluster-${data.cluster_id || ''}`;
+    const safeFile = clusterName.replace(/[^a-zA-Z0-9._-]+/g, '-').toLowerCase();
+
+    const dbRows = (data.databases || []).map(db => ({
+        ID: db.uid ?? '',
+        Database: db.name || '',
+        'Active-Active': db.crdt ? 'Yes' : 'No',
+        'Redis Version': db.redis_version || '',
+        Lagging: db.is_lagging ? 'Yes' : 'No',
+        Modules: (db.modules || []).map(m => `${m.display_name || m.module_name} ${m.semantic_version}`).join(', '),
+        'Used Memory': _formatRedisBytes(db.used_memory),
+        'Memory Limit': _formatRedisBytes(db.memory_size),
+        'Memory %': db.memory_used_pct ?? '',
+        Shards: db.shards_count ?? '',
+        Replication: db.replication ? 'Yes' : 'No',
+        'Ops/sec': db.ops_per_sec ?? '',
+        'Avg Latency (ms)': db.avg_latency_ms ?? '',
+        Keys: db.keys_count ?? '',
+        'Eviction Policy': db.eviction_policy || '',
+        Persistence: db.persistence || '',
+        TLS: db.tls_mode || '',
+        Endpoint: db.endpoint || ''
+    }));
+
+    const recRows = (data.rec_instances || []).map(r => ({
+        Name: r.name || '',
+        Namespace: r.namespace || '',
+        State: r.state || '',
+        Nodes: r.nodes ?? '',
+        'Operator Version': data.operator_version || '',
+        'REC Image Tag': r.image_tag || '',
+        'API Route': r.api_url || '',
+        'UI Route': r.ui_url || ''
+    }));
+
+    const modRows = (data.modules || []).map(m => ({
+        'Display Name': m.display_name || m.module_name || '',
+        Module: m.module_name || '',
+        Version: m.semantic_version || '',
+        'Min Redis Version': m.min_redis_version || ''
+    }));
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dbRows.length ? dbRows : [{ Info: 'No databases' }]), 'Databases');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(recRows.length ? recRows : [{ Info: 'No REC instances' }]), 'REC Instances');
+    if (modRows.length) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(modRows), 'Installed Modules');
+    }
+    XLSX.writeFile(wb, `${safeFile}-redis.xlsx`);
 }
 
 window.addEventListener('popstate', function() {

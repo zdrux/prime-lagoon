@@ -30,9 +30,10 @@ app.include_router(auth.router)
 app.include_router(settings.router)
 app.include_router(operators.router)
 
-from app.routers import namespace_cpu, reports, reporting, tools, redis_fleet
+from app.routers import namespace_cpu, reports, reporting, tools, redis_fleet, kafka_fleet
 app.include_router(reports.router)
 app.include_router(reporting.router)
 app.include_router(namespace_cpu.router)
 app.include_router(tools.router)
 app.include_router(redis_fleet.router)
+app.include_router(kafka_fleet.router)

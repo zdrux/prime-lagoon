@@ -25,15 +25,63 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "default_role": "user",
     },
     {
-        "key": "cluster_resources",
-        "label": "Cluster Resource Subpages",
-        "description": "Per-cluster Nodes, Machines, MachineSets, Projects, and Autoscalers views.",
+        "key": "cluster_nodes",
+        "label": "Cluster Tab: Nodes",
+        "description": "Per-cluster Nodes sub-page tab.",
+        "default_role": "user",
+    },
+    {
+        "key": "cluster_machines",
+        "label": "Cluster Tab: Machines",
+        "description": "Per-cluster Machines sub-page tab.",
+        "default_role": "user",
+    },
+    {
+        "key": "cluster_machinesets",
+        "label": "Cluster Tab: MachineSets",
+        "description": "Per-cluster MachineSets sub-page tab.",
+        "default_role": "user",
+    },
+    {
+        "key": "cluster_projects",
+        "label": "Cluster Tab: Projects",
+        "description": "Per-cluster Projects sub-page tab.",
         "default_role": "user",
     },
     {
         "key": "cluster_storage",
-        "label": "Cluster PV/PVC Storage",
-        "description": "Per-cluster PV/PVC storage page.",
+        "label": "Cluster Tab: PV/PVC Storage",
+        "description": "Per-cluster PV/PVC Storage sub-page tab.",
+        "default_role": "user",
+    },
+    {
+        "key": "cluster_autoscalers",
+        "label": "Cluster Tab: Autoscalers",
+        "description": "Per-cluster MachineAutoscalers sub-page tab.",
+        "default_role": "user",
+    },
+    {
+        "key": "cluster_servicemesh",
+        "label": "Cluster Tab: Service Mesh",
+        "description": "Per-cluster Service Mesh sub-page tab and telemetry.",
+        "default_role": "admin",
+    },
+    {
+        "key": "cluster_argocd",
+        "label": "Cluster Tab: ArgoCD",
+        "description": "Per-cluster ArgoCD sub-page tab and application details.",
+        "default_role": "admin",
+    },
+    {
+        "key": "cluster_redis",
+        "label": "Cluster Tab: Redis",
+        "description": "Per-cluster Redis Enterprise sub-page tab.",
+        "default_role": "user",
+    },
+    {
+        "key": "cluster_kafka",
+        "label": "Cluster Tab: Kafka",
+        "description": "Per-cluster Kafka (Strimzi) topics and broker metrics sub-page tab.",
         "default_role": "user",
     },
     {
@@ -92,6 +140,12 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "default_role": "user",
     },
     {
+        "key": "kafka",
+        "label": "Kafka (Strimzi)",
+        "description": "Fleet-wide Kafka clusters, topics, storage retention, and broker health.",
+        "default_role": "user",
+    },
+    {
         "key": "tools",
         "label": "Tools (LDAP Lookup)",
         "description": "Search directory users, groups, and memberships across configured LDAP domains.",
@@ -106,6 +160,14 @@ PAGE_DEFINITIONS: List[Dict[str, str]] = [
         "edit_minimum_role": "operator",
     },
 ]
+
+LEGACY_CLUSTER_RESOURCE_KEYS = (
+    "cluster_nodes",
+    "cluster_machines",
+    "cluster_machinesets",
+    "cluster_projects",
+    "cluster_autoscalers",
+)
 
 PAGE_DEFAULTS = {page["key"]: page["default_role"] for page in PAGE_DEFINITIONS}
 PAGE_MINIMUMS = {
@@ -159,6 +221,11 @@ def get_page_access_config(session: Session) -> Dict[str, str]:
             saved = {}
 
     access = PAGE_DEFAULTS.copy()
+    legacy_cluster_res = saved.get("cluster_resources")
+    if legacy_cluster_res:
+        for key in LEGACY_CLUSTER_RESOURCE_KEYS:
+            if key not in saved:
+                access[key] = enforce_minimum_role(key, legacy_cluster_res)
     for key, value in saved.items():
         if key in access:
             access[key] = enforce_minimum_role(key, value)

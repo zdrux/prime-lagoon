@@ -2267,6 +2267,11 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     transform: translateY(-1px);
 }
 
+.cluster-tags-aligned .cluster-addon-icon.kf:hover {
+    color: #38bdf8;
+    transform: translateY(-1px);
+}
+
 .cluster-tags-aligned .cluster-addon-icon.re.re-unlinked::after {
     content: "";
     position: absolute;

@@ -235,6 +235,7 @@ class ClusterSnapshot(SQLModel, table=True):
     service_mesh_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected mesh details
     argocd_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected argocd details
     redis_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected Redis Enterprise details
+    kafka_json: Optional[str] = Field(default=None, sa_column=Column(Text)) # Stores detected Kafka (Strimzi) details
 
 class NamespaceExclusionRule(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

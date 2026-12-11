@@ -92,3 +92,50 @@ def test_reports_navigation_page_and_api_require_operator(tmp_path):
         assert asyncio.run(request("/api/reporting/templates")).status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_granular_cluster_subpage_tabs_and_legacy_fallback(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'granular-tabs.db').as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        # Legacy cluster_resources config should populate granular tab keys when not individually set
+        session.add(AppConfig(
+            key="PAGE_ACCESS_CONFIG",
+            value=json.dumps({"cluster_resources": "operator", "cluster_kafka": "admin"}),
+        ))
+        session.commit()
+
+        cfg = get_page_access_config(session)
+        for key in (
+            "cluster_nodes",
+            "cluster_machines",
+            "cluster_machinesets",
+            "cluster_projects",
+            "cluster_autoscalers",
+        ):
+            assert cfg[key] == "operator"
+        assert cfg["cluster_kafka"] == "admin"
+        assert cfg["cluster_servicemesh"] == "admin"
+        assert cfg["cluster_argocd"] == "admin"
+        assert cfg["cluster_redis"] == "user"
+        assert cfg["cluster_storage"] == "user"
+
+        regular_user = User(username="reader", role="user")
+        operator = User(username="operator", role="operator")
+        admin = User(username="admin", role="admin")
+
+        assert user_can_access_page(regular_user, "cluster_nodes", session) is False
+        assert user_can_access_page(operator, "cluster_nodes", session) is True
+        assert user_can_access_page(operator, "cluster_kafka", session) is False
+        assert user_can_access_page(admin, "cluster_kafka", session) is True
+
+        # Saving granular overrides independently
+        set_page_access_config(session, {"cluster_nodes": "user", "cluster_machines": "admin", "cluster_servicemesh": "operator"})
+        assert user_can_access_page(regular_user, "cluster_nodes", session) is True
+        assert user_can_access_page(operator, "cluster_machines", session) is False
+        assert user_can_access_page(operator, "cluster_servicemesh", session) is True
+

@@ -12,6 +12,7 @@ from app.dependencies import get_current_user_optional
 from app.services.page_access import require_page_access
 from app.services.ocp import fetch_resources, get_cluster_stats, parse_cpu, get_detailed_stats, parse_memory_to_gb, get_dynamic_client, get_argocd_application_details, get_argocd_applicationset_details, get_val
 from app.services.redis_enterprise import extract_redis_summary_flags, get_redis_details
+from app.services.kafka_fleet import extract_kafka_summary_flags, get_kafka_details
 
 # Consolidated license calculation logic is now in poller, but for realtime we still might need it
 # Or we can reuse the logic
@@ -428,9 +429,20 @@ def get_storage_analytics(
         "timestamp": max(snapshot_times).strftime("%Y-%m-%dT%H:%M:%S") if snapshot_times else None,
     }
 
+RESOURCE_TYPE_PAGE_KEYS = {
+    "nodes": "cluster_nodes",
+    "machines": "cluster_machines",
+    "machinesets": "cluster_machinesets",
+    "projects": "cluster_projects",
+    "machineautoscalers": "cluster_autoscalers",
+    "persistentvolumes": "cluster_storage",
+    "persistentvolumeclaims": "cluster_storage",
+    "storageclasses": "cluster_storage",
+}
+
 @router.get("/{cluster_id}/resources/{resource_type}")
 def get_cluster_resources(cluster_id: int, resource_type: str, snapshot_time: Optional[str] = Query(None), session: Session = Depends(get_session), user: Optional[User] = Depends(get_current_user_optional)):
-    require_page_access("cluster_resources", user, session)
+    require_page_access(RESOURCE_TYPE_PAGE_KEYS.get(resource_type, "cluster_nodes"), user, session)
     if resource_type not in RESOURCE_MAP:
         raise HTTPException(status_code=400, detail="Invalid resource type")
     
@@ -488,6 +500,11 @@ def get_cluster_details(cluster_id: int, snapshot_time: Optional[str] = Query(No
                 if snap.redis_json:
                     try:
                         snapshot_data['redis'] = json.loads(snap.redis_json)
+                    except Exception:
+                        pass
+                if snap.kafka_json:
+                    try:
+                        snapshot_data['kafka'] = json.loads(snap.kafka_json)
                     except Exception:
                         pass
         except ValueError:
@@ -717,6 +734,10 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                     stats['has_redis'] = redis_flags['has_redis']
                     stats['redis_api_status'] = redis_flags['redis_api_status']
 
+                    # Inject Kafka (Strimzi) status from snapshot
+                    kafka_flags = extract_kafka_summary_flags(snap.kafka_json)
+                    stats['has_kafka'] = kafka_flags['has_kafka']
+
                     s_nodes = snapshot_data.get("nodes", [])
                     lic_data = calculate_licenses(s_nodes, rules, default_include=default_include)
                     
@@ -866,6 +887,10 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                  redis_flags = extract_redis_summary_flags(snap.redis_json)
                  stats['has_redis'] = redis_flags['has_redis']
                  stats['redis_api_status'] = redis_flags['redis_api_status']
+
+                 # Inject Kafka (Strimzi) status from snapshot
+                 kafka_flags = extract_kafka_summary_flags(snap.kafka_json)
+                 stats['has_kafka'] = kafka_flags['has_kafka']
 
                  s_nodes = snapshot_data.get("nodes", [])
                  lic_data = calculate_licenses(s_nodes, rules, default_include=default_include)
@@ -1102,8 +1127,9 @@ def get_cluster_live_stats(cluster_id: int, session: Session = Depends(get_sessi
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{cluster_id}/argocd/application/{namespace}/{name}")
-def get_argocd_app_details(cluster_id: int, namespace: str, name: str, session: Session = Depends(get_session)):
+def get_argocd_app_details(cluster_id: int, namespace: str, name: str, session: Session = Depends(get_session), user: Optional[User] = Depends(get_current_user_optional)):
     """Fetches live details for a specific ArgoCD Application."""
+    require_page_access("cluster_argocd", user, session)
     cluster = session.get(Cluster, cluster_id)
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
@@ -1114,8 +1140,9 @@ def get_argocd_app_details(cluster_id: int, namespace: str, name: str, session: 
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{cluster_id}/argocd/applicationset/{namespace}/{name}")
-def get_argocd_appset_details(cluster_id: int, namespace: str, name: str, session: Session = Depends(get_session)):
+def get_argocd_appset_details(cluster_id: int, namespace: str, name: str, session: Session = Depends(get_session), user: Optional[User] = Depends(get_current_user_optional)):
     """Fetches live details for a specific ArgoCD ApplicationSet."""
+    require_page_access("cluster_argocd", user, session)
     cluster = session.get(Cluster, cluster_id)
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
@@ -1132,8 +1159,10 @@ def get_cluster_redis_details(
     refresh: bool = False,
     snapshot_time: Optional[str] = None,
     session: Session = Depends(get_session),
+    user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Returns Redis Enterprise details for a cluster (from latest snapshot or live refresh)."""
+    require_page_access("cluster_redis", user, session)
     cluster = session.get(Cluster, cluster_id)
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
@@ -1199,6 +1228,80 @@ def get_cluster_redis_details(
         print(f"ERROR loading Redis Enterprise details for {cluster.name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.get("/{cluster_id}/kafka")
+def get_cluster_kafka_details(
+    cluster_id: int,
+    refresh: bool = False,
+    snapshot_time: Optional[str] = None,
+    session: Session = Depends(get_session),
+    user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Returns Kafka (Strimzi) details for a cluster (from latest snapshot or live refresh)."""
+    require_page_access("cluster_kafka", user, session)
+    cluster = session.get(Cluster, cluster_id)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+
+    latest_snap = None
+    if snapshot_time and not refresh:
+        try:
+            target_dt = parse_snapshot_time(snapshot_time.replace("T", " "))
+            latest_snap = get_snapshot_for_cluster(session, cluster_id, target_dt)
+        except Exception:
+            latest_snap = None
+    if latest_snap is None:
+        latest_snap = session.exec(
+            select(ClusterSnapshot)
+            .where(ClusterSnapshot.cluster_id == cluster_id, ClusterSnapshot.status == "Success")
+            .order_by(ClusterSnapshot.timestamp.desc())
+            .limit(1)
+        ).first()
+
+    if not refresh and latest_snap and latest_snap.kafka_json:
+        try:
+            data = json.loads(latest_snap.kafka_json)
+            if isinstance(data, dict):
+                data["cluster_id"] = cluster.id
+                data["cluster_name"] = cluster.name
+                data["environment"] = cluster.environment
+                data["datacenter"] = cluster.datacenter
+                data["snapshot_timestamp"] = latest_snap.timestamp.isoformat() if latest_snap.timestamp else None
+                data["source"] = "snapshot"
+                return data
+        except Exception:
+            pass
+
+    snapshot_csvs = None
+    if latest_snap and latest_snap.data_json:
+        try:
+            sdata = json.loads(latest_snap.data_json)
+            if isinstance(sdata, dict) and isinstance(sdata.get("csvs"), list):
+                snapshot_csvs = sdata["csvs"]
+        except Exception:
+            pass
+
+    try:
+        data = get_kafka_details(cluster, snapshot_csvs=snapshot_csvs)
+        if latest_snap is not None:
+            try:
+                latest_snap.kafka_json = json.dumps(data, default=str)
+                session.add(latest_snap)
+                session.commit()
+            except Exception as save_err:
+                session.rollback()
+                print(f"Warning: failed to cache kafka_json for {cluster.name}: {save_err}")
+        data["cluster_id"] = cluster.id
+        data["cluster_name"] = cluster.name
+        data["environment"] = cluster.environment
+        data["datacenter"] = cluster.datacenter
+        data["snapshot_timestamp"] = datetime.now(timezone.utc).isoformat()
+        data["source"] = "live"
+        return data
+    except Exception as e:
+        print(f"ERROR loading Kafka details for {cluster.name}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/simple-clusters")
 def get_simple_clusters(session: Session = Depends(get_session)):
     """Returns a simple list of clusters for fast initial dashboard loading."""
@@ -1235,6 +1338,7 @@ def get_simple_clusters(session: Session = Depends(get_session)):
 
         # Check for Redis Enterprise
         redis_flags = extract_redis_summary_flags(snap.redis_json if snap else None)
+        kafka_flags = extract_kafka_summary_flags(snap.kafka_json if snap else None)
 
         results.append({
             "id": c.id,
@@ -1245,6 +1349,7 @@ def get_simple_clusters(session: Session = Depends(get_session)):
             "has_argocd": has_cd,
             "has_redis": redis_flags["has_redis"],
             "redis_api_status": redis_flags["redis_api_status"],
+            "has_kafka": kafka_flags["has_kafka"],
             "environment": c.environment,
             "status": "yellow" # Default to loading/stale state
         })
@@ -2079,19 +2184,21 @@ def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dic
                 ClusterSnapshot.cluster_id,
                 ClusterSnapshot.data_json,
                 ClusterSnapshot.redis_json,
+                ClusterSnapshot.kafka_json,
                 ClusterSnapshot.argocd_json,
                 ClusterSnapshot.service_mesh_json,
             )
             .where(ClusterSnapshot.id.in_(stale_ids))
         ).all()
         updates: Dict[int, Dict[str, Any]] = {}
-        for sid, cid, raw_json, raw_redis_json, raw_argocd_json, raw_sm_json in snaps:
+        for sid, cid, raw_json, raw_redis_json, raw_kafka_json, raw_argocd_json, raw_sm_json in snaps:
             proj_entries = []
             node_entries = []
             operator_entries = []
             pvc_entries = []
             redis_cluster_entries = []
             redis_db_entries = []
+            kafka_topic_entries = []
             argocd_app_entries = []
             service_mesh_entries = []
             if raw_json:
@@ -2181,6 +2288,24 @@ def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dic
                         ]
                         hay = f"redis {db_name} {db_ver} {' '.join(mods)}".lower()
                         redis_db_entries.append((db_name, db_ver, mods, bool(db.get("is_lagging", False)), hay))
+            if raw_kafka_json:
+                try:
+                    kdata = json.loads(raw_kafka_json)
+                except Exception:
+                    kdata = {}
+                if isinstance(kdata, dict) and kdata.get("is_active"):
+                    for t in kdata.get("topics") or []:
+                        if not isinstance(t, dict):
+                            continue
+                        t_name = str(t.get("topic_name") or "")
+                        t_ns = str(t.get("namespace") or "")
+                        t_kc = str(t.get("kafka_cluster") or "")
+                        t_storage = t.get("storage_bytes")
+                        t_ret_pct = t.get("retention_used_pct")
+                        t_managed = bool(t.get("managed", False))
+                        t_flags = list(t.get("risk_flags") or [])
+                        hay = f"kafka topic {t_name} {t_ns} {t_kc} {' '.join(t_flags)}".lower()
+                        kafka_topic_entries.append((t_name, t_ns, t_kc, t_storage, t_ret_pct, t_managed, t_flags, hay))
             if raw_argocd_json:
                 try:
                     adata = json.loads(raw_argocd_json)
@@ -2244,6 +2369,7 @@ def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dic
                 "pvcs": pvc_entries,
                 "redis_clusters": redis_cluster_entries,
                 "redis_databases": redis_db_entries,
+                "kafka_topics": kafka_topic_entries,
                 "argocd_apps": argocd_app_entries,
                 "service_mesh": service_mesh_entries,
             }
@@ -2274,6 +2400,7 @@ def universal_fleet_search(
         "nodes": 25,
         "redis_clusters": 15,
         "redis_databases": 25,
+        "kafka_topics": 25,
         "operators": 20,
         "pvcs": 20,
         "argocd_apps": 20,
@@ -2285,6 +2412,7 @@ def universal_fleet_search(
         "projects": ("projects",),
         "nodes": ("nodes",),
         "redis": ("redis_clusters", "redis_databases"),
+        "kafka": ("kafka_topics",),
         "operators": ("operators",),
         "storage": ("pvcs",),
         "argocd": ("argocd_apps",),
@@ -2333,6 +2461,7 @@ def universal_fleet_search(
     pvcs_matches = []
     redis_clusters_matches = []
     redis_databases_matches = []
+    kafka_topics_matches = []
     argocd_apps_matches = []
     service_mesh_matches = []
     mapid_trees: dict = {}
@@ -2343,6 +2472,7 @@ def universal_fleet_search(
         "nodes": 0,
         "redis_clusters": 0,
         "redis_databases": 0,
+        "kafka_topics": 0,
         "operators": 0,
         "pvcs": 0,
         "argocd_apps": 0,
@@ -2485,6 +2615,23 @@ def universal_fleet_search(
                         })
 
             # Search Operators (CSVs)
+            for t_name, t_ns, t_kc, t_storage, t_ret_pct, t_managed, t_flags, t_hay in entry.get("kafka_topics") or []:
+                if query in t_hay or query in c_name_l:
+                    totals["kafka_topics"] += 1
+                    if len(kafka_topics_matches) < caps["kafka_topics"]:
+                        kafka_topics_matches.append({
+                            "topic_name": t_name,
+                            "namespace": t_ns,
+                            "kafka_cluster": t_kc,
+                            "storage_bytes": t_storage,
+                            "retention_used_pct": t_ret_pct,
+                            "managed": t_managed,
+                            "risk_flags": t_flags,
+                            "cluster_id": c.id,
+                            "cluster_name": c.name,
+                            "environment": env,
+                        })
+
             for c_name, c_display, c_ver, c_ns, c_phase, op_hay in entry.get("operators") or []:
                 if query in op_hay or query in c_name_l:
                     totals["operators"] += 1
@@ -2571,6 +2718,7 @@ def universal_fleet_search(
         "pvcs": pvcs_matches,
         "redis_clusters": redis_clusters_matches,
         "redis_databases": redis_databases_matches,
+        "kafka_topics": kafka_topics_matches,
         "argocd_apps": argocd_apps_matches,
         "service_mesh": service_mesh_matches,
         "totals": totals,
@@ -2585,7 +2733,9 @@ def get_servicemesh_metrics_endpoint(
     cp_namespace: Optional[str] = Query(None),
     cp_type: Optional[str] = Query(None),
     session: Session = Depends(get_session),
+    user: Optional[User] = Depends(get_current_user_optional),
 ):
+    require_page_access("cluster_servicemesh", user, session)
     from app.services.service_mesh_telemetry import get_namespace_mesh_metrics
 
     cluster = session.get(Cluster, cluster_id)
@@ -2609,7 +2759,9 @@ def get_servicemesh_traces_endpoint(
     limit: int = Query(20, ge=1, le=50),
     errors_only: bool = Query(False),
     session: Session = Depends(get_session),
+    user: Optional[User] = Depends(get_current_user_optional),
 ):
+    require_page_access("cluster_servicemesh", user, session)
     from app.services.service_mesh_telemetry import get_namespace_tempo_traces
 
     cluster = session.get(Cluster, cluster_id)

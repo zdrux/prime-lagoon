@@ -226,12 +226,14 @@ def _group_clusters_with_status(clusters, session):
                 ClusterSnapshot.service_mesh_json,
                 ClusterSnapshot.argocd_json,
                 ClusterSnapshot.redis_json,
+                ClusterSnapshot.kafka_json,
             ).where(ClusterSnapshot.id.in_(subq))
                 
             results = session.exec(statement).all()
             
             from app.services.redis_enterprise import extract_redis_summary_flags
-            for cid, sm_json, cd_json, re_json in results:
+            from app.services.kafka_fleet import extract_kafka_summary_flags
+            for cid, sm_json, cd_json, re_json, kf_json in results:
                 has_sm = False
                 has_cd = False
                 
@@ -246,12 +248,14 @@ def _group_clusters_with_status(clusters, session):
                     except: pass
 
                 re_flags = extract_redis_summary_flags(re_json)
+                kf_flags = extract_kafka_summary_flags(kf_json)
                     
                 status_map[cid] = {
                     "has_service_mesh": has_sm,
                     "has_argocd": has_cd,
                     "has_redis": re_flags["has_redis"],
                     "redis_api_status": re_flags["redis_api_status"],
+                    "has_kafka": kf_flags["has_kafka"],
                 }
                 
         except Exception as e:
@@ -264,11 +268,12 @@ def _group_clusters_with_status(clusters, session):
         c_dict = c.model_dump()
         
         # Inject Status
-        st = status_map.get(c.id, {"has_service_mesh": False, "has_argocd": False, "has_redis": False, "redis_api_status": "not_detected"})
+        st = status_map.get(c.id, {"has_service_mesh": False, "has_argocd": False, "has_redis": False, "redis_api_status": "not_detected", "has_kafka": False})
         c_dict['has_service_mesh'] = st['has_service_mesh']
         c_dict['has_argocd'] = st['has_argocd']
         c_dict['has_redis'] = st.get('has_redis', False)
         c_dict['redis_api_status'] = st.get('redis_api_status', 'not_detected')
+        c_dict['has_kafka'] = st.get('has_kafka', False)
         
         dc = c.datacenter if c.datacenter else "Other"
         if dc not in by_dc:
@@ -392,6 +397,25 @@ def redis_fleet_view(request: Request, session: Session = Depends(get_session), 
         "clusters": clusters,
         "clusters_by_dc": clusters_by_dc,
         "page": "redis",
+        "user": user,
+        "page_access": template_page_access(user, session)
+    })
+
+
+@router.get("/kafka", response_class=HTMLResponse)
+def kafka_fleet_view(request: Request, session: Session = Depends(get_session), user: User = Depends(get_current_user_optional)):
+    if is_ldap_enabled(session) and not user:
+        return RedirectResponse(url="/login")
+    require_page_access("kafka", user, session)
+
+    clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
+    clusters_by_dc = _group_clusters_with_status(clusters, session)
+
+    return templates.TemplateResponse(request, "kafka.html", {
+        "request": request,
+        "clusters": clusters,
+        "clusters_by_dc": clusters_by_dc,
+        "page": "kafka",
         "user": user,
         "page_access": template_page_access(user, session)
     })

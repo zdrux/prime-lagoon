@@ -77,11 +77,12 @@ def create_db_and_tables():
                         print(f"MIGRATION: Adding '{col}' column to clustersnapshot table...")
                         conn.execute(text(f'ALTER TABLE clustersnapshot ADD COLUMN "{col}" {sql_type}'))
                 
-                # New Migration for ServiceMesh/ArgoCD/Redis
+                # New Migration for ServiceMesh/ArgoCD/Redis/Kafka
                 new_cols = {
                     "service_mesh_json": "TEXT",
                     "argocd_json": "TEXT",
-                    "redis_json": "TEXT"
+                    "redis_json": "TEXT",
+                    "kafka_json": "TEXT"
                 }
                 for col, sql_type in new_cols.items():
                     if col not in columns:

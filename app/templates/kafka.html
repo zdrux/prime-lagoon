@@ -1,0 +1,544 @@
+{% extends "base.html" %}
+
+{% block content %}
+<style>
+    .kafka-bar-cell { min-width: 130px; }
+    .kafka-bar-text {
+        font-family: monospace;
+        font-size: 0.76rem;
+        white-space: nowrap;
+        margin-bottom: 3px;
+    }
+    .kafka-bar {
+        height: 4px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+    }
+    .kafka-bar-fill {
+        height: 100%;
+        border-radius: 2px;
+        background: var(--accent-color);
+    }
+    .kafka-bar-fill.warn { background: #f59e0b; }
+    .kafka-bar-fill.crit { background: #ef4444; }
+    .kafka-compact-select {
+        height: 28px;
+        padding: 0 0.45rem;
+        font-size: 0.74rem;
+        width: auto;
+        border-radius: 6px;
+    }
+    .kafka-stat-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        font-size: 0.72rem;
+        padding: 0.22rem 0.6rem;
+        background: rgba(15, 23, 42, 0.5);
+        border-radius: 6px;
+        border: 1px solid var(--border-color);
+        color: var(--text-secondary);
+        white-space: nowrap;
+    }
+    .kafka-stat-pill strong { color: var(--text-primary); font-weight: 600; }
+    .kafka-flag {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 0.68rem;
+        font-weight: 600;
+        margin: 1px 2px 1px 0;
+        white-space: nowrap;
+    }
+    .kafka-flag-crit { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
+    .kafka-flag-warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.3); }
+    .kafka-flag-info { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.25); }
+    .kafka-flag-muted { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.25); }
+</style>
+
+<!-- Compact Unified Kafka Fleet Toolbar -->
+<div class="card" style="padding: 0.55rem 0.85rem; margin-bottom: 0.75rem;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+            <button type="button" class="filter-btn active" id="kafka-tab-btn-clusters" onclick="switchKafkaFleetTab('clusters')" style="font-size:0.74rem; padding:0.25rem 0.6rem;">
+                <i class="fas fa-server" style="margin-right:4px;"></i>Clusters (<span id="kafka-tab-cluster-count">0</span>)
+            </button>
+            <button type="button" class="filter-btn" id="kafka-tab-btn-topics" onclick="switchKafkaFleetTab('topics')" style="font-size:0.74rem; padding:0.25rem 0.6rem;">
+                <i class="fas fa-stream" style="margin-right:4px;"></i>Topics (<span id="kafka-tab-topic-count">0</span>)
+            </button>
+
+            <div style="width:1px; background:var(--border-color); height:18px;"></div>
+
+            <div class="inventory-search">
+                <i class="fas fa-search"></i>
+                <input type="text" id="kafka-fleet-search" placeholder="Search cluster, topic, namespace..." oninput="onKafkaFleetFilterChange()" style="width:215px;">
+            </div>
+
+            <button type="button" class="filter-btn" data-env="DEV" onclick="toggleKafkaEnvFilter(this, 'DEV')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">DEV</button>
+            <button type="button" class="filter-btn" data-env="UAT" onclick="toggleKafkaEnvFilter(this, 'UAT')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">UAT</button>
+            <button type="button" class="filter-btn" data-env="PROD" onclick="toggleKafkaEnvFilter(this, 'PROD')" style="font-size:0.74rem; padding:0.25rem 0.55rem;">PROD</button>
+
+            <!-- Topics-only compact filters -->
+            <div id="kafka-filters-topics" style="display:none; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                <select id="kafka-topic-cluster-filter" class="form-input kafka-compact-select" onchange="renderKafkaTopics()">
+                    <option value="">All OCP Clusters</option>
+                </select>
+                <select id="kafka-topic-risk-filter" class="form-input kafka-compact-select" onchange="renderKafkaTopics()">
+                    <option value="">All Risks</option>
+                    <option value="any_risk">Any Risk Flag</option>
+                    <option value="at_retention_ceiling">At Retention Ceiling (≥95%)</option>
+                    <option value="high_retention">High Retention (≥80%)</option>
+                    <option value="no_consumers">No Consumers (Unread)</option>
+                    <option value="single_replica">Single Replica</option>
+                    <option value="unmanaged">Unmanaged</option>
+                    <option value="eviction_risk">Eviction Risk</option>
+                </select>
+                <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.73rem; color:var(--text-secondary); cursor:pointer; user-select:none;">
+                    <input type="checkbox" id="kafka-hide-internal" checked onchange="renderKafkaTopics()"> Hide internal
+                </label>
+            </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-left:auto;">
+            <div class="kafka-stat-pill" id="kafka-inline-stats">
+                <span><strong id="kpi-kafka-instances">-</strong> Kafka</span>
+                <span style="opacity:0.35;">·</span>
+                <span><strong id="kpi-kafka-topics">-</strong> topics</span>
+                <span style="opacity:0.35;">·</span>
+                <span><strong id="kpi-kafka-storage">-</strong></span>
+                <span id="kpi-kafka-ceiling-wrap" style="display:none;">
+                    <span style="opacity:0.35; margin-right:4px;">·</span>
+                    <span style="color:#fca5a5; font-weight:600;"><i class="fas fa-exclamation-triangle" style="margin-right:3px;"></i><span id="kpi-kafka-ceiling">0</span> at ceiling</span>
+                </span>
+                <span id="kpi-kafka-health-wrap" style="display:none;">
+                    <span style="opacity:0.35; margin-right:4px;">·</span>
+                    <span style="color:#fcd34d; font-weight:600;"><i class="fas fa-heartbeat" style="margin-right:3px;"></i><span id="kpi-kafka-health">0</span> alerts</span>
+                </span>
+            </div>
+
+            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="exportKafkaFleetExcel()" title="Export to Excel">
+                <i class="fas fa-file-excel"></i> Excel
+            </button>
+            {% if user and user.is_operator %}
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-kafka-fleet" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="syncKafkaFleet(this)" title="Sync Kafka discovery & Thanos metrics across all clusters">
+                <i class="fas fa-sync-alt"></i> Sync
+            </button>
+            {% else %}
+            <button type="button" class="btn btn-primary btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="loadKafkaFleet()">
+                <i class="fas fa-sync-alt"></i> Reload
+            </button>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- Tab 1: Kafka Clusters -->
+<div id="kafka-tab-clusters" class="card fade-in" style="padding:0; overflow:hidden;">
+    <div class="table-container">
+        <table class="data-table" id="kafka-clusters-table" style="margin:0;">
+            <thead>
+                <tr>
+                    <th>OCP Cluster</th>
+                    <th>Env</th>
+                    <th>Kafka Cluster</th>
+                    <th>Namespace</th>
+                    <th>Version</th>
+                    <th>Brokers</th>
+                    <th>Broker PVC Disk</th>
+                    <th>Broker Health</th>
+                    <th>Topics</th>
+                    <th>Topic Storage</th>
+                    <th>Metrics</th>
+                </tr>
+            </thead>
+            <tbody id="kafka-clusters-body">
+                <tr><td colspan="11" style="text-align:center; padding:2rem;"><i class="fas fa-circle-notch fa-spin"></i> Loading Kafka fleet inventory...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Tab 2: Fleet Topics -->
+<div id="kafka-tab-topics" class="card fade-in" style="padding:0; overflow:hidden; display:none;">
+    <div class="table-container">
+        <table class="data-table" id="kafka-topics-table" style="margin:0;">
+            <thead>
+                <tr>
+                    <th>Topic</th>
+                    <th>OCP Cluster</th>
+                    <th>Kafka / Namespace</th>
+                    <th>Part / Repl</th>
+                    <th>Storage Used</th>
+                    <th>Retention Bytes (%)</th>
+                    <th>Retention Time</th>
+                    <th>Throughput (In / Out)</th>
+                    <th class="kafka-lag-col" style="display:none;">Consumer Lag</th>
+                    <th>Risk Signals</th>
+                </tr>
+            </thead>
+            <tbody id="kafka-topics-body">
+                <tr><td colspan="10" style="text-align:center; padding:2rem;">No Kafka topics loaded yet.</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+let kafkaFleetData = { summary: {}, clusters: [], topics: [] };
+let activeKafkaTab = 'clusters';
+const activeKafkaEnvFilters = new Set();
+
+function kEsc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
+function kFmtBytes(bytes) {
+    if (bytes === null || bytes === undefined || isNaN(Number(bytes))) return '-';
+    const b = Number(bytes);
+    if (b >= 1024 ** 4) return `${(b / (1024 ** 4)).toFixed(2)} TiB`;
+    if (b >= 1024 ** 3) return `${(b / (1024 ** 3)).toFixed(2)} GiB`;
+    if (b >= 1024 ** 2) return `${(b / (1024 ** 2)).toFixed(b >= 100 * 1024 ** 2 ? 0 : 2)} MiB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(1)} KiB`;
+    return `${Math.round(b)} B`;
+}
+
+function kFmtRate(bps) {
+    if (bps === null || bps === undefined || isNaN(Number(bps))) return '-';
+    const v = Number(bps);
+    if (v === 0) return '0 B/s';
+    if (v >= 1024 ** 2) return `${(v / (1024 ** 2)).toFixed(2)} MiB/s`;
+    if (v >= 1024) return `${(v / 1024).toFixed(1)} KiB/s`;
+    return `${v.toFixed(0)} B/s`;
+}
+
+function kFmtDurationMs(ms) {
+    if (ms === null || ms === undefined || isNaN(Number(ms)) || Number(ms) <= 0) return '-';
+    const secs = Math.floor(Number(ms) / 1000);
+    const days = Math.floor(secs / 86400);
+    const hrs = Math.floor((secs % 86400) / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
+    if (days > 0) return hrs > 0 ? `${days}d ${hrs}h` : `${days}d`;
+    if (hrs > 0) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+    if (mins > 0) return `${mins}m`;
+    return `${secs}s`;
+}
+
+function kRenderBar(usedText, pct, title) {
+    if (pct === null || pct === undefined || isNaN(Number(pct))) {
+        return `<span style="font-family:monospace; font-size:0.78rem;">${usedText}</span>`;
+    }
+    const p = Number(pct);
+    const cls = p >= 95 ? 'crit' : (p >= 80 ? 'warn' : '');
+    return `
+        <div class="kafka-bar-cell" title="${kEsc(title || `${p.toFixed(1)}%`)}">
+            <div class="kafka-bar-text">${usedText} <span style="opacity:0.65;">(${p.toFixed(1)}%)</span></div>
+            <div class="kafka-bar"><div class="kafka-bar-fill ${cls}" style="width:${Math.max(2, Math.min(100, p))}%;"></div></div>
+        </div>`;
+}
+
+function kRenderRiskFlags(flags) {
+    if (!flags || !flags.length) return '<span style="opacity:0.45;">—</span>';
+    const meta = {
+        at_retention_ceiling: ['kafka-flag-crit', 'fa-exclamation-triangle', 'At Ceiling'],
+        high_retention: ['kafka-flag-warn', 'fa-chart-area', 'High Retention'],
+        no_consumers: ['kafka-flag-warn', 'fa-user-slash', 'No Consumers'],
+        eviction_risk: ['kafka-flag-crit', 'fa-fire', 'Eviction Risk'],
+        not_ready: ['kafka-flag-crit', 'fa-times-circle', 'Not Ready'],
+        single_replica: ['kafka-flag-info', 'fa-clone', '1 Replica'],
+        unmanaged: ['kafka-flag-muted', 'fa-unlink', 'Unmanaged']
+    };
+    return flags.map(f => {
+        const [cls, icon, label] = meta[f] || ['kafka-flag-muted', 'fa-info-circle', f];
+        return `<span class="kafka-flag ${cls}"><i class="fas ${icon}"></i> ${label}</span>`;
+    }).join('');
+}
+
+function toggleKafkaEnvFilter(btn, env) {
+    if (activeKafkaEnvFilters.has(env)) {
+        activeKafkaEnvFilters.delete(env);
+        btn.classList.remove('active');
+    } else {
+        activeKafkaEnvFilters.add(env);
+        btn.classList.add('active');
+    }
+    onKafkaFleetFilterChange();
+}
+
+function onKafkaFleetFilterChange() {
+    if (activeKafkaTab === 'clusters') renderKafkaClusters();
+    else renderKafkaTopics();
+}
+
+function switchKafkaFleetTab(tab) {
+    activeKafkaTab = tab;
+    const isClusters = tab === 'clusters';
+    document.getElementById('kafka-tab-clusters').style.display = isClusters ? 'block' : 'none';
+    document.getElementById('kafka-tab-topics').style.display = isClusters ? 'none' : 'block';
+    document.getElementById('kafka-filters-topics').style.display = isClusters ? 'none' : 'inline-flex';
+    document.getElementById('kafka-tab-btn-clusters').classList.toggle('active', isClusters);
+    document.getElementById('kafka-tab-btn-topics').classList.toggle('active', !isClusters);
+    onKafkaFleetFilterChange();
+}
+
+async function loadKafkaFleet() {
+    try {
+        const res = await fetch('/api/kafka/fleet');
+        if (!res.ok) throw new Error('Failed to load Kafka fleet data');
+        kafkaFleetData = await res.json();
+        renderKafkaKpis();
+        populateKafkaFilters();
+        renderKafkaClusters();
+        renderKafkaTopics();
+    } catch (err) {
+        document.getElementById('kafka-clusters-body').innerHTML =
+            `<tr><td colspan="11" style="text-align:center; padding:1.5rem; color:var(--danger-color);">${kEsc(err.message)}</td></tr>`;
+    }
+}
+
+function renderKafkaKpis() {
+    const s = kafkaFleetData.summary || {};
+    document.getElementById('kpi-kafka-instances').textContent = s.kafka_instances ?? 0;
+    document.getElementById('kafka-tab-cluster-count').textContent = s.kafka_instances ?? 0;
+    document.getElementById('kpi-kafka-topics').textContent = s.total_topics ?? 0;
+    document.getElementById('kafka-tab-topic-count').textContent = s.total_topics ?? 0;
+    document.getElementById('kpi-kafka-storage').textContent = kFmtBytes(s.total_storage_bytes ?? 0);
+
+    const ceil = s.topics_at_ceiling ?? 0;
+    document.getElementById('kpi-kafka-ceiling').textContent = ceil;
+    document.getElementById('kpi-kafka-ceiling-wrap').style.display = ceil > 0 ? 'inline' : 'none';
+
+    const alerts = s.health_alerts ?? 0;
+    document.getElementById('kpi-kafka-health').textContent = alerts;
+    document.getElementById('kpi-kafka-health-wrap').style.display = alerts > 0 ? 'inline' : 'none';
+
+    const showLag = Boolean(s.has_any_kafka_exporter);
+    document.querySelectorAll('.kafka-lag-col').forEach(el => {
+        el.style.display = showLag ? '' : 'none';
+    });
+}
+
+function populateKafkaFilters() {
+    const topics = kafkaFleetData.topics || [];
+    const clusters = [...new Set(topics.map(t => t.cluster_name).filter(Boolean))].sort();
+    const el = document.getElementById('kafka-topic-cluster-filter');
+    const cur = el.value;
+    el.innerHTML = '<option value="">All OCP Clusters</option>' +
+        clusters.map(v => `<option value="${kEsc(v)}">${kEsc(v)}</option>`).join('');
+    el.value = cur;
+}
+
+function renderKafkaClusters() {
+    const tbody = document.getElementById('kafka-clusters-body');
+    const q = (document.getElementById('kafka-fleet-search').value || '').trim().toLowerCase();
+
+    const rows = (kafkaFleetData.clusters || []).filter(c => {
+        if (activeKafkaEnvFilters.size && !activeKafkaEnvFilters.has((c.environment || '').toUpperCase())) return false;
+        if (q) {
+            const hay = [c.cluster_name, c.environment, c.datacenter, c.kafka_cluster, c.namespace, c.kafka_version, c.operator_version].join(' ').toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    if (!rows.length) {
+        const syncAction = window.isOperator
+            ? `<div style="margin-top:0.75rem;"><button type="button" class="btn btn-primary btn-sm" onclick="syncKafkaFleet(this)"><i class="fas fa-sync-alt"></i> Sync Kafka Fleet Now</button></div>`
+            : '';
+        tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; padding:2rem; opacity:0.75;">No matching Kafka (Strimzi) clusters.${syncAction}</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map(c => {
+        const verHtml = [
+            c.kafka_version ? `<span style="font-family:monospace;">${kEsc(c.kafka_version)}</span>` : null,
+            c.operator_version ? `<div style="font-size:0.7rem; opacity:0.65;">Op ${kEsc(c.operator_version)}</div>` : null
+        ].filter(Boolean).join('') || '<span style="opacity:0.45;">-</span>';
+
+        const pvcHtml = c.pvc_capacity_bytes
+            ? kRenderBar(`${kFmtBytes(c.pvc_used_bytes)} / ${kFmtBytes(c.pvc_capacity_bytes)}`, c.pvc_max_pct ?? c.pvc_used_pct, `Max broker PVC: ${c.pvc_max_pct}%`)
+            : '<span style="opacity:0.45;">-</span>';
+
+        const healthParts = [];
+        if ((c.offline_partitions || 0) > 0) healthParts.push(`<span class="kafka-flag kafka-flag-crit">Offline: ${c.offline_partitions}</span>`);
+        if ((c.under_min_isr_partitions || 0) > 0) healthParts.push(`<span class="kafka-flag kafka-flag-crit">Under ISR: ${c.under_min_isr_partitions}</span>`);
+        if ((c.under_replicated_partitions || 0) > 0) healthParts.push(`<span class="kafka-flag kafka-flag-warn">URP: ${c.under_replicated_partitions}</span>`);
+        if (c.ready === false) healthParts.push('<span class="kafka-flag kafka-flag-crit">Not Ready</span>');
+        const healthHtml = healthParts.length
+            ? healthParts.join(' ')
+            : (c.metrics_status === 'connected' ? '<span class="badge badge-green" style="font-size:0.7rem;">Healthy</span>' : '<span style="opacity:0.5;">—</span>');
+
+        const metricsBadge = c.metrics_status === 'connected'
+            ? '<span class="badge badge-green" style="font-size:0.7rem;">Thanos</span>'
+            : (c.metrics_status === 'error'
+                ? `<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.7rem;" title="${kEsc(c.metrics_error || '')}">Error</span>`
+                : '<span class="badge" style="background:rgba(148,163,184,0.18); color:#cbd5e1; font-size:0.7rem;">CR Only</span>');
+
+        return `
+            <tr>
+                <td>
+                    <a href="/dashboard?cluster=${encodeURIComponent(c.cluster_id)}&resource=kafka" style="font-weight:600; color:var(--accent-color); text-decoration:none;">
+                        ${kEsc(c.cluster_name)}
+                    </a>
+                </td>
+                <td><span class="badge ${c.environment === 'PROD' ? 'badge-purple' : (c.environment === 'UAT' ? 'badge-blue' : 'badge-green')}">${kEsc(c.environment)}</span></td>
+                <td style="font-weight:600;">${kEsc(c.kafka_cluster)}</td>
+                <td><span class="badge badge-blue" style="font-size:0.72rem;">${kEsc(c.namespace)}</span></td>
+                <td>${verHtml}</td>
+                <td style="font-family:monospace;">${c.brokers ?? '-'}</td>
+                <td>${pvcHtml}</td>
+                <td>${healthHtml}</td>
+                <td style="font-family:monospace;">${c.topic_count ?? 0} <span style="opacity:0.55; font-size:0.72rem;">(${c.managed_topic_count ?? 0} CR)</span></td>
+                <td style="font-family:monospace; font-weight:600;">${kFmtBytes(c.total_storage_bytes)}</td>
+                <td>${metricsBadge}</td>
+            </tr>`;
+    }).join('');
+}
+
+function renderKafkaTopics() {
+    const tbody = document.getElementById('kafka-topics-body');
+    const q = (document.getElementById('kafka-fleet-search').value || '').trim().toLowerCase();
+    const clusterFilter = document.getElementById('kafka-topic-cluster-filter').value;
+    const riskFilter = document.getElementById('kafka-topic-risk-filter').value;
+    const hideInternal = document.getElementById('kafka-hide-internal').checked;
+    const showLag = Boolean((kafkaFleetData.summary || {}).has_any_kafka_exporter);
+
+    const rows = (kafkaFleetData.topics || []).filter(t => {
+        if (hideInternal && t.is_internal) return false;
+        if (activeKafkaEnvFilters.size && !activeKafkaEnvFilters.has((t.environment || '').toUpperCase())) return false;
+        if (clusterFilter && t.cluster_name !== clusterFilter) return false;
+        const flags = t.risk_flags || [];
+        if (riskFilter === 'any_risk' && !flags.length) return false;
+        if (riskFilter && riskFilter !== 'any_risk' && !flags.includes(riskFilter)) return false;
+        if (q) {
+            const hay = [t.topic_name, t.cluster_name, t.kafka_cluster, t.namespace, t.environment, ...flags].join(' ').toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="${showLag ? 10 : 9}" style="text-align:center; padding:2rem; opacity:0.7;">No matching Kafka topics.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map(t => {
+        const managedBadge = t.managed
+            ? '<span class="badge" style="background:rgba(234,179,8,0.16); color:#fde047; font-size:0.65rem; margin-left:4px;">Managed</span>'
+            : '<span class="badge" style="background:rgba(148,163,184,0.16); color:#cbd5e1; font-size:0.65rem; margin-left:4px;">Unmanaged</span>';
+
+        const retCell = t.retention_bytes
+            ? kRenderBar(kFmtBytes(t.retention_bytes), t.retention_used_pct, `Max partition: ${kFmtBytes(t.max_partition_bytes)} / ${kFmtBytes(t.retention_bytes)}`)
+            : '<span style="opacity:0.5; font-size:0.76rem;">Unlimited / Default</span>';
+
+        const throughput = (t.bytes_in_per_sec !== null && t.bytes_in_per_sec !== undefined) || (t.bytes_out_per_sec !== null && t.bytes_out_per_sec !== undefined)
+            ? `<div style="font-family:monospace; font-size:0.75rem; white-space:nowrap;"><span style="color:#38bdf8;">↓ ${kFmtRate(t.bytes_in_per_sec)}</span> <span style="opacity:0.4;">/</span> <span style="color:#4ade80;">↑ ${kFmtRate(t.bytes_out_per_sec)}</span></div>`
+            : '<span style="opacity:0.45;">-</span>';
+
+        const lagCell = showLag
+            ? `<td style="font-family:monospace; font-size:0.78rem;">${t.consumer_lag !== null && t.consumer_lag !== undefined ? Number(t.consumer_lag).toLocaleString() : '<span style="opacity:0.45;">-</span>'}</td>`
+            : '';
+
+        return `
+            <tr>
+                <td style="font-weight:600; white-space:nowrap;">${kEsc(t.topic_name)}${managedBadge}</td>
+                <td>
+                    <a href="/dashboard?cluster=${encodeURIComponent(t.cluster_id)}&resource=kafka" style="color:var(--accent-color); text-decoration:none; font-weight:500;">
+                        ${kEsc(t.cluster_name)}
+                    </a>
+                </td>
+                <td style="font-size:0.78rem;">
+                    <div>${kEsc(t.kafka_cluster || '-')}</div>
+                    <div style="opacity:0.65; font-size:0.72rem;">${kEsc(t.namespace)}</div>
+                </td>
+                <td style="font-family:monospace; font-size:0.8rem;">${t.partitions ?? '-'} / ${t.replicas ?? '-'}</td>
+                <td style="font-family:monospace; font-weight:600; white-space:nowrap;">${kFmtBytes(t.storage_bytes)}</td>
+                <td>${retCell}</td>
+                <td style="font-family:monospace; font-size:0.78rem;">${kFmtDurationMs(t.retention_ms)}</td>
+                <td>${throughput}</td>
+                ${lagCell}
+                <td>${kRenderRiskFlags(t.risk_flags)}</td>
+            </tr>`;
+    }).join('');
+}
+
+function exportKafkaFleetExcel() {
+    if (typeof XLSX === 'undefined') {
+        alert('Excel export library not loaded.');
+        return;
+    }
+    const clusterRows = (kafkaFleetData.clusters || []).map(c => ({
+        'OCP Cluster': c.cluster_name,
+        Environment: c.environment,
+        Datacenter: c.datacenter,
+        'Kafka Cluster': c.kafka_cluster,
+        Namespace: c.namespace,
+        'Kafka Version': c.kafka_version || '',
+        'Operator Version': c.operator_version || '',
+        Brokers: c.brokers ?? '',
+        'Broker PVC Used': kFmtBytes(c.pvc_used_bytes),
+        'Broker PVC Capacity': kFmtBytes(c.pvc_capacity_bytes),
+        'Broker PVC Max %': c.pvc_max_pct ?? '',
+        'Under-Replicated Partitions': c.under_replicated_partitions ?? '',
+        'Offline Partitions': c.offline_partitions ?? '',
+        'Under Min-ISR': c.under_min_isr_partitions ?? '',
+        Topics: c.topic_count ?? 0,
+        'Managed Topics': c.managed_topic_count ?? 0,
+        'Total Storage': kFmtBytes(c.total_storage_bytes),
+        'Metrics Status': c.metrics_status || ''
+    }));
+    const topicRows = (kafkaFleetData.topics || []).map(t => ({
+        Topic: t.topic_name,
+        Managed: t.managed ? 'Yes' : 'No',
+        Internal: t.is_internal ? 'Yes' : 'No',
+        'OCP Cluster': t.cluster_name,
+        Environment: t.environment,
+        'Kafka Cluster': t.kafka_cluster || '',
+        Namespace: t.namespace || '',
+        Partitions: t.partitions ?? '',
+        Replicas: t.replicas ?? '',
+        'Storage Used': kFmtBytes(t.storage_bytes),
+        'Storage Bytes': t.storage_bytes ?? '',
+        'Retention Bytes': t.retention_bytes ?? '',
+        'Retention Used %': t.retention_used_pct ?? '',
+        'Retention Time': kFmtDurationMs(t.retention_ms),
+        'Cleanup Policy': t.cleanup_policy || '',
+        'Bytes In/s': t.bytes_in_per_sec ?? '',
+        'Bytes Out/s': t.bytes_out_per_sec ?? '',
+        'Consumer Lag': t.consumer_lag ?? '',
+        'Risk Flags': (t.risk_flags || []).join(', ')
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(clusterRows.length ? clusterRows : [{ Info: 'No Kafka clusters' }]), 'Kafka Clusters');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(topicRows.length ? topicRows : [{ Info: 'No Kafka topics' }]), 'Kafka Topics');
+    XLSX.writeFile(wb, 'kafka-strimzi-inventory.xlsx');
+}
+
+async function syncKafkaFleet(btn) {
+    const targetBtn = btn || document.getElementById('btn-sync-kafka-fleet');
+    const origHtml = targetBtn ? targetBtn.innerHTML : '';
+    if (targetBtn) {
+        targetBtn.disabled = true;
+        targetBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Syncing...';
+    }
+    try {
+        const res = await fetch('/api/kafka/sync', { method: 'POST' });
+        if (!res.ok) throw new Error('Failed to sync Kafka fleet');
+        await loadKafkaFleet();
+    } catch (err) {
+        alert(err.message || 'Kafka sync failed.');
+    } finally {
+        if (targetBtn) {
+            targetBtn.disabled = false;
+            targetBtn.innerHTML = origHtml;
+        }
+    }
+}
+
+document.addEventListener('DOMContentLoaded', loadKafkaFleet);
+</script>
+{% endblock %}

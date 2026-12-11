@@ -1024,6 +1024,7 @@ function renderClusterRows(clusters) {
         const hasSm = Boolean(c.has_service_mesh || stats.has_service_mesh || meta.has_service_mesh);
         const hasCd = Boolean(c.has_argocd || stats.has_argocd || meta.has_argocd);
         const hasRe = Boolean(c.has_redis || stats.has_redis || meta.has_redis);
+        const hasKf = Boolean(c.has_kafka || stats.has_kafka || meta.has_kafka);
         const reStatus = c.redis_api_status || stats.redis_api_status || meta.redis_api_status || (hasRe ? 'unconfigured' : 'not_detected');
         if (meta && meta.id) {
             if (hasSm) meta.has_service_mesh = true;
@@ -1032,7 +1033,12 @@ function renderClusterRows(clusters) {
                 meta.has_redis = true;
                 meta.redis_api_status = reStatus;
             }
+            if (hasKf) meta.has_kafka = true;
         }
+        const canSm = typeof canAccessPage === 'function' ? canAccessPage('cluster_servicemesh', window.isAdmin) : window.isAdmin;
+        const canCd = typeof canAccessPage === 'function' ? canAccessPage('cluster_argocd', window.isAdmin) : window.isAdmin;
+        const canRe = typeof canAccessPage === 'function' ? canAccessPage('cluster_redis', true) : true;
+        const canKf = typeof canAccessPage === 'function' ? canAccessPage('cluster_kafka', true) : true;
         const reUnlinked = hasRe && reStatus !== 'connected';
         const reTitle = !hasRe ? 'Redis Enterprise'
             : (reStatus === 'connected' ? 'Redis Enterprise · API Connected'
@@ -1050,14 +1056,17 @@ function renderClusterRows(clusters) {
                     ${stats.upgrade_status && stats.upgrade_status.is_upgrading ?
                         `<i class="fas fa-sync fa-spin" style="color:#f39c12; font-size:0.8rem; cursor:pointer;" title="Upgrade in progress" onclick="showUpgradeDetails(${c.id})"></i>` : ''}
                     <span class="cluster-tags-aligned">
-                        <span class="cluster-addon-icon sm ${hasSm ? '' : 'placeholder'}" style="${hasSm && window.isAdmin ? 'cursor:pointer;' : ''}" ${hasSm && window.isAdmin ? `onclick="openClusterWorkspace(${c.id}, 'servicemesh', '${safeName}')"` : ''} title="Service Mesh (Istio)">
+                        <span class="cluster-addon-icon sm ${hasSm ? '' : 'placeholder'}" style="${hasSm && canSm ? 'cursor:pointer;' : ''}" ${hasSm && canSm ? `onclick="openClusterWorkspace(${c.id}, 'servicemesh', '${safeName}')"` : ''} title="Service Mesh (Istio)">
                             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 19.5h14l-7 2.5-7-2.5zm0-1.5L11 8v10H5zm7 0V3l7 15h-7z"/></svg>
                         </span>
-                        <span class="cluster-addon-icon cd ${hasCd ? '' : 'placeholder'}" style="${hasCd && window.isAdmin ? 'cursor:pointer;' : ''}" ${hasCd && window.isAdmin ? `onclick="openClusterWorkspace(${c.id}, 'argocd', '${safeName}')"` : ''} title="ArgoCD GitOps">
+                        <span class="cluster-addon-icon cd ${hasCd ? '' : 'placeholder'}" style="${hasCd && canCd ? 'cursor:pointer;' : ''}" ${hasCd && canCd ? `onclick="openClusterWorkspace(${c.id}, 'argocd', '${safeName}')"` : ''} title="ArgoCD GitOps">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
                         </span>
-                        <span class="cluster-addon-icon re ${hasRe ? (reUnlinked ? 're-unlinked' : '') : 'placeholder'}" style="${hasRe ? 'cursor:pointer;' : ''}" ${hasRe ? `onclick="openClusterWorkspace(${c.id}, 'redis', '${safeName}')"` : ''} title="${reTitle}">
+                        <span class="cluster-addon-icon re ${hasRe ? (reUnlinked ? 're-unlinked' : '') : 'placeholder'}" style="${hasRe && canRe ? 'cursor:pointer;' : ''}" ${hasRe && canRe ? `onclick="openClusterWorkspace(${c.id}, 'redis', '${safeName}')"` : ''} title="${reTitle}">
                             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L2 6.8l10 4.8 10-4.8L12 2zm-10 9.4l10 4.8 10-4.8v3.1L12 19.3 2 14.5v-3.1zm0 5.5l10 4.8 10-4.8v2.6L12 24 2 19.5v-2.6z"/></svg>
+                        </span>
+                        <span class="cluster-addon-icon kf ${hasKf ? '' : 'placeholder'}" style="${hasKf && canKf ? 'cursor:pointer;' : ''}" ${hasKf && canKf ? `onclick="openClusterWorkspace(${c.id}, 'kafka', '${safeName}')"` : ''} title="Kafka (Strimzi)">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><circle cx="5.5" cy="12" r="2.2"/><circle cx="18.5" cy="12" r="2.2"/><path d="M10.4 6.6L7.1 10.4M13.6 6.6l3.3 3.8M10.4 17.4l-3.3-3.8M13.6 17.4l3.3-3.8"/></svg>
                         </span>
                     </span>
                 </div>
@@ -6291,7 +6300,7 @@ function renderServiceMesh(meshData) {
 
 
 async function loadServiceMesh(clusterId) {
-    if (!(window.isAdmin || window.isOperator)) return;
+    if (!canAccessPage('cluster_servicemesh', window.isAdmin)) return;
     window._currentServiceMeshClusterId = clusterId;
     window._smLiveMetricsCache = {};
 
@@ -8291,7 +8300,7 @@ function renderServiceMeshPage(clusterData, meshData) {
 
 
 async function loadArgoCD(clusterId) {
-    if (!(window.isAdmin || window.isOperator)) return;
+    if (!canAccessPage('cluster_argocd', window.isAdmin)) return;
 
     const mainContent = document.getElementById('dashboard-content') || document.querySelector('.main-content');
 
@@ -8835,23 +8844,27 @@ function renderClusterWorkspaceBar(clusterId, activeTab, clusterName) {
         bc.innerHTML = `<a href="/dashboard">Fleet</a> <span style="opacity:0.4;">/</span> <a href="/dashboard">All Clusters</a> <span style="opacity:0.4;">/</span> <span class="crumb-current">${name}</span>`;
     }
 
-    const tabs = [
-        { id: 'nodes', label: 'Nodes', icon: 'fa-microchip', action: `openClusterWorkspace(${clusterId}, 'nodes', '${safeName}')` },
-        { id: 'machines', label: 'Machines', icon: 'fa-server', action: `openClusterWorkspace(${clusterId}, 'machines', '${safeName}')` },
-        { id: 'machinesets', label: 'MachineSets', icon: 'fa-layer-group', action: `openClusterWorkspace(${clusterId}, 'machinesets', '${safeName}')` },
-        { id: 'projects', label: 'Projects', icon: 'fa-folder', action: `openClusterWorkspace(${clusterId}, 'projects', '${safeName}')` },
-        { id: 'storage', label: 'PV/PVC Storage', icon: 'fa-hard-drive', action: `openClusterWorkspace(${clusterId}, 'storage', '${safeName}')` },
-        { id: 'machineautoscalers', label: 'Autoscalers', icon: 'fa-sliders', action: `openClusterWorkspace(${clusterId}, 'machineautoscalers', '${safeName}')` }
+    const allTabs = [
+        { id: 'nodes', pageKey: 'cluster_nodes', defaultAllow: true, label: 'Nodes', icon: 'fa-microchip', action: `openClusterWorkspace(${clusterId}, 'nodes', '${safeName}')` },
+        { id: 'machines', pageKey: 'cluster_machines', defaultAllow: true, label: 'Machines', icon: 'fa-server', action: `openClusterWorkspace(${clusterId}, 'machines', '${safeName}')` },
+        { id: 'machinesets', pageKey: 'cluster_machinesets', defaultAllow: true, label: 'MachineSets', icon: 'fa-layer-group', action: `openClusterWorkspace(${clusterId}, 'machinesets', '${safeName}')` },
+        { id: 'projects', pageKey: 'cluster_projects', defaultAllow: true, label: 'Projects', icon: 'fa-folder', action: `openClusterWorkspace(${clusterId}, 'projects', '${safeName}')` },
+        { id: 'storage', pageKey: 'cluster_storage', defaultAllow: true, label: 'PV/PVC Storage', icon: 'fa-hard-drive', action: `openClusterWorkspace(${clusterId}, 'storage', '${safeName}')` },
+        { id: 'machineautoscalers', pageKey: 'cluster_autoscalers', defaultAllow: true, label: 'Autoscalers', icon: 'fa-sliders', action: `openClusterWorkspace(${clusterId}, 'machineautoscalers', '${safeName}')` }
     ];
-    if (window.isAdmin && meta.has_service_mesh) {
-        tabs.push({ id: 'servicemesh', label: 'Service Mesh', icon: 'fa-project-diagram', action: `openClusterWorkspace(${clusterId}, 'servicemesh', '${safeName}')` });
+    if (meta.has_service_mesh || activeTab === 'servicemesh') {
+        allTabs.push({ id: 'servicemesh', pageKey: 'cluster_servicemesh', defaultAllow: Boolean(window.isAdmin), label: 'Service Mesh', icon: 'fa-project-diagram', action: `openClusterWorkspace(${clusterId}, 'servicemesh', '${safeName}')` });
     }
-    if (window.isAdmin && meta.has_argocd) {
-        tabs.push({ id: 'argocd', label: 'ArgoCD', icon: 'fa-sync', action: `openClusterWorkspace(${clusterId}, 'argocd', '${safeName}')` });
+    if (meta.has_argocd || activeTab === 'argocd') {
+        allTabs.push({ id: 'argocd', pageKey: 'cluster_argocd', defaultAllow: Boolean(window.isAdmin), label: 'ArgoCD', icon: 'fa-sync', action: `openClusterWorkspace(${clusterId}, 'argocd', '${safeName}')` });
     }
     if (meta.has_redis || activeTab === 'redis') {
-        tabs.push({ id: 'redis', label: 'Redis', icon: 'fa-database', action: `openClusterWorkspace(${clusterId}, 'redis', '${safeName}')` });
+        allTabs.push({ id: 'redis', pageKey: 'cluster_redis', defaultAllow: true, label: 'Redis', icon: 'fa-database', action: `openClusterWorkspace(${clusterId}, 'redis', '${safeName}')` });
     }
+    if (meta.has_kafka || activeTab === 'kafka') {
+        allTabs.push({ id: 'kafka', pageKey: 'cluster_kafka', defaultAllow: true, label: 'Kafka', icon: 'fa-stream', action: `openClusterWorkspace(${clusterId}, 'kafka', '${safeName}')` });
+    }
+    const tabs = allTabs.filter(t => canAccessPage(t.pageKey, t.defaultAllow));
 
     const existing = document.getElementById('cluster-workspace-header');
     if (existing) existing.remove();
@@ -8889,6 +8902,26 @@ function renderClusterWorkspaceBar(clusterId, activeTab, clusterName) {
     container.parentNode.insertBefore(bar, container);
 }
 
+const CLUSTER_TAB_PAGE_KEYS = {
+    nodes: { key: 'cluster_nodes', defaultAllow: true },
+    machines: { key: 'cluster_machines', defaultAllow: true },
+    machinesets: { key: 'cluster_machinesets', defaultAllow: true },
+    projects: { key: 'cluster_projects', defaultAllow: true },
+    storage: { key: 'cluster_storage', defaultAllow: true },
+    machineautoscalers: { key: 'cluster_autoscalers', defaultAllow: true },
+    servicemesh: { key: 'cluster_servicemesh', defaultAllow: false },
+    argocd: { key: 'cluster_argocd', defaultAllow: false },
+    redis: { key: 'cluster_redis', defaultAllow: true },
+    kafka: { key: 'cluster_kafka', defaultAllow: true }
+};
+
+function canAccessPage(pageKey, defaultAllow = true) {
+    if (window.PAGE_ACCESS && Object.prototype.hasOwnProperty.call(window.PAGE_ACCESS, pageKey)) {
+        return Boolean(window.PAGE_ACCESS[pageKey]);
+    }
+    return Boolean(defaultAllow);
+}
+
 function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = null, pushHistory = true) {
     if (!document.getElementById('dashboard-content')) {
         window.location.href = `/dashboard?cluster=${encodeURIComponent(clusterId)}&resource=${encodeURIComponent(resourceType)}`;
@@ -8896,6 +8929,33 @@ function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = n
     }
     const meta = (window.OCP_CLUSTERS || []).find(x => x.id === clusterId) || {};
     const name = clusterName || meta.name || ('Cluster #' + clusterId);
+
+    // Enforce granular tab page access; fall back to first allowed tab if default tab is restricted
+    const tabSpec = CLUSTER_TAB_PAGE_KEYS[resourceType];
+    const requestedAllowed = !tabSpec || canAccessPage(tabSpec.key, tabSpec.defaultAllow || window.isAdmin);
+    if (!requestedAllowed) {
+        const candidateOrder = ['nodes', 'machines', 'machinesets', 'projects', 'storage', 'machineautoscalers', 'redis', 'kafka', 'servicemesh', 'argocd'];
+        const firstAllowed = candidateOrder.find(id => {
+            const sp = CLUSTER_TAB_PAGE_KEYS[id];
+            if (!canAccessPage(sp.key, sp.defaultAllow || window.isAdmin)) return false;
+            if (id === 'servicemesh' && !meta.has_service_mesh) return false;
+            if (id === 'argocd' && !meta.has_argocd) return false;
+            if (id === 'redis' && !meta.has_redis) return false;
+            if (id === 'kafka' && !meta.has_kafka) return false;
+            return true;
+        });
+        if (firstAllowed) {
+            resourceType = firstAllowed;
+        } else {
+            renderClusterWorkspaceBar(clusterId, resourceType, name);
+            const contentDiv = document.getElementById('dashboard-content');
+            if (contentDiv) {
+                contentDiv.innerHTML = `<div class="card" style="padding:1.5rem; text-align:center; opacity:0.85;"><i class="fas fa-lock" style="margin-right:6px;"></i>You do not have permission to view this cluster tab.</div>`;
+            }
+            return;
+        }
+    }
+
     if (pushHistory) {
         const targetUrl = `/dashboard?cluster=${encodeURIComponent(clusterId)}&resource=${encodeURIComponent(resourceType)}`;
         if (window.location.pathname + window.location.search !== targetUrl) {
@@ -8910,6 +8970,8 @@ function openClusterWorkspace(clusterId, resourceType = 'nodes', clusterName = n
         loadArgoCD(clusterId);
     } else if (resourceType === 'redis' && typeof loadRedis === 'function') {
         loadRedis(clusterId);
+    } else if (resourceType === 'kafka' && typeof loadKafka === 'function') {
+        loadKafka(clusterId);
     } else if (resourceType === 'storage') {
         loadClusterStorageInline(clusterId, name);
     } else if (typeof loadResource === 'function') {
@@ -9046,6 +9108,7 @@ const _uSearchScopeKeys = {
     nodes: ['nodes'],
     clusters: ['clusters'],
     redis: ['redis_databases', 'redis_clusters'],
+    kafka: ['kafka_topics'],
     operators: ['operators'],
     storage: ['pvcs'],
     argocd: ['argocd_apps'],
@@ -9139,6 +9202,7 @@ function updateUniversalSearchScopeCounts(data) {
         nodes: Number(totals.nodes ?? (data?.nodes || []).length),
         clusters: Number(totals.clusters ?? (data?.clusters || []).length),
         redis: Number(totals.redis_databases ?? (data?.redis_databases || []).length) + Number(totals.redis_clusters ?? (data?.redis_clusters || []).length),
+        kafka: Number(totals.kafka_topics ?? (data?.kafka_topics || []).length),
         operators: Number(totals.operators ?? (data?.operators || []).length),
         storage: Number(totals.pvcs ?? (data?.pvcs || []).length),
         argocd: Number(totals.argocd_apps ?? (data?.argocd_apps || []).length),
@@ -9333,6 +9397,23 @@ function renderUniversalSearchResults(data) {
             </div>
         `).join('');
         html += _renderCmdShowMore('redis', 'Redis clusters', items.length, total, scope);
+    }
+
+    if ((scope === 'all' || scope === 'kafka') && data.kafka_topics && data.kafka_topics.length) {
+        const items = scope === 'all' ? data.kafka_topics.slice(0, 10) : data.kafka_topics;
+        const total = Number(totals.kafka_topics ?? data.kafka_topics.length);
+        html += _renderCmdGroupHeader('Kafka Topics', items.length, total);
+        html += items.map(t => `
+            <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${t.cluster_id}, 'kafka', '${(t.cluster_name || '').replace(/'/g, "\\'")}')">
+                <span><i class="fas fa-stream" style="color:#38bdf8; margin-right:8px;"></i><strong>${_escRedisHtml(t.topic_name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${_escRedisHtml(t.cluster_name)} (${_escRedisHtml(t.namespace)})</span></span>
+                <span style="display:flex; gap:6px; align-items:center;">
+                    ${t.storage_bytes !== null && t.storage_bytes !== undefined ? `<span class="badge" style="background:rgba(255,255,255,0.07); font-family:monospace; font-size:0.68rem;">${_formatRedisBytes(t.storage_bytes)}</span>` : ''}
+                    ${t.retention_used_pct !== null && t.retention_used_pct >= 95 ? `<span class="badge" style="background:rgba(239,68,68,0.2); color:#fca5a5; font-size:0.65rem;">${t.retention_used_pct}%</span>` : ''}
+                    <span class="badge badge-green" style="font-size:0.68rem;">${_escRedisHtml(t.environment)}</span>
+                </span>
+            </div>
+        `).join('');
+        html += _renderCmdShowMore('kafka', 'Kafka topics', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'operators') && data.operators && data.operators.length) {
@@ -9880,6 +9961,279 @@ function exportClusterRedisExcel() {
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(modRows), 'Installed Modules');
     }
     XLSX.writeFile(wb, `${safeFile}-redis.xlsx`);
+}
+
+function _formatKafkaRate(bps) {
+    if (bps === null || bps === undefined || isNaN(Number(bps))) return '-';
+    const v = Number(bps);
+    if (v === 0) return '0 B/s';
+    if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(2)} MiB/s`;
+    if (v >= 1024) return `${(v / 1024).toFixed(1)} KiB/s`;
+    return `${v.toFixed(0)} B/s`;
+}
+
+function _formatKafkaDurationMs(ms) {
+    if (ms === null || ms === undefined || isNaN(Number(ms)) || Number(ms) <= 0) return '-';
+    const secs = Math.floor(Number(ms) / 1000);
+    const days = Math.floor(secs / 86400);
+    const hrs = Math.floor((secs % 86400) / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
+    if (days > 0) return hrs > 0 ? `${days}d ${hrs}h` : `${days}d`;
+    if (hrs > 0) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+    if (mins > 0) return `${mins}m`;
+    return `${secs}s`;
+}
+
+function _renderKafkaBarCell(label, pct, title) {
+    if (pct === null || pct === undefined || isNaN(Number(pct))) {
+        return `<span style="font-family:monospace; font-size:0.78rem;">${label}</span>`;
+    }
+    const p = Number(pct);
+    const cls = p >= 95 ? 'crit' : (p >= 80 ? 'warn' : '');
+    return `
+        <div class="redis-mem-cell" title="${_escRedisHtml(title || `${p.toFixed(1)}%`)}">
+            <div class="redis-mem-text">${label} <span style="opacity:0.65;">(${p.toFixed(1)}%)</span></div>
+            <div class="redis-mem-bar"><div class="redis-mem-fill ${cls}" style="width:${Math.max(2, Math.min(100, p))}%;"></div></div>
+        </div>`;
+}
+
+function _renderKafkaRiskBadges(flags) {
+    if (!flags || !flags.length) return '<span style="opacity:0.45;">—</span>';
+    const styles = {
+        at_retention_ceiling: ['rgba(239,68,68,0.18)', '#fca5a5', 'fa-exclamation-triangle', 'At Ceiling'],
+        high_retention: ['rgba(245,158,11,0.18)', '#fcd34d', 'fa-chart-area', 'High Retention'],
+        no_consumers: ['rgba(245,158,11,0.18)', '#fcd34d', 'fa-user-slash', 'No Consumers'],
+        eviction_risk: ['rgba(239,68,68,0.18)', '#fca5a5', 'fa-fire', 'Eviction Risk'],
+        not_ready: ['rgba(239,68,68,0.18)', '#fca5a5', 'fa-times-circle', 'Not Ready'],
+        single_replica: ['rgba(56,189,248,0.14)', '#7dd3fc', 'fa-clone', '1 Replica'],
+        unmanaged: ['rgba(148,163,184,0.16)', '#cbd5e1', 'fa-unlink', 'Unmanaged']
+    };
+    return flags.map(f => {
+        const [bg, fg, icon, label] = styles[f] || ['rgba(148,163,184,0.16)', '#cbd5e1', 'fa-info-circle', f];
+        return `<span class="badge" style="background:${bg}; color:${fg}; font-size:0.68rem; margin:1px 2px 1px 0;"><i class="fas ${icon}" style="margin-right:3px;"></i>${label}</span>`;
+    }).join('');
+}
+
+async function loadKafka(clusterId, refresh = false) {
+    const contentDiv = document.getElementById('dashboard-content');
+    if (!contentDiv) return;
+    contentDiv.innerHTML = `<div class="card" style="text-align:center; padding: 2rem;"><i class="fas fa-circle-notch fa-spin"></i> ${refresh ? 'Refreshing live Kafka (Strimzi) & Thanos metrics...' : 'Loading Kafka (Strimzi) details...'}</div>`;
+
+    try {
+        const snapParam = (typeof currentSnapshotTime !== 'undefined' && currentSnapshotTime && !refresh)
+            ? `&snapshot_time=${encodeURIComponent(currentSnapshotTime)}` : '';
+        const res = await fetch(`/api/dashboard/${encodeURIComponent(clusterId)}/kafka?refresh=${refresh ? 'true' : 'false'}${snapParam}`);
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `Failed to load Kafka details (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        renderKafkaTab(clusterId, data);
+    } catch (err) {
+        contentDiv.innerHTML = `
+            <div class="card" style="padding:1.5rem; border-left:4px solid var(--danger-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+                <div>
+                    <h4 style="margin:0 0 0.5rem; color:var(--danger-color);"><i class="fas fa-exclamation-triangle"></i> Kafka Load Error</h4>
+                    <p style="margin:0; opacity:0.85;">${_escRedisHtml(err.message)}</p>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" onclick="loadKafka(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Retry</button>
+            </div>`;
+    }
+}
+
+function renderKafkaTab(clusterId, data) {
+    const contentDiv = document.getElementById('dashboard-content');
+    if (!contentDiv) return;
+
+    window._currentClusterKafkaData = data;
+    const kcs = data.kafka_clusters || [];
+    const topics = data.topics || [];
+    const showLag = Boolean(data.has_kafka_exporter);
+
+    const metricsBadge = data.metrics_status === 'connected'
+        ? '<span class="badge badge-green"><i class="fas fa-check-circle"></i> Thanos Connected</span>'
+        : (data.metrics_status === 'error'
+            ? `<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5;" title="${_escRedisHtml(data.metrics_error || '')}"><i class="fas fa-exclamation-circle"></i> Thanos Error</span>`
+            : '<span class="badge" style="background:rgba(148,163,184,0.18); color:#cbd5e1;"><i class="fas fa-info-circle"></i> CR Only</span>');
+
+    const summaryPill = `
+        <div style="display:inline-flex; align-items:center; gap:0.5rem; flex-wrap:wrap; font-size:0.74rem; padding:0.24rem 0.65rem; background:rgba(15,23,42,0.5); border-radius:6px; border:1px solid var(--border-color); color:var(--text-secondary);">
+            <span>Op <strong style="color:var(--text-primary); font-family:monospace;">${_escRedisHtml(data.operator_version || '-')}</strong></span>
+            <span style="opacity:0.35;">·</span>
+            <span><strong style="color:var(--text-primary);">${kcs.length}</strong> Kafka</span>
+            <span style="opacity:0.35;">·</span>
+            <span><strong style="color:var(--text-primary);">${topics.length}</strong> topics</span>
+            <span style="opacity:0.35;">·</span>
+            <span><strong style="color:var(--text-primary); font-family:monospace;">${_formatRedisBytes(data.total_storage_bytes || 0)}</strong></span>
+            ${(data.topics_at_ceiling || 0) > 0 ? `<span style="opacity:0.35;">·</span><span style="color:#fca5a5; font-weight:600;">⚠ ${data.topics_at_ceiling} at ceiling</span>` : ''}
+        </div>`;
+
+    const kcRowsHtml = kcs.map(kc => {
+        const pvcHtml = kc.pvc_capacity_bytes
+            ? _renderKafkaBarCell(`${_formatRedisBytes(kc.pvc_used_bytes)} / ${_formatRedisBytes(kc.pvc_capacity_bytes)}`, kc.pvc_max_pct ?? kc.pvc_used_pct, `Max broker PVC: ${kc.pvc_max_pct}%`)
+            : '<span style="opacity:0.45;">-</span>';
+        const healthParts = [];
+        if ((kc.offline_partitions || 0) > 0) healthParts.push(`<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.68rem;">Offline: ${kc.offline_partitions}</span>`);
+        if ((kc.under_min_isr_partitions || 0) > 0) healthParts.push(`<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.68rem;">Under ISR: ${kc.under_min_isr_partitions}</span>`);
+        if ((kc.under_replicated_partitions || 0) > 0) healthParts.push(`<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; font-size:0.68rem;">URP: ${kc.under_replicated_partitions}</span>`);
+        if (kc.ready === false) healthParts.push('<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.68rem;">Not Ready</span>');
+        const healthHtml = healthParts.length ? healthParts.join(' ') : '<span class="badge badge-green" style="font-size:0.7rem;">Healthy</span>';
+        return `
+            <tr>
+                <td style="font-weight:600;">${_escRedisHtml(kc.name)}</td>
+                <td><span class="badge badge-blue">${_escRedisHtml(kc.namespace)}</span></td>
+                <td style="font-family:monospace;">${_escRedisHtml(kc.kafka_version || '-')}</td>
+                <td style="font-family:monospace;">${kc.brokers ?? '-'}</td>
+                <td>${pvcHtml}</td>
+                <td>${healthHtml}</td>
+                <td style="font-family:monospace;">${kc.topic_count ?? 0}</td>
+                <td style="font-family:monospace; font-weight:600;">${_formatRedisBytes(kc.total_storage_bytes || 0)}</td>
+            </tr>`;
+    }).join('');
+
+    const topicRowsHtml = topics.map(t => {
+        const managedBadge = t.managed
+            ? '<span class="badge" style="background:rgba(234,179,8,0.16); color:#fde047; font-size:0.65rem; margin-left:4px;">Managed</span>'
+            : '<span class="badge" style="background:rgba(148,163,184,0.16); color:#cbd5e1; font-size:0.65rem; margin-left:4px;">Unmanaged</span>';
+        const retCell = t.retention_bytes
+            ? _renderKafkaBarCell(_formatRedisBytes(t.retention_bytes), t.retention_used_pct, `Max partition: ${_formatRedisBytes(t.max_partition_bytes)} / ${_formatRedisBytes(t.retention_bytes)}`)
+            : '<span style="opacity:0.5; font-size:0.76rem;">Unlimited / Default</span>';
+        const throughput = (t.bytes_in_per_sec !== null && t.bytes_in_per_sec !== undefined) || (t.bytes_out_per_sec !== null && t.bytes_out_per_sec !== undefined)
+            ? `<span style="font-family:monospace; font-size:0.75rem; white-space:nowrap;"><span style="color:#38bdf8;">↓ ${_formatKafkaRate(t.bytes_in_per_sec)}</span> <span style="opacity:0.4;">/</span> <span style="color:#4ade80;">↑ ${_formatKafkaRate(t.bytes_out_per_sec)}</span></span>`
+            : '<span style="opacity:0.45;">-</span>';
+        const searchHay = [t.topic_name, t.kafka_cluster, t.namespace, ...(t.risk_flags || [])].join(' ').toLowerCase();
+        return `
+            <tr data-kafka-search="${_escRedisHtml(searchHay)}" data-kafka-internal="${t.is_internal ? '1' : '0'}" style="${t.is_internal ? 'display:none;' : ''}">
+                <td style="font-weight:600; white-space:nowrap;">${_escRedisHtml(t.topic_name)}${managedBadge}</td>
+                <td style="font-size:0.78rem;"><div>${_escRedisHtml(t.kafka_cluster || '-')}</div><div style="opacity:0.65; font-size:0.72rem;">${_escRedisHtml(t.namespace)}</div></td>
+                <td style="font-family:monospace; font-size:0.8rem;">${t.partitions ?? '-'} / ${t.replicas ?? '-'}</td>
+                <td style="font-family:monospace; font-weight:600; white-space:nowrap;">${_formatRedisBytes(t.storage_bytes)}</td>
+                <td>${retCell}</td>
+                <td style="font-family:monospace; font-size:0.78rem;">${_formatKafkaDurationMs(t.retention_ms)}</td>
+                <td>${throughput}</td>
+                ${showLag ? `<td style="font-family:monospace; font-size:0.78rem;">${t.consumer_lag !== null && t.consumer_lag !== undefined ? Number(t.consumer_lag).toLocaleString() : '<span style="opacity:0.45;">-</span>'}</td>` : ''}
+                <td>${_renderKafkaRiskBadges(t.risk_flags)}</td>
+            </tr>`;
+    }).join('');
+
+    contentDiv.innerHTML = `
+        <div class="fade-in">
+            <div class="card" style="padding:0.55rem 0.85rem; margin-bottom:0.75rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.55rem;">
+                    <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                        <div class="inventory-search">
+                            <i class="fas fa-search"></i>
+                            <input type="text" id="cluster-kafka-search" placeholder="Filter topics, namespace, risk..." oninput="filterClusterKafkaTopics()" style="width:220px;">
+                        </div>
+                        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.74rem; color:var(--text-secondary); cursor:pointer; user-select:none;">
+                            <input type="checkbox" id="cluster-kafka-hide-internal" checked onchange="filterClusterKafkaTopics()"> Hide internal
+                        </label>
+                        ${metricsBadge}
+                        ${summaryPill}
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap; margin-left:auto;">
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="exportClusterKafkaExcel()" title="Export cluster Kafka data to Excel"><i class="fas fa-file-excel"></i> Excel</button>
+                        <a href="/kafka" class="btn btn-secondary btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;"><i class="fas fa-layer-group"></i> Fleet</a>
+                        <button type="button" class="btn btn-primary btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem;" onclick="loadKafka(${clusterId}, true)"><i class="fas fa-sync-alt"></i> Refresh</button>
+                    </div>
+                </div>
+            </div>
+
+            ${kcs.length ? `
+            <div class="card" style="padding:0; overflow:hidden; margin-bottom:1rem;">
+                <div class="table-container">
+                    <table class="data-table" style="margin:0;">
+                        <thead><tr><th>Kafka Cluster</th><th>Namespace</th><th>Version</th><th>Brokers</th><th>Broker PVC Disk</th><th>Broker Health</th><th>Topics</th><th>Topic Storage</th></tr></thead>
+                        <tbody>${kcRowsHtml}</tbody>
+                    </table>
+                </div>
+            </div>` : ''}
+
+            <div class="card" style="padding:0; overflow:hidden;">
+                ${topics.length ? `
+                <div class="table-container">
+                    <table class="data-table" id="cluster-kafka-topics-table" style="margin:0;">
+                        <thead>
+                            <tr>
+                                <th>Topic</th>
+                                <th>Kafka / Namespace</th>
+                                <th>Part / Repl</th>
+                                <th>Storage Used</th>
+                                <th>Retention Bytes (%)</th>
+                                <th>Retention Time</th>
+                                <th>Throughput (In / Out)</th>
+                                ${showLag ? '<th>Consumer Lag</th>' : ''}
+                                <th>Risk Signals</th>
+                            </tr>
+                        </thead>
+                        <tbody>${topicRowsHtml}</tbody>
+                    </table>
+                </div>` : '<div style="padding:1.5rem; text-align:center; opacity:0.7;">No KafkaTopic CRs or Kafka topic metrics detected on this cluster.</div>'}
+            </div>
+        </div>`;
+}
+
+function filterClusterKafkaTopics() {
+    const q = (document.getElementById('cluster-kafka-search')?.value || '').trim().toLowerCase();
+    const hideInternal = Boolean(document.getElementById('cluster-kafka-hide-internal')?.checked);
+    document.querySelectorAll('#cluster-kafka-topics-table tbody tr').forEach(tr => {
+        const hay = tr.getAttribute('data-kafka-search') || '';
+        const isInternal = tr.getAttribute('data-kafka-internal') === '1';
+        const show = (!hideInternal || !isInternal) && (!q || hay.includes(q));
+        tr.style.display = show ? '' : 'none';
+    });
+}
+
+function exportClusterKafkaExcel() {
+    const data = window._currentClusterKafkaData;
+    if (!data) return;
+    if (typeof XLSX === 'undefined') {
+        alert('Excel export library not loaded.');
+        return;
+    }
+    const clusterName = data.cluster_name || `cluster-${data.cluster_id || ''}`;
+    const safeFile = clusterName.replace(/[^a-zA-Z0-9._-]+/g, '-').toLowerCase();
+
+    const topicRows = (data.topics || []).map(t => ({
+        Topic: t.topic_name || '',
+        Managed: t.managed ? 'Yes' : 'No',
+        Internal: t.is_internal ? 'Yes' : 'No',
+        'Kafka Cluster': t.kafka_cluster || '',
+        Namespace: t.namespace || '',
+        Partitions: t.partitions ?? '',
+        Replicas: t.replicas ?? '',
+        'Storage Used': _formatRedisBytes(t.storage_bytes),
+        'Storage Bytes': t.storage_bytes ?? '',
+        'Retention Bytes': t.retention_bytes ?? '',
+        'Retention Used %': t.retention_used_pct ?? '',
+        'Retention Time': _formatKafkaDurationMs(t.retention_ms),
+        'Cleanup Policy': t.cleanup_policy || '',
+        'Bytes In/s': t.bytes_in_per_sec ?? '',
+        'Bytes Out/s': t.bytes_out_per_sec ?? '',
+        'Consumer Lag': t.consumer_lag ?? '',
+        'Risk Flags': (t.risk_flags || []).join(', ')
+    }));
+
+    const kcRows = (data.kafka_clusters || []).map(kc => ({
+        'Kafka Cluster': kc.name || '',
+        Namespace: kc.namespace || '',
+        'Kafka Version': kc.kafka_version || '',
+        'Operator Version': data.operator_version || '',
+        Brokers: kc.brokers ?? '',
+        'Broker PVC Used': _formatRedisBytes(kc.pvc_used_bytes),
+        'Broker PVC Capacity': _formatRedisBytes(kc.pvc_capacity_bytes),
+        'Broker PVC Max %': kc.pvc_max_pct ?? '',
+        'Under-Replicated Partitions': kc.under_replicated_partitions ?? '',
+        'Offline Partitions': kc.offline_partitions ?? '',
+        'Under Min-ISR': kc.under_min_isr_partitions ?? '',
+        Topics: kc.topic_count ?? 0,
+        'Total Storage': _formatRedisBytes(kc.total_storage_bytes || 0)
+    }));
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(topicRows.length ? topicRows : [{ Info: 'No Kafka topics' }]), 'Kafka Topics');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kcRows.length ? kcRows : [{ Info: 'No Kafka clusters' }]), 'Kafka Clusters');
+    XLSX.writeFile(wb, `${safeFile}-kafka.xlsx`);
 }
 
 window.addEventListener('popstate', function() {

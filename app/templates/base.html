@@ -56,6 +56,12 @@
                         <span class="nav-label">Redis Enterprise</span>
                     </a>
                     {% endif %}
+                    {% if access.get('kafka', true) %}
+                    <a href="/kafka" class="nav-rail-link {% if page == 'kafka' %}active{% endif %}">
+                        <i class="fas fa-stream"></i>
+                        <span class="nav-label">Kafka (Strimzi)</span>
+                    </a>
+                    {% endif %}
                 </div>
 
                 <!-- ANALYTICS -->
@@ -162,6 +168,8 @@
                     <span>Fleet</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Cluster Operators</span>
                     {% elif page == 'redis' %}
                     <span>Fleet</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Redis Enterprise</span>
+                    {% elif page == 'kafka' %}
+                    <span>Fleet</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">Kafka (Strimzi)</span>
                     {% elif page == 'license_analytics' %}
                     <span>Analytics</span> <span style="opacity:0.4;">/</span> <span class="crumb-current">License Analytics (MAPID)</span>
                     {% elif page in ['storage_analytics', 'cluster_storage'] %}
@@ -235,7 +243,7 @@
             <div class="cmd-input-wrap">
                 <i class="fas fa-search" id="universal-search-icon" style="color:var(--text-secondary);"></i>
                 <i class="fas fa-circle-notch fa-spin" id="universal-search-spinner" style="display:none; color:var(--accent-color);"></i>
-                <input type="text" id="universal-search-input" placeholder="Search MAPID (e.g. 4021), cluster, project, node, or Redis DB..." oninput="handleUniversalSearchInput()">
+                <input type="text" id="universal-search-input" placeholder="Search MAPID (e.g. 4021), cluster, project, node, Redis DB, or Kafka topic..." oninput="handleUniversalSearchInput()">
                 <span id="universal-search-status" style="font-size:0.72rem; color:var(--text-secondary); display:none;">Searching...</span>
                 <span class="kbd" style="font-size:0.7rem; padding:2px 6px; border-radius:4px; background:var(--bg-primary); border:1px solid var(--border-color); color:var(--text-secondary);">ESC</span>
             </div>
@@ -246,6 +254,7 @@
                 <button type="button" class="filter-btn" data-scope="nodes" onclick="setUniversalSearchScope('nodes', this)">Nodes</button>
                 <button type="button" class="filter-btn" data-scope="clusters" onclick="setUniversalSearchScope('clusters', this)">Clusters</button>
                 <button type="button" class="filter-btn" data-scope="redis" onclick="setUniversalSearchScope('redis', this)">Redis</button>
+                <button type="button" class="filter-btn" data-scope="kafka" onclick="setUniversalSearchScope('kafka', this)">Kafka</button>
                 <button type="button" class="filter-btn" data-scope="operators" onclick="setUniversalSearchScope('operators', this)">Operators</button>
                 <button type="button" class="filter-btn" data-scope="storage" onclick="setUniversalSearchScope('storage', this)">Storage</button>
                 {% if user and user.is_operator %}
@@ -270,6 +279,7 @@
     <script>
         window.isAdmin = {{ 'true' if user and user.is_admin else 'false' }};
         window.isOperator = {{ 'true' if user and user.is_operator else 'false' }};
+        window.PAGE_ACCESS = {{ access | tojson }};
         window.OCP_CLUSTERS = [
             {% if clusters_by_dc %}
                 {% for dc, dc_clusters in clusters_by_dc.items() %}
@@ -283,7 +293,8 @@
                         has_service_mesh: {{ 'true' if cl.has_service_mesh else 'false' }},
                         has_argocd: {{ 'true' if cl.has_argocd else 'false' }},
                         has_redis: {{ 'true' if cl.has_redis else 'false' }},
-                        redis_api_status: {{ (cl.redis_api_status or 'not_detected') | tojson }}
+                        redis_api_status: {{ (cl.redis_api_status or 'not_detected') | tojson }},
+                        has_kafka: {{ 'true' if cl.has_kafka else 'false' }}
                     },
                     {% endfor %}
                 {% endfor %}
@@ -298,7 +309,8 @@
                     has_service_mesh: false,
                     has_argocd: false,
                     has_redis: false,
-                    redis_api_status: "not_detected"
+                    redis_api_status: "not_detected",
+                    has_kafka: false
                 },
                 {% endfor %}
             {% endif %}

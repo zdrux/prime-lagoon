@@ -2409,12 +2409,93 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 .cmd-group-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     font-size: 0.68rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: #64748b;
     padding: 8px 10px 4px;
+}
+
+.cmd-group-count {
+    font-weight: 600;
+    font-size: 0.68rem;
+    letter-spacing: 0.02em;
+    text-transform: none;
+    color: var(--text-secondary);
+}
+
+.cmd-scope-count {
+    display: inline-block;
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1.35;
+    background: rgba(148, 163, 184, 0.16);
+    color: inherit;
+}
+
+.cmd-more-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 8px;
+    margin-bottom: 4px;
+}
+
+.cmd-more-row-info {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    justify-content: center;
+}
+
+.cmd-more-meta {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+}
+
+.cmd-more-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.cmd-more-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    background: rgba(56, 189, 248, 0.1);
+    color: #7dd3fc;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cmd-more-btn:hover {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.48);
+}
+
+.cmd-more-btn-secondary {
+    border-color: var(--border-color);
+    background: rgba(148, 163, 184, 0.08);
+    color: var(--text-secondary);
+}
+
+.cmd-more-btn-secondary:hover {
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--text-primary);
+    border-color: rgba(148, 163, 184, 0.35);
 }
 
 .cmd-item {

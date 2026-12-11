@@ -2257,18 +2257,55 @@ def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dic
 @router.get("/search")
 def universal_fleet_search(
     q: str = "",
+    scope: str = Query("all"),
+    limit: Optional[int] = Query(None, ge=1, le=5000),
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user_optional),
 ):
     """Universal hierarchical search across MAPIDs, Projects, Nodes, and Clusters."""
     require_page_access("dashboard", user, session)
     query = (q or "").strip().lower()
+    scope_norm = (scope or "all").strip().lower()
+
+    default_caps = {
+        "clusters": 12,
+        "mapids": 6,
+        "projects": 25,
+        "nodes": 25,
+        "redis_clusters": 15,
+        "redis_databases": 25,
+        "operators": 20,
+        "pvcs": 20,
+        "argocd_apps": 20,
+        "service_mesh": 20,
+    }
+    scope_to_keys = {
+        "clusters": ("clusters",),
+        "mapids": ("mapids",),
+        "projects": ("projects",),
+        "nodes": ("nodes",),
+        "redis": ("redis_clusters", "redis_databases"),
+        "operators": ("operators",),
+        "storage": ("pvcs",),
+        "argocd": ("argocd_apps",),
+        "servicemesh": ("service_mesh",),
+    }
+    caps = dict(default_caps)
+    if scope_norm in scope_to_keys:
+        target_limit = limit if limit is not None else 100
+        for key in scope_to_keys[scope_norm]:
+            caps[key] = target_limit
+    elif limit is not None:
+        for key in caps:
+            caps[key] = limit
+
+    mapid_branch_cap = max(25, limit or 100) if scope_norm == "mapids" else 8
 
     from app.models import MapIdAppMapping
 
     clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
 
-    matched_clusters = [
+    all_matched_clusters = [
         {
             "id": c.id,
             "name": c.name,
@@ -2281,7 +2318,8 @@ def universal_fleet_search(
         or query in (c.name or "").lower()
         or query in (c.environment or "").lower()
         or query in (c.datacenter or "").lower()
-    ][:12]
+    ]
+    matched_clusters = all_matched_clusters[:caps["clusters"]]
 
     # MapId app names
     app_mappings = {
@@ -2298,6 +2336,18 @@ def universal_fleet_search(
     argocd_apps_matches = []
     service_mesh_matches = []
     mapid_trees: dict = {}
+    totals = {
+        "clusters": len(all_matched_clusters),
+        "mapids": 0,
+        "projects": 0,
+        "nodes": 0,
+        "redis_clusters": 0,
+        "redis_databases": 0,
+        "operators": 0,
+        "pvcs": 0,
+        "argocd_apps": 0,
+        "service_mesh": 0,
+    }
     include_ops_mesh = bool(user and user.is_operator)
 
     if query:
@@ -2320,7 +2370,8 @@ def universal_fleet_search(
                     or (p_mapid_l and query in p_mapid_l)
                     or (app_name_l and query in app_name_l)
                 ):
-                    if len(projects_matches) < 25:
+                    totals["projects"] += 1
+                    if len(projects_matches) < caps["projects"]:
                         projects_matches.append({
                             "name": p_name,
                             "cluster_id": c.id,
@@ -2350,7 +2401,7 @@ def universal_fleet_search(
                                 "nodes": [],
                             },
                         )
-                        if len(c_branch["projects"]) < 8:
+                        if len(c_branch["projects"]) < mapid_branch_cap:
                             c_branch["projects"].append(p_name)
 
             # Search nodes
@@ -2364,7 +2415,8 @@ def universal_fleet_search(
                     or (n_mapid_l and query in n_mapid_l)
                     or (app_name_l and query in app_name_l)
                 ):
-                    if len(nodes_matches) < 25:
+                    totals["nodes"] += 1
+                    if len(nodes_matches) < caps["nodes"]:
                         nodes_matches.append({
                             "name": n_name,
                             "cluster_id": c.id,
@@ -2394,14 +2446,15 @@ def universal_fleet_search(
                                 "nodes": [],
                             },
                         )
-                        if len(c_branch["nodes"]) < 8:
+                        if len(c_branch["nodes"]) < mapid_branch_cap:
                             c_branch["nodes"].append({"name": n_name, "vcpu": vcpu})
 
             # Search Redis clusters (REC instances)
             c_name_l = (c.name or "").lower()
             for r_name, r_ns, op_ver, r_tag, api_status, db_count, r_hay in entry.get("redis_clusters") or []:
                 if query in r_hay or query in c_name_l:
-                    if len(redis_clusters_matches) < 15:
+                    totals["redis_clusters"] += 1
+                    if len(redis_clusters_matches) < caps["redis_clusters"]:
                         redis_clusters_matches.append({
                             "name": r_name,
                             "namespace": r_ns,
@@ -2418,7 +2471,8 @@ def universal_fleet_search(
             # Search Redis databases
             for db_name, db_ver, db_mods, is_lagging, db_hay in entry.get("redis_databases") or []:
                 if query in db_hay or query in c_name_l:
-                    if len(redis_databases_matches) < 25:
+                    totals["redis_databases"] += 1
+                    if len(redis_databases_matches) < caps["redis_databases"]:
                         redis_databases_matches.append({
                             "name": db_name,
                             "redis_version": db_ver,
@@ -2433,7 +2487,8 @@ def universal_fleet_search(
             # Search Operators (CSVs)
             for c_name, c_display, c_ver, c_ns, c_phase, op_hay in entry.get("operators") or []:
                 if query in op_hay or query in c_name_l:
-                    if len(operators_matches) < 20:
+                    totals["operators"] += 1
+                    if len(operators_matches) < caps["operators"]:
                         operators_matches.append({
                             "name": c_name,
                             "display_name": c_display,
@@ -2448,7 +2503,8 @@ def universal_fleet_search(
             # Search PVCs (Storage)
             for pvc_name, pvc_ns, sc, cap, phase, pvc_hay in entry.get("pvcs") or []:
                 if query in pvc_hay:
-                    if len(pvcs_matches) < 20:
+                    totals["pvcs"] += 1
+                    if len(pvcs_matches) < caps["pvcs"]:
                         pvcs_matches.append({
                             "name": pvc_name,
                             "namespace": pvc_ns,
@@ -2464,7 +2520,8 @@ def universal_fleet_search(
                 # Search ArgoCD Applications
                 for a_name, a_ns, a_proj, a_sync, a_health, a_hay in entry.get("argocd_apps") or []:
                     if query in a_hay or query in c_name_l:
-                        if len(argocd_apps_matches) < 20:
+                        totals["argocd_apps"] += 1
+                        if len(argocd_apps_matches) < caps["argocd_apps"]:
                             argocd_apps_matches.append({
                                 "name": a_name,
                                 "namespace": a_ns,
@@ -2479,7 +2536,8 @@ def universal_fleet_search(
                 # Search Service Mesh (ControlPlanes, Gateways, VirtualServices)
                 for sm_kind, sm_name, sm_ns, sm_meta, sm_hosts, sm_hay in entry.get("service_mesh") or []:
                     if query in sm_hay or query in c_name_l:
-                        if len(service_mesh_matches) < 20:
+                        totals["service_mesh"] += 1
+                        if len(service_mesh_matches) < caps["service_mesh"]:
                             service_mesh_matches.append({
                                 "kind": sm_kind,
                                 "name": sm_name,
@@ -2491,8 +2549,9 @@ def universal_fleet_search(
                                 "environment": env,
                             })
 
+    totals["mapids"] = len(mapid_trees)
     formatted_mapids = []
-    for m_key, tree in list(mapid_trees.items())[:6]:
+    for m_key, tree in list(mapid_trees.items())[:caps["mapids"]]:
         formatted_mapids.append(
             {
                 "mapid": tree["mapid"],
@@ -2503,6 +2562,7 @@ def universal_fleet_search(
 
     return {
         "query": q,
+        "scope": scope_norm,
         "mapids": formatted_mapids,
         "projects": projects_matches,
         "nodes": nodes_matches,
@@ -2513,6 +2573,7 @@ def universal_fleet_search(
         "redis_databases": redis_databases_matches,
         "argocd_apps": argocd_apps_matches,
         "service_mesh": service_mesh_matches,
+        "totals": totals,
     }
 
 

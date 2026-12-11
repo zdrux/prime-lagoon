@@ -9037,6 +9037,20 @@ function renderInlineStorageRows() {
 let _uSearchScope = 'all';
 let _uSearchTimer = null;
 let _uSearchLastData = null;
+let _uSearchLastQuery = '';
+let _uSearchLimits = {};
+
+const _uSearchScopeKeys = {
+    mapids: ['mapids'],
+    projects: ['projects'],
+    nodes: ['nodes'],
+    clusters: ['clusters'],
+    redis: ['redis_databases', 'redis_clusters'],
+    operators: ['operators'],
+    storage: ['pvcs'],
+    argocd: ['argocd_apps'],
+    servicemesh: ['service_mesh'],
+};
 
 function openUniversalSearch() {
     const modal = document.getElementById('universal-search-modal');
@@ -9055,11 +9069,42 @@ function closeUniversalSearch() {
     if (modal) modal.classList.remove('open');
 }
 
+function _uSearchNeedsFetchForScope(scope, data) {
+    if (!data || scope === 'all') return false;
+    const keys = _uSearchScopeKeys[scope] || [];
+    const totals = data.totals || {};
+    const desired = _uSearchLimits[scope] || 100;
+    return keys.some(k => {
+        const loaded = (data[k] || []).length;
+        const total = Number(totals[k] ?? loaded);
+        return loaded < Math.min(total, desired);
+    });
+}
+
 function setUniversalSearchScope(scope, btn) {
     _uSearchScope = scope;
+    const targetBtn = btn || document.querySelector(`#universal-search-scopes .filter-btn[data-scope="${scope}"]`);
     document.querySelectorAll('#universal-search-scopes .filter-btn').forEach(b => b.classList.remove('active'));
-    if (btn) btn.classList.add('active');
-    if (_uSearchLastData) renderUniversalSearchResults(_uSearchLastData);
+    if (targetBtn) targetBtn.classList.add('active');
+    if (_uSearchLastData) {
+        if (_uSearchNeedsFetchForScope(scope, _uSearchLastData)) {
+            const q = (document.getElementById('universal-search-input')?.value || '').trim();
+            fetchUniversalSearch(q);
+        } else {
+            renderUniversalSearchResults(_uSearchLastData);
+        }
+    }
+}
+
+function expandUniversalSearchScope(scope, targetLimit) {
+    const clamped = Math.max(1, Math.min(5000, Number(targetLimit) || 100));
+    _uSearchLimits[scope] = clamped;
+    _uSearchScope = scope;
+    const targetBtn = document.querySelector(`#universal-search-scopes .filter-btn[data-scope="${scope}"]`);
+    document.querySelectorAll('#universal-search-scopes .filter-btn').forEach(b => b.classList.remove('active'));
+    if (targetBtn) targetBtn.classList.add('active');
+    const q = (document.getElementById('universal-search-input')?.value || '').trim();
+    fetchUniversalSearch(q);
 }
 
 let _uSearchAbort = null;
@@ -9075,9 +9120,43 @@ function setUniversalSearchLoading(isLoading) {
 
 function handleUniversalSearchInput() {
     const q = (document.getElementById('universal-search-input')?.value || '').trim();
+    if (q !== _uSearchLastQuery) {
+        _uSearchLimits = {};
+    }
     clearTimeout(_uSearchTimer);
     setUniversalSearchLoading(true);
     _uSearchTimer = setTimeout(() => fetchUniversalSearch(q), 180);
+}
+
+function updateUniversalSearchScopeCounts(data) {
+    const bar = document.getElementById('universal-search-scopes');
+    if (!bar) return;
+    const totals = (data && data.totals) || {};
+    const hasQuery = Boolean(data && (data.query || '').trim());
+    const scopeCounts = {
+        mapids: Number(totals.mapids ?? (data?.mapids || []).length),
+        projects: Number(totals.projects ?? (data?.projects || []).length),
+        nodes: Number(totals.nodes ?? (data?.nodes || []).length),
+        clusters: Number(totals.clusters ?? (data?.clusters || []).length),
+        redis: Number(totals.redis_databases ?? (data?.redis_databases || []).length) + Number(totals.redis_clusters ?? (data?.redis_clusters || []).length),
+        operators: Number(totals.operators ?? (data?.operators || []).length),
+        storage: Number(totals.pvcs ?? (data?.pvcs || []).length),
+        argocd: Number(totals.argocd_apps ?? (data?.argocd_apps || []).length),
+        servicemesh: Number(totals.service_mesh ?? (data?.service_mesh || []).length),
+    };
+    bar.querySelectorAll('.filter-btn[data-scope]').forEach(btn => {
+        const sc = btn.getAttribute('data-scope');
+        const existing = btn.querySelector('.cmd-scope-count');
+        if (existing) existing.remove();
+        if (!hasQuery || sc === 'all') return;
+        const cnt = scopeCounts[sc] || 0;
+        if (cnt > 0) {
+            const badge = document.createElement('span');
+            badge.className = 'cmd-scope-count';
+            badge.textContent = String(cnt);
+            btn.appendChild(badge);
+        }
+    });
 }
 
 async function fetchUniversalSearch(q) {
@@ -9089,10 +9168,18 @@ async function fetchUniversalSearch(q) {
     _uSearchAbort = new AbortController();
     setUniversalSearchLoading(true);
     try {
-        const res = await fetch('/api/dashboard/search?q=' + encodeURIComponent(q), { signal: _uSearchAbort.signal });
+        const params = new URLSearchParams();
+        params.set('q', q);
+        params.set('scope', _uSearchScope || 'all');
+        if (_uSearchScope && _uSearchScope !== 'all') {
+            params.set('limit', String(_uSearchLimits[_uSearchScope] || 100));
+        }
+        const res = await fetch('/api/dashboard/search?' + params.toString(), { signal: _uSearchAbort.signal });
         if (!res.ok) throw new Error('Search failed');
         const data = await res.json();
+        _uSearchLastQuery = (q || '').trim();
         _uSearchLastData = data;
+        updateUniversalSearchScopeCounts(data);
         renderUniversalSearchResults(data);
         setUniversalSearchLoading(false);
     } catch (e) {
@@ -9102,15 +9189,60 @@ async function fetchUniversalSearch(q) {
     }
 }
 
+function _renderCmdGroupHeader(label, shown, total) {
+    const countText = total > shown ? `${shown} of ${total}` : `${total}`;
+    return `<div class="cmd-group-label"><span>${label}</span><span class="cmd-group-count">${countText}</span></div>`;
+}
+
+function _renderCmdShowMore(scopeName, itemLabel, shown, total, currentScope) {
+    if (total <= shown) return '';
+    const remaining = total - shown;
+    if (currentScope === 'all') {
+        const nextLimit = Math.min(total, 100);
+        const btnLabel = total <= 100
+            ? `Show all ${total} ${itemLabel} (${remaining} more)`
+            : `Show more ${itemLabel} (${remaining} more)`;
+        return `
+            <div class="cmd-more-row">
+                <button type="button" class="cmd-more-btn" onclick="expandUniversalSearchScope('${scopeName}', ${nextLimit})">
+                    <span>${btnLabel}</span>
+                    <i class="fas fa-arrow-right" style="font-size:0.7rem;"></i>
+                </button>
+            </div>`;
+    }
+    if (shown >= 5000) {
+        return `
+            <div class="cmd-more-row cmd-more-row-info">
+                <span>Showing first 5,000 of ${total} ${itemLabel} — refine your search to narrow results.</span>
+            </div>`;
+    }
+    const step = Math.min(100, remaining);
+    const nextLimit = Math.min(5000, shown + 100);
+    const showAllBtn = (remaining > 100 && total <= 5000)
+        ? `<button type="button" class="cmd-more-btn cmd-more-btn-secondary" onclick="expandUniversalSearchScope('${scopeName}', ${total})">Show all (${total})</button>`
+        : '';
+    return `
+        <div class="cmd-more-row">
+            <span class="cmd-more-meta">Showing ${shown} of ${total} ${itemLabel}</span>
+            <div class="cmd-more-actions">
+                <button type="button" class="cmd-more-btn" onclick="expandUniversalSearchScope('${scopeName}', ${nextLimit})">Load ${step} more</button>
+                ${showAllBtn}
+            </div>
+        </div>`;
+}
+
 function renderUniversalSearchResults(data) {
     const box = document.getElementById('universal-search-results');
     if (!box) return;
     const scope = _uSearchScope;
+    const totals = data.totals || {};
     let html = '';
 
     if ((scope === 'all' || scope === 'mapids') && data.mapids && data.mapids.length) {
-        html += `<div class="cmd-group-label">Applications / MAPID Hierarchy</div>`;
-        html += data.mapids.map(m => `
+        const items = scope === 'all' ? data.mapids.slice(0, 6) : data.mapids;
+        const total = Number(totals.mapids ?? data.mapids.length);
+        html += _renderCmdGroupHeader('Applications / MAPID Hierarchy', items.length, total);
+        html += items.map(m => `
             <div class="cmd-tree-card">
                 <div class="cmd-tree-header" onclick="closeUniversalSearch(); window.location.href='/license-analytics';">
                     <div style="display:flex; align-items:center; gap:8px;">
@@ -9141,31 +9273,40 @@ function renderUniversalSearchResults(data) {
                 `).join('')}
             </div>
         `).join('');
+        html += _renderCmdShowMore('mapids', 'MAPIDs', items.length, total, scope);
     }
 
     if ((scope === 'projects' || (scope === 'all' && !(data.mapids && data.mapids.length))) && data.projects && data.projects.length) {
-        html += `<div class="cmd-group-label">Projects / Namespaces</div>`;
-        html += data.projects.slice(0, 10).map(p => `
+        const items = scope === 'all' ? data.projects.slice(0, 10) : data.projects;
+        const total = Number(totals.projects ?? data.projects.length);
+        html += _renderCmdGroupHeader('Projects / Namespaces', items.length, total);
+        html += items.map(p => `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${p.cluster_id}, 'projects', '${(p.cluster_name || '').replace(/'/g, "\\'")}')">
                 <span><i class="fas fa-folder" style="color:var(--accent-color); margin-right:8px;"></i><strong>${p.name}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${p.cluster_name}</span></span>
                 <span style="display:flex; gap:6px;">${p.mapid ? `<span class="badge badge-purple" style="font-size:0.68rem;">${p.mapid}</span>` : ''}<span class="badge badge-green" style="font-size:0.68rem;">${p.environment}</span></span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('projects', 'projects', items.length, total, scope);
     }
 
     if ((scope === 'nodes' || scope === 'all') && data.nodes && data.nodes.length) {
-        html += `<div class="cmd-group-label">Nodes</div>`;
-        html += data.nodes.slice(0, 8).map(n => `
+        const items = scope === 'all' ? data.nodes.slice(0, 8) : data.nodes;
+        const total = Number(totals.nodes ?? data.nodes.length);
+        html += _renderCmdGroupHeader('Nodes', items.length, total);
+        html += items.map(n => `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${n.cluster_id}, 'nodes', '${(n.cluster_name || '').replace(/'/g, "\\'")}')">
                 <span><i class="fas fa-microchip" style="color:var(--success-color); margin-right:8px;"></i><span style="font-family:monospace; font-size:0.8rem;">${n.name}</span> <span style="color:var(--text-secondary); font-size:0.76rem;">(${n.cluster_name})</span></span>
                 <span style="display:flex; gap:6px;">${n.mapid ? `<span class="badge badge-purple" style="font-size:0.68rem;">${n.mapid}</span>` : ''}<span style="font-size:0.75rem; color:var(--text-secondary);">${n.vcpu} vCPU</span></span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('nodes', 'nodes', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'redis') && data.redis_databases && data.redis_databases.length) {
-        html += `<div class="cmd-group-label">Redis Databases</div>`;
-        html += data.redis_databases.slice(0, 10).map(db => `
+        const items = scope === 'all' ? data.redis_databases.slice(0, 10) : data.redis_databases;
+        const total = Number(totals.redis_databases ?? data.redis_databases.length);
+        html += _renderCmdGroupHeader('Redis Databases', items.length, total);
+        html += items.map(db => `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${db.cluster_id}, 'redis', '${(db.cluster_name || '').replace(/'/g, "\\'")}')">
                 <span><i class="fas fa-database" style="color:#ef4444; margin-right:8px;"></i><strong>${_escRedisHtml(db.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${_escRedisHtml(db.cluster_name)}</span></span>
                 <span style="display:flex; gap:6px; align-items:center;">
@@ -9175,11 +9316,14 @@ function renderUniversalSearchResults(data) {
                 </span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('redis', 'Redis databases', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'redis') && data.redis_clusters && data.redis_clusters.length) {
-        html += `<div class="cmd-group-label">Redis Enterprise Clusters</div>`;
-        html += data.redis_clusters.slice(0, 8).map(rc => `
+        const items = scope === 'all' ? data.redis_clusters.slice(0, 8) : data.redis_clusters;
+        const total = Number(totals.redis_clusters ?? data.redis_clusters.length);
+        html += _renderCmdGroupHeader('Redis Enterprise Clusters', items.length, total);
+        html += items.map(rc => `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${rc.cluster_id}, 'redis', '${(rc.cluster_name || '').replace(/'/g, "\\'")}')">
                 <span><i class="fas fa-database" style="color:#f87171; margin-right:8px;"></i><strong>${_escRedisHtml(rc.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">on ${_escRedisHtml(rc.cluster_name)}${rc.namespace ? ` (${_escRedisHtml(rc.namespace)})` : ''}</span></span>
                 <span style="display:flex; gap:6px; align-items:center;">
@@ -9188,11 +9332,14 @@ function renderUniversalSearchResults(data) {
                 </span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('redis', 'Redis clusters', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'operators') && data.operators && data.operators.length) {
-        html += `<div class="cmd-group-label">Operators</div>`;
-        html += data.operators.slice(0, 8).map(op => `
+        const items = scope === 'all' ? data.operators.slice(0, 8) : data.operators;
+        const total = Number(totals.operators ?? data.operators.length);
+        html += _renderCmdGroupHeader('Operators', items.length, total);
+        html += items.map(op => `
             <div class="cmd-item" onclick="closeUniversalSearch(); window.location.href='/operators';">
                 <span><i class="fas fa-boxes-stacked" style="color:var(--accent-color); margin-right:8px;"></i><strong>${_escRedisHtml(op.display_name || op.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">on ${_escRedisHtml(op.cluster_name)}</span></span>
                 <span style="display:flex; gap:6px; align-items:center;">
@@ -9201,11 +9348,14 @@ function renderUniversalSearchResults(data) {
                 </span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('operators', 'operators', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'storage') && data.pvcs && data.pvcs.length) {
-        html += `<div class="cmd-group-label">Storage (PVCs)</div>`;
-        html += data.pvcs.slice(0, 8).map(pvc => `
+        const items = scope === 'all' ? data.pvcs.slice(0, 8) : data.pvcs;
+        const total = Number(totals.pvcs ?? data.pvcs.length);
+        html += _renderCmdGroupHeader('Storage (PVCs)', items.length, total);
+        html += items.map(pvc => `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${pvc.cluster_id}, 'storage', '${(pvc.cluster_name || '').replace(/'/g, "\\'")}')">
                 <span><i class="fas fa-hard-drive" style="color:#38bdf8; margin-right:8px;"></i><strong>${_escRedisHtml(pvc.name)}</strong> <span style="color:var(--text-secondary); font-size:0.78rem;">in ${_escRedisHtml(pvc.namespace)} · ${_escRedisHtml(pvc.cluster_name)}</span></span>
                 <span style="display:flex; gap:6px; align-items:center;">
@@ -9214,11 +9364,14 @@ function renderUniversalSearchResults(data) {
                 </span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('storage', 'PVCs', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'argocd') && data.argocd_apps && data.argocd_apps.length) {
-        html += `<div class="cmd-group-label">ArgoCD Applications</div>`;
-        html += data.argocd_apps.slice(0, 8).map(app => {
+        const items = scope === 'all' ? data.argocd_apps.slice(0, 8) : data.argocd_apps;
+        const total = Number(totals.argocd_apps ?? data.argocd_apps.length);
+        html += _renderCmdGroupHeader('ArgoCD Applications', items.length, total);
+        html += items.map(app => {
             const syncColor = app.sync_status === 'Synced' ? 'badge-green' : 'badge-purple';
             return `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${app.cluster_id}, 'argocd', '${(app.cluster_name || '').replace(/'/g, "\\'")}')">
@@ -9229,11 +9382,14 @@ function renderUniversalSearchResults(data) {
                 </span>
             </div>`;
         }).join('');
+        html += _renderCmdShowMore('argocd', 'ArgoCD apps', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'servicemesh') && data.service_mesh && data.service_mesh.length) {
-        html += `<div class="cmd-group-label">Service Mesh</div>`;
-        html += data.service_mesh.slice(0, 10).map(sm => {
+        const items = scope === 'all' ? data.service_mesh.slice(0, 10) : data.service_mesh;
+        const total = Number(totals.service_mesh ?? data.service_mesh.length);
+        html += _renderCmdGroupHeader('Service Mesh', items.length, total);
+        html += items.map(sm => {
             const hostHint = (sm.hosts && sm.hosts.length) ? ` · ${sm.hosts.join(', ')}` : (sm.meta ? ` · ${sm.meta}` : '');
             return `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${sm.cluster_id}, 'servicemesh', '${(sm.cluster_name || '').replace(/'/g, "\\'")}')">
@@ -9241,16 +9397,20 @@ function renderUniversalSearchResults(data) {
                 <span class="badge badge-green" style="font-size:0.68rem;">${_escRedisHtml(sm.environment)}</span>
             </div>`;
         }).join('');
+        html += _renderCmdShowMore('servicemesh', 'mesh resources', items.length, total, scope);
     }
 
     if ((scope === 'all' || scope === 'clusters') && data.clusters && data.clusters.length) {
-        html += `<div class="cmd-group-label">Clusters</div>`;
-        html += data.clusters.map(c => `
+        const items = scope === 'all' ? data.clusters.slice(0, 12) : data.clusters;
+        const total = Number(totals.clusters ?? data.clusters.length);
+        html += _renderCmdGroupHeader('Clusters', items.length, total);
+        html += items.map(c => `
             <div class="cmd-item" onclick="closeUniversalSearch(); openClusterWorkspace(${c.id}, 'nodes', '${(c.name || '').replace(/'/g, "\\'")}')">
                 <span><i class="fas fa-server" style="color:var(--accent-color); margin-right:8px;"></i><strong>${c.name}</strong></span>
                 <span style="display:flex; gap:6px;"><span class="badge badge-green" style="font-size:0.68rem;">${c.environment}</span><span class="badge badge-blue" style="font-size:0.68rem;">${c.datacenter}</span></span>
             </div>
         `).join('');
+        html += _renderCmdShowMore('clusters', 'clusters', items.length, total, scope);
     }
 
     box.innerHTML = html || `<div style="padding:24px; text-align:center; color:var(--text-secondary);">No matching MAPIDs, clusters, projects, nodes, or Redis databases found.</div>`;

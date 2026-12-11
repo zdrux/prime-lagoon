@@ -627,27 +627,67 @@ function exportKafkaFleetExcel() {
     XLSX.writeFile(wb, 'kafka-strimzi-inventory.xlsx');
 }
 
-async function syncKafkaFleet(btn) {
-    const targetBtn = btn || document.getElementById('btn-sync-kafka-fleet');
-    const origHtml = targetBtn ? targetBtn.innerHTML : '';
-    if (targetBtn) {
-        targetBtn.disabled = true;
-        targetBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Syncing...';
-    }
-    try {
-        const res = await fetch('/api/kafka/sync', { method: 'POST' });
-        if (!res.ok) throw new Error('Failed to sync Kafka fleet');
-        await loadKafkaFleet();
-    } catch (err) {
-        alert(err.message || 'Kafka sync failed.');
-    } finally {
-        if (targetBtn) {
-            targetBtn.disabled = false;
-            targetBtn.innerHTML = origHtml;
-        }
+let _kafkaSyncPollTimer = null;
+
+function _updateKafkaSyncBtn(running, completed, total) {
+    const btn = document.getElementById('btn-sync-kafka-fleet');
+    if (!btn) return;
+    if (running) {
+        btn.disabled = true;
+        const prog = total > 0 ? ` ${completed}/${total}` : '...';
+        btn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> Syncing${prog}`;
+    } else {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-sync-alt"></i> Sync';
     }
 }
 
-document.addEventListener('DOMContentLoaded', loadKafkaFleet);
+async function pollKafkaSyncStatus() {
+    try {
+        const res = await fetch('/api/kafka/sync/status');
+        if (!res.ok) return;
+        const st = await res.json();
+        _updateKafkaSyncBtn(st.running, st.completed, st.total);
+        if (st.running) {
+            if (st.completed > 0) loadKafkaFleet();
+            _kafkaSyncPollTimer = setTimeout(pollKafkaSyncStatus, 2000);
+        } else {
+            _kafkaSyncPollTimer = null;
+            await loadKafkaFleet();
+        }
+    } catch (_) {
+        _kafkaSyncPollTimer = null;
+        _updateKafkaSyncBtn(false, 0, 0);
+    }
+}
+
+async function syncKafkaFleet(btn) {
+    if (_kafkaSyncPollTimer) return;
+    _updateKafkaSyncBtn(true, 0, 0);
+    try {
+        const res = await fetch('/api/kafka/sync', { method: 'POST' });
+        if (!res.ok) throw new Error(`Failed to start Kafka sync (HTTP ${res.status})`);
+        const st = await res.json();
+        _updateKafkaSyncBtn(true, st.completed || 0, st.total || 0);
+        _kafkaSyncPollTimer = setTimeout(pollKafkaSyncStatus, 1500);
+    } catch (err) {
+        _updateKafkaSyncBtn(false, 0, 0);
+        alert(err.message || 'Kafka sync failed.');
+    }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    await loadKafkaFleet();
+    try {
+        const res = await fetch('/api/kafka/sync/status');
+        if (res.ok) {
+            const st = await res.json();
+            if (st.running) {
+                _updateKafkaSyncBtn(true, st.completed, st.total);
+                _kafkaSyncPollTimer = setTimeout(pollKafkaSyncStatus, 2000);
+            }
+        }
+    } catch (_) {}
+});
 </script>
 {% endblock %}

@@ -1,21 +1,35 @@
 import concurrent.futures
 import json
+import threading
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.database import get_session
+from app.database import engine, get_session
 from app.dependencies import get_current_user, operator_allowed
 from app.models import Cluster, ClusterSnapshot, User
 from app.services.kafka_fleet import get_kafka_details
+from app.services.ocp import check_cluster_connectivity, get_dynamic_client
 from app.services.page_access import require_page_access
 
 router = APIRouter(
     prefix="/api/kafka",
     tags=["kafka"],
 )
+
+_KAFKA_SYNC_LOCK = threading.Lock()
+_KAFKA_SYNC_STATE: Dict[str, Any] = {
+    "running": False,
+    "total": 0,
+    "completed": 0,
+    "detected": 0,
+    "errors": 0,
+    "started_at": None,
+    "finished_at": None,
+}
 
 ENV_ORDER = {"PROD": 0, "UAT": 1, "DEV": 2}
 
@@ -225,62 +239,115 @@ def get_kafka_fleet(
     }
 
 
+def _run_kafka_fleet_sync_bg() -> None:
+    try:
+        with Session(engine) as session:
+            clusters = session.exec(select(Cluster)).all()
+            for c in clusters:
+                session.expunge(c)
+            subq = (
+                select(func.max(ClusterSnapshot.id))
+                .where(ClusterSnapshot.status == "Success")
+                .group_by(ClusterSnapshot.cluster_id)
+            )
+            snaps = session.exec(select(ClusterSnapshot).where(ClusterSnapshot.id.in_(subq))).all()
+            snap_info = {}
+            for s in snaps:
+                csvs = None
+                if s.data_json:
+                    try:
+                        parsed = json.loads(s.data_json)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("csvs"), list):
+                            csvs = parsed["csvs"]
+                    except Exception:
+                        pass
+                snap_info[s.cluster_id] = (s.id, csvs)
+
+        with _KAFKA_SYNC_LOCK:
+            _KAFKA_SYNC_STATE["total"] = len(clusters)
+
+        if not clusters:
+            return
+
+        def _collect_one(cluster: Cluster, csvs: Optional[List[Dict[str, Any]]]):
+            try:
+                ok, err = check_cluster_connectivity(cluster)
+                if not ok:
+                    return cluster.id, None, err or "Unreachable"
+                dyn = get_dynamic_client(cluster)
+                return cluster.id, get_kafka_details(cluster, snapshot_csvs=csvs, dyn_client=dyn), None
+            except Exception as exc:
+                return cluster.id, None, str(exc)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(clusters)))) as pool:
+            futures = [
+                pool.submit(_collect_one, c, (snap_info.get(c.id) or (None, None))[1])
+                for c in clusters
+            ]
+            for fut in concurrent.futures.as_completed(futures):
+                cid, kdata, err = fut.result()
+                detected_inc = 0
+                err_inc = 0
+                if err or kdata is None:
+                    err_inc = 1
+                else:
+                    snap_id = (snap_info.get(cid) or (None, None))[0]
+                    if snap_id is not None:
+                        try:
+                            with Session(engine) as w_sess:
+                                snap = w_sess.get(ClusterSnapshot, snap_id)
+                                if snap is not None:
+                                    snap.kafka_json = json.dumps(kdata, default=str)
+                                    w_sess.add(snap)
+                                    w_sess.commit()
+                        except Exception:
+                            err_inc = 1
+                    if kdata.get("is_active"):
+                        detected_inc = 1
+
+                with _KAFKA_SYNC_LOCK:
+                    _KAFKA_SYNC_STATE["completed"] += 1
+                    _KAFKA_SYNC_STATE["detected"] += detected_inc
+                    _KAFKA_SYNC_STATE["errors"] += err_inc
+    finally:
+        with _KAFKA_SYNC_LOCK:
+            _KAFKA_SYNC_STATE["running"] = False
+            _KAFKA_SYNC_STATE["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+
+@router.get("/sync/status")
+def get_kafka_sync_status(
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    require_page_access("kafka", user, session)
+    with _KAFKA_SYNC_LOCK:
+        return dict(_KAFKA_SYNC_STATE)
+
+
 @router.post("/sync")
 def sync_kafka_fleet(
     session: Session = Depends(get_session),
     user: User = Depends(operator_allowed),
 ) -> Dict[str, Any]:
     """
-    Runs lightweight parallel Kafka (Strimzi) discovery + Thanos metrics collection
-    across all clusters and updates kafka_json on each cluster's latest snapshot.
+    Starts lightweight parallel Kafka (Strimzi) discovery + Thanos metrics collection
+    in a background thread so large fleets never hit the OpenShift Route 504 timeout.
     """
-    clusters = session.exec(select(Cluster)).all()
-    if not clusters:
-        return {"synced": 0, "detected": 0}
+    with _KAFKA_SYNC_LOCK:
+        if _KAFKA_SYNC_STATE["running"]:
+            return {"status": "already_running", **_KAFKA_SYNC_STATE}
+        _KAFKA_SYNC_STATE.update({
+            "running": True,
+            "total": 0,
+            "completed": 0,
+            "detected": 0,
+            "errors": 0,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+        })
 
-    subq = (
-        select(func.max(ClusterSnapshot.id))
-        .where(ClusterSnapshot.status == "Success")
-        .group_by(ClusterSnapshot.cluster_id)
-    )
-    snaps = session.exec(select(ClusterSnapshot).where(ClusterSnapshot.id.in_(subq))).all()
-    snap_by_cluster = {s.cluster_id: s for s in snaps}
-
-    def _collect_one(cluster: Cluster, csvs: Optional[List[Dict[str, Any]]]):
-        try:
-            return cluster.id, get_kafka_details(cluster, snapshot_csvs=csvs), None
-        except Exception as exc:
-            return cluster.id, None, str(exc)
-
-    tasks = []
-    for c in clusters:
-        snap = snap_by_cluster.get(c.id)
-        csvs = None
-        if snap and snap.data_json:
-            try:
-                parsed = json.loads(snap.data_json)
-                if isinstance(parsed, dict) and isinstance(parsed.get("csvs"), list):
-                    csvs = parsed["csvs"]
-            except Exception:
-                pass
-        tasks.append((c, csvs))
-
-    synced = 0
-    detected = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, max(1, len(tasks)))) as pool:
-        futures = [pool.submit(_collect_one, c, csvs) for c, csvs in tasks]
-        for fut in concurrent.futures.as_completed(futures):
-            cid, kdata, err = fut.result()
-            if err or kdata is None:
-                continue
-            snap = snap_by_cluster.get(cid)
-            if snap is None:
-                continue
-            snap.kafka_json = json.dumps(kdata, default=str)
-            session.add(snap)
-            synced += 1
-            if kdata.get("is_active"):
-                detected += 1
-
-    session.commit()
-    return {"synced": synced, "detected": detected}
+    t = threading.Thread(target=_run_kafka_fleet_sync_bg, daemon=True)
+    t.start()
+    with _KAFKA_SYNC_LOCK:
+        return {"status": "started", **_KAFKA_SYNC_STATE}

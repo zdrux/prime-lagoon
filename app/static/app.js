@@ -432,219 +432,274 @@ function refreshCurrentView() {
 
 
 
+window._refreshingClusterIds = new Set();
+window._summaryEventSource = null;
+
+function stopSummaryStream() {
+    if (window._summaryEventSource) {
+        try {
+            window._summaryEventSource.close();
+        } catch (e) {
+            // ignore
+        }
+        window._summaryEventSource = null;
+    }
+}
+
+window.addEventListener('beforeunload', stopSummaryStream);
+
+function updateSidebarAddonIndicators(clusters) {
+    (clusters || []).forEach(c => {
+        if (!c || !c.id) return;
+        const hasMesh = c.stats ? (c.stats.has_service_mesh === true) : false;
+        const hasCD = c.stats ? (c.stats.has_argocd === true) : false;
+        const clusterLink = document.querySelector(`.nav-link[data-cluster-id="${c.id}"]`);
+        const submenu = document.getElementById(`submenu-${c.id}`);
+
+        if (clusterLink) {
+            const badgeContainer = clusterLink.querySelector('.sidebar-badge-container');
+            if (badgeContainer) {
+                const smBadge = badgeContainer.querySelector('.badge-sm');
+                if (smBadge) {
+                    smBadge.style.visibility = (hasMesh && (window.isAdmin || window.isOperator)) ? 'visible' : 'hidden';
+                }
+                const cdBadge = badgeContainer.querySelector('.badge-cd');
+                if (cdBadge) {
+                    cdBadge.style.visibility = (hasCD && (window.isAdmin || window.isOperator)) ? 'visible' : 'hidden';
+                }
+            }
+        }
+
+        if (submenu) {
+            const existingSmLink = Array.from(submenu.querySelectorAll('a')).find(a => a.onclick && a.onclick.toString().includes('loadServiceMesh'));
+            const showSmLink = hasMesh && (window.isAdmin || window.isOperator);
+            if (showSmLink && !existingSmLink) {
+                const link = document.createElement('a');
+                link.href = "#";
+                link.className = "sub-link sub-link-sm";
+                link.onclick = function (e) { loadServiceMesh(c.id); e.stopPropagation(); };
+                link.innerHTML = '<i class="fas fa-project-diagram" style="width:14px; margin-right:4px;"></i> Service Mesh';
+                submenu.prepend(link);
+            } else if (!showSmLink && existingSmLink) {
+                existingSmLink.remove();
+            }
+
+            const existingCdLink = Array.from(submenu.querySelectorAll('a')).find(a => a.onclick && a.onclick.toString().includes('loadArgoCD'));
+            const showCdLink = hasCD && (window.isAdmin || window.isOperator);
+            if (showCdLink && !existingCdLink) {
+                const link = document.createElement('a');
+                link.href = "#";
+                link.className = "sub-link";
+                link.onclick = function (e) { loadArgoCD(c.id); e.stopPropagation(); };
+                link.innerHTML = '<i class="fas fa-sync" style="width:14px; margin-right:4px;"></i> ArgoCD';
+                submenu.appendChild(link);
+            } else if (!showCdLink && existingCdLink) {
+                existingCdLink.remove();
+            }
+        }
+    });
+}
+
+function setLiveRefreshProgress(active, completed = 0, total = 0, label = null) {
+    const pill = document.getElementById('live-refresh-pill');
+    const pillText = document.getElementById('live-refresh-pill-text');
+    if (!pill || !pillText) return;
+    if (active) {
+        pill.style.display = 'inline-flex';
+        pillText.innerText = label || (total > 0 ? `Updating live (${completed}/${total})...` : 'Updating live...');
+    } else {
+        pill.style.display = 'none';
+    }
+}
+
+function updateDataAsOfDisplay(timestamp, ttlMinutes, isSnapshot = false) {
+    const dataAsOfContainer = document.getElementById('data-as-of-container');
+    const dataAsOfTime = document.getElementById('data-as-of-time');
+    const dataNextPoll = document.getElementById('data-next-poll');
+    if (dataAsOfContainer && dataAsOfTime && timestamp) {
+        dataAsOfContainer.style.display = 'flex';
+        dataAsOfTime.innerText = formatEST(timestamp) + (isSnapshot ? ' (Snapshot)' : '');
+        if (dataNextPoll) {
+            if (!isSnapshot && ttlMinutes) {
+                const remaining = getRemainingCacheTime(timestamp, ttlMinutes);
+                dataNextPoll.innerText = `(New data can be polled in: ${remaining})`;
+            } else {
+                dataNextPoll.innerText = '';
+            }
+        }
+    }
+}
+
+function applyClusterLiveUpdate(clusterData, flashRow = true) {
+    if (!clusterData || clusterData.id === undefined) return;
+    window._refreshingClusterIds.delete(clusterData.id);
+
+    const idx = (window._allClusters || []).findIndex(c => c.id === clusterData.id);
+    if (idx !== -1) {
+        const prev = window._allClusters[idx];
+        window._allClusters[idx] = {
+            ...prev,
+            ...clusterData,
+            stats: {
+                ...(prev.stats || {}),
+                ...(clusterData.stats || {}),
+            },
+            status: clusterData.status,
+        };
+        updateSidebarAddonIndicators([window._allClusters[idx]]);
+
+        const row = document.getElementById(`cluster-row-${clusterData.id}`);
+        if (row) {
+            const temp = document.createElement('tbody');
+            temp.innerHTML = renderClusterRows([window._allClusters[idx]]);
+            const newRow = temp.firstElementChild;
+            if (newRow) {
+                if (flashRow) {
+                    newRow.classList.add('cluster-row-updated');
+                }
+                row.replaceWith(newRow);
+            }
+        }
+        updateGlobalSummary();
+    }
+}
+
+function startBackgroundSummaryStream(forceRefresh = false) {
+    stopSummaryStream();
+    const clusters = window._allClusters || [];
+    if (clusters.length === 0) return;
+
+    window._refreshingClusterIds = new Set(clusters.map(c => c.id));
+
+    // Mark all currently visible rows as spinning
+    clusters.forEach(c => {
+        const row = document.getElementById(`cluster-row-${c.id}`);
+        if (row) {
+            const btn = row.querySelector('.cluster-refresh-btn');
+            const icon = btn ? btn.querySelector('i') : null;
+            if (btn) {
+                btn.classList.add('is-refreshing');
+                btn.title = 'Refreshing live data...';
+            }
+            if (icon) icon.classList.add('fa-spin');
+        }
+    });
+
+    setLiveRefreshProgress(true, 0, clusters.length);
+
+    const streamUrl = `/api/dashboard/summary/stream${forceRefresh ? '?refresh=true' : ''}`;
+    const es = new EventSource(streamUrl);
+    window._summaryEventSource = es;
+
+    const finishStream = () => {
+        stopSummaryStream();
+        if (window._refreshingClusterIds.size > 0) {
+            const remaining = Array.from(window._refreshingClusterIds);
+            window._refreshingClusterIds.clear();
+            remaining.forEach(cid => {
+                const row = document.getElementById(`cluster-row-${cid}`);
+                if (row) {
+                    const btn = row.querySelector('.cluster-refresh-btn');
+                    const icon = btn ? btn.querySelector('i') : null;
+                    if (btn) {
+                        btn.classList.remove('is-refreshing');
+                        btn.title = 'Refresh Now';
+                    }
+                    if (icon) icon.classList.remove('fa-spin');
+                }
+            });
+        }
+        setLiveRefreshProgress(false);
+    };
+
+    es.onmessage = function (event) {
+        if (!event.data) return;
+        try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'cached' && msg.data) {
+                const cachedClusters = msg.data.clusters || [];
+                cachedClusters.forEach(c => applyClusterLiveUpdate(c, false));
+                window._dashboardTtl = msg.data.ttl_minutes;
+                window._dashboardTimestamp = msg.data.timestamp;
+                updateDataAsOfDisplay(msg.data.timestamp, msg.data.ttl_minutes, false);
+                finishStream();
+            } else if (msg.type === 'start') {
+                setLiveRefreshProgress(true, 0, msg.total || clusters.length);
+            } else if (msg.type === 'cluster_update' && msg.cluster) {
+                applyClusterLiveUpdate(msg.cluster, true);
+                setLiveRefreshProgress(true, msg.completed || 0, msg.total || clusters.length);
+            } else if (msg.type === 'done') {
+                window._dashboardTtl = msg.ttl_minutes;
+                window._dashboardTimestamp = msg.timestamp;
+                updateDataAsOfDisplay(msg.timestamp, msg.ttl_minutes, false);
+                finishStream();
+            } else if (msg.type === 'error') {
+                console.error('Summary stream error:', msg.message);
+                finishStream();
+            }
+        } catch (err) {
+            console.error('Error parsing summary stream event:', err);
+        }
+    };
+
+    es.onerror = function () {
+        // Close on error so browser doesn't auto-loop; snapshot data remains visible
+        finishStream();
+    };
+}
+
 async function loadSummary(forceRefresh = false) {
-
     const summaryDiv = document.getElementById('dashboard-summary');
-
     if (!summaryDiv) return;
 
-    try {
+    stopSummaryStream();
+    window._refreshingClusterIds.clear();
 
+    try {
+        const isTimeTravel = Boolean(window.currentSnapshotTime);
         let url = '/api/dashboard/summary';
 
-
-
-        if (window.currentSnapshotTime) {
-
+        if (isTimeTravel) {
             url += `?snapshot_time=${encodeURIComponent(window.currentSnapshotTime)}`;
-
-        } else if (forceRefresh) {
-
-            url += `?refresh=true`;
-
+        } else {
+            // Fast initial load: returns warm live cache if valid, otherwise latest DB snapshot immediately
+            url += `?mode=fast${forceRefresh ? '&refresh=true' : ''}`;
         }
-
-
 
         const res = await fetch(url);
-
         if (!res.ok) throw new Error("Failed to load summary");
-
         const data = await res.json();
 
-
-
         let clusters = [];
-
         let global = {
-
             total_nodes: 0,
-
             total_licensed_nodes: 0,
-
             total_vcpu: 0,
-
             total_licensed_vcpu: 0,
-
             total_licenses: 0
-
         };
 
-
-
         if (Array.isArray(data)) {
-
-            // Case for /simple-clusters
-
             clusters = data;
-
         } else {
-
-            // Case for /summary (snapshots)
-
             clusters = data.clusters || [];
-
             global = data.global_stats || global;
-
         }
 
-
-
         window._allClusters = clusters;
-
         window._dashboardTtl = data.ttl_minutes;
-
         window._dashboardTimestamp = data.timestamp;
 
+        const shouldStreamLive = !isTimeTravel && (forceRefresh || data.needs_refresh === true || data.source === 'snapshot');
+        if (shouldStreamLive) {
+            window._refreshingClusterIds = new Set(clusters.map(c => c.id));
+        }
 
-
-        // Dynamically update Sidebar Service Mesh indicators
-
-        clusters.forEach(c => {
-
-            if (c.id) {
-
-                // Fix: has_service_mesh is nested in stats object
-
-                const hasMesh = c.stats ? (c.stats.has_service_mesh === true) : false;
-
-
-
-                const clusterLink = document.querySelector(`.nav-link[data-cluster-id="${c.id}"]`);
-
-                const submenu = document.getElementById(`submenu-${c.id}`);
-
-
-
-                // Update Badge
-                if (clusterLink) {
-                    const badgeContainer = clusterLink.querySelector('.sidebar-badge-container');
-                    if (badgeContainer) {
-                        const badge = badgeContainer.querySelector('.badge-sm');
-                        const showBadge = hasMesh && (window.isAdmin || window.isOperator);
-
-                        if (badge) {
-                            badge.style.visibility = showBadge ? 'visible' : 'hidden';
-                        }
-                    }
-                }
-
-
-
-                // Update Sublink
-
-                if (submenu) {
-
-                    // Find existing by checking text content or specific class we can add?
-
-                    // Let's assume we search for the specific onclick
-
-                    const existingLink = Array.from(submenu.querySelectorAll('a')).find(a => a.onclick && a.onclick.toString().includes('loadServiceMesh'));
-
-                    const showLink = hasMesh && (window.isAdmin || window.isOperator);
-
-                    if (showLink && !existingLink) {
-
-                        const link = document.createElement('a');
-
-                        link.href = "#";
-
-                        link.className = "sub-link sub-link-sm";
-
-                        link.onclick = function (e) { loadServiceMesh(c.id); e.stopPropagation(); };
-
-                        link.innerHTML = '<i class="fas fa-project-diagram" style="width:14px; margin-right:4px;"></i> Service Mesh';
-
-                        submenu.prepend(link); // Service Mesh usually top
-                    } else if (!showLink && existingLink) {
-                        existingLink.remove();
-                    }
-
-                }
-
-            }
-
-        });
-
-
-
-        // Dynamically update Sidebar ArgoCD indicators
-
-        clusters.forEach(c => {
-
-            if (c.id) {
-
-                const hasCD = c.stats ? (c.stats.has_argocd === true) : false;
-
-                const clusterLink = document.querySelector(`.nav-link[data-cluster-id="${c.id}"]`);
-
-                const submenu = document.getElementById(`submenu-${c.id}`);
-
-
-
-                if (clusterLink) {
-                    const badgeContainer = clusterLink.querySelector('.sidebar-badge-container');
-                    if (badgeContainer) {
-                        const badge = badgeContainer.querySelector('.badge-cd');
-                        const showBadge = hasCD && (window.isAdmin || window.isOperator);
-
-                        if (badge) {
-                            badge.style.visibility = showBadge ? 'visible' : 'hidden';
-                        }
-                    }
-                }
-
-
-
-                if (submenu) {
-                    const existingLink = Array.from(submenu.querySelectorAll('a')).find(a => a.onclick && a.onclick.toString().includes('loadArgoCD'));
-                    const showLink = hasCD && (window.isAdmin || window.isOperator);
-
-                    if (showLink && !existingLink) {
-
-                        const link = document.createElement('a');
-
-                        link.href = "#";
-
-                        link.className = "sub-link";
-
-                        link.onclick = function (e) { loadArgoCD(c.id); e.stopPropagation(); };
-
-                        link.innerHTML = '<i class="fas fa-sync" style="width:14px; margin-right:4px;"></i> ArgoCD';
-
-                        // Insert after Service Mesh if exists, or first/second depending on preference?
-
-                        // Simple append is fine, or check order.
-
-                        submenu.appendChild(link);
-                    } else if (!showLink && existingLink) {
-                        existingLink.remove();
-                    }
-
-                }
-
-            }
-
-        });
-
-
+        updateSidebarAddonIndicators(clusters);
 
         if (clusters.length === 0) {
-
             summaryDiv.innerHTML = '<div class="card" style="grid-column: 1/-1;">No clusters configured.</div>';
-
             return;
-
         }
 
 
@@ -740,6 +795,11 @@ async function loadSummary(forceRefresh = false) {
 
                         <span id="data-next-poll" style="font-style:italic; font-size:0.7rem;"></span>
 
+                    </div>
+
+                    <div id="live-refresh-pill" class="live-refresh-pill" style="display:none;" title="Refreshing live cluster metrics in the background">
+                        <i class="fas fa-sync-alt fa-spin"></i>
+                        <span id="live-refresh-pill-text">Updating live...</span>
                     </div>
 
                     <div style="display:flex; gap:0.25rem;" id="dashboard-filter-group">
@@ -865,35 +925,14 @@ async function loadSummary(forceRefresh = false) {
 
 
         // Initial re-calc
-
         updateGlobalSummary();
 
-
-
         // Show "Data as of" if timestamp is present
+        updateDataAsOfDisplay(data.timestamp, data.ttl_minutes, shouldStreamLive);
 
-        const dataAsOfContainer = document.getElementById('data-as-of-container');
-
-        const dataAsOfTime = document.getElementById('data-as-of-time');
-
-        const dataNextPoll = document.getElementById('data-next-poll');
-
-        if (dataAsOfContainer && dataAsOfTime && data.timestamp) {
-
-            dataAsOfContainer.style.display = 'flex';
-
-            dataAsOfTime.innerText = formatEST(data.timestamp);
-
-
-
-            if (dataNextPoll && data.ttl_minutes) {
-
-                const remaining = getRemainingCacheTime(data.timestamp, data.ttl_minutes);
-
-                dataNextPoll.innerText = `(New data can be polled in: ${remaining})`;
-
-            }
-
+        // Kick off real-time background streaming refresh if we loaded snapshot data
+        if (shouldStreamLive) {
+            startBackgroundSummaryStream(forceRefresh);
         }
 
 
@@ -1045,6 +1084,7 @@ function renderClusterRows(clusters) {
                 : (reStatus === 'error' ? 'Redis Enterprise · API Error'
                     : 'Redis Enterprise · Detected (API credentials not configured)'));
 
+        const isRefreshing = window._refreshingClusterIds && window._refreshingClusterIds.has(c.id);
         return `
         <tr id="cluster-row-${c.id}">
             <td style="font-weight:600; color:var(--accent-color);">
@@ -1099,8 +1139,8 @@ function renderClusterRows(clusters) {
             <td style="font-family:monospace; font-size:0.85rem; opacity:0.9;">${stats.version || '-'}</td>
             <td>
                 <div style="display:inline-flex; align-items:center; gap:4px;">
-                    <button type="button" class="btn-icon" onclick="refreshClusterLive(${c.id})" title="Refresh Now">
-                        <i class="fas fa-sync-alt"></i>
+                    <button type="button" class="btn-icon cluster-refresh-btn ${isRefreshing ? 'is-refreshing' : ''}" onclick="refreshClusterLive(${c.id})" title="${isRefreshing ? 'Refreshing live data...' : 'Refresh Now'}">
+                        <i class="fas fa-sync-alt ${isRefreshing ? 'fa-spin' : ''}"></i>
                     </button>
                     <button type="button" class="btn-icon" onclick="showClusterDetails(${c.id}, '${safeName}')" title="Cluster Technical Details & Operators">
                         <i class="fas fa-eye"></i>
@@ -1208,121 +1248,51 @@ function applyDashboardFilters() {
 
 
 async function refreshClusterLive(clusterId) {
-
     const row = document.getElementById(`cluster-row-${clusterId}`);
-
     if (!row) return;
 
-
-
-    // Optional: Show loading state in status icon
+    window._refreshingClusterIds.add(clusterId);
 
     const icon = row.querySelector('.fa-circle');
-
     if (icon) icon.classList.add('fa-pulse');
 
-
+    const refreshBtn = row.querySelector('.cluster-refresh-btn');
+    const refreshIcon = refreshBtn ? refreshBtn.querySelector('i') : null;
+    if (refreshBtn) {
+        refreshBtn.classList.add('is-refreshing');
+        refreshBtn.title = 'Refreshing live data...';
+    }
+    if (refreshIcon) refreshIcon.classList.add('fa-spin');
 
     console.log(`[Debug] Refreshing live stats for cluster ${clusterId}...`);
-
     try {
-
         const url = `/api/dashboard/${clusterId}/live_stats?ts=${Date.now()}`;
-
-        console.log(`[Debug] Fetching: ${url}`);
-
         const res = await fetch(url);
-
-        console.log(`[Debug] Response status: ${res.status}`);
-
         if (res.ok) {
-
             const data = await res.json();
-
-
-
-            // Update Global State
-
-            const idx = window._allClusters.findIndex(c => c.id === clusterId);
-
-            if (idx !== -1) {
-
-                window._allClusters[idx] = {
-
-                    ...window._allClusters[idx],
-
-                    ...data,
-
-                    status: data.status
-
-                };
-
-
-
-                // Update DOM strictly by replacing the row
-
-                const temp = document.createElement('tbody');
-
-                temp.innerHTML = renderClusterRows([window._allClusters[idx]]);
-
-                const newRow = temp.firstElementChild;
-
-                row.replaceWith(newRow);
-
-
-
-                // Update Total Summary Cards
-
-                updateGlobalSummary();
-
-                console.log(`[Debug] Successfully updated cluster ${clusterId} stats`);
-
-            } else {
-
-                console.warn(`[Debug] Cluster ${clusterId} not found in global list`);
-
-            }
-
+            applyClusterLiveUpdate(data, true);
+            console.log(`[Debug] Successfully updated cluster ${clusterId} stats`);
         } else {
-
-            console.error(`[Debug] Fetch failed with status ${res.status}`);
-
             throw new Error("Failed to refresh");
-
         }
-
     } catch (e) {
-
         console.error("Cluster refresh failed", e);
-
-        if (icon) {
-
-            icon.classList.remove('fa-pulse');
-
-            // Set to red if failed? Or keep yellow?
-
-            // Maybe switch to Red/Yellow pulsing?
-
-            icon.style.color = 'var(--danger-color)';
-
-            icon.title = 'Refresh Failed';
-
-
-
-            // Update state to red so filters know
-
-            const idx = window._allClusters.findIndex(c => c.id === clusterId);
-
-            if (idx !== -1) {
-
-                window._allClusters[idx].status = 'red';
-
-            }
-
+        window._refreshingClusterIds.delete(clusterId);
+        if (refreshBtn) {
+            refreshBtn.classList.remove('is-refreshing');
+            refreshBtn.title = 'Refresh Now';
         }
-
+        if (refreshIcon) refreshIcon.classList.remove('fa-spin');
+        if (icon) {
+            icon.classList.remove('fa-pulse');
+            icon.style.color = 'var(--danger-color)';
+            icon.title = 'Refresh Failed';
+            const idx = window._allClusters.findIndex(c => c.id === clusterId);
+            if (idx !== -1) {
+                window._allClusters[idx].status = 'red';
+            }
+        }
     }
-
 }
 
 

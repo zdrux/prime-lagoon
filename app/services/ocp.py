@@ -239,6 +239,7 @@ def fetch_resources(
     use_table: bool = False,
     dyn_client: Optional[DynamicClient] = None,
     retries: int = 2,
+    enrich: bool = True,
 ):
     """
     Generic fetcher with enrichment, DynamicClient reuse, (connect, read) timeout
@@ -280,9 +281,9 @@ def fetch_resources(
     items = resp.items
 
     # Enrichment
-    if kind == 'Node':
+    if kind == 'Node' and enrich:
         items = enrich_nodes_with_metrics(cluster, client_to_use, items)
-    elif kind == 'Machine':
+    elif kind == 'Machine' and enrich:
         items = enrich_machines(items)
     else:
         # Ensure we return dicts, as ResourceInstance objects might not be fully serializable by FastAPI
@@ -373,7 +374,13 @@ def enrich_machines(machines: List[Any]) -> List[Any]:
         enriched.append(m_dict)
     return enriched
 
-def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snapshot_data: Optional[dict] = None):
+def get_cluster_stats(
+    cluster: Cluster,
+    nodes: Optional[List[Any]] = None,
+    snapshot_data: Optional[dict] = None,
+    dyn_client: Optional[DynamicClient] = None,
+    include_addons: bool = True,
+):
     try:
         if snapshot_data:
             # Offline Mode from Snapshot
@@ -465,7 +472,8 @@ def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snaps
                 "redis_api_status": redis_api_status
             }
 
-        dyn_client = get_dynamic_client(cluster)
+        if dyn_client is None:
+            dyn_client = get_dynamic_client(cluster)
         
         # Nodes and vCPUs
         if nodes is None:
@@ -538,73 +546,75 @@ def get_cluster_stats(cluster: Cluster, nodes: Optional[List[Any]] = None, snaps
              
         # Service Mesh Check (Lightweight)
         has_service_mesh = False
-        try:
-            # Check v2
-            try:
-                smcp_api = dyn_client.resources.get(api_version='maistra.io/v2', kind='ServiceMeshControlPlane')
-                if smcp_api.get().items:
-                    has_service_mesh = True
-            except:
-                pass
-            
-            # Check v3 (Sail Operator - multiple possible groups/versions)
-            if not has_service_mesh:
-                v3_groups = [
-                    ('sailoperator.io/v1', 'Istio'),
-                    ('sail.operator.openshift.io/v1', 'Istio'),
-                    ('sail.operator.openshift.io/v1alpha1', 'Istio'),
-                    ('sailoperator.io/v1alpha1', 'Istio'),
-                    ('istio.io/v1beta1', 'Istio'),
-                    ('istio.io/v1', 'Istio')
-                ]
-                for g_ver, g_kind in v3_groups:
-                    try:
-                        api = dyn_client.resources.get(api_version=g_ver, kind=g_kind)
-                        if api.get().items:
-                            has_service_mesh = True
-                            break
-                    except:
-                        continue
-        except:
-            pass
-
-        # ArgoCD Check (Lightweight)
         has_argocd = False
-        try:
-            # Check for ArgoCD CR (Operator managed)
-            try:
-                argo_api = dyn_client.resources.get(api_version='argoproj.io/v1alpha1', kind='ArgoCD')
-                if argo_api.get().items:
-                    has_argocd = True
-            except:
-                pass
-            
-            # Fallback: Check for Applications if not found via Controller CR
-            if not has_argocd:
-                 try:
-                    app_api = dyn_client.resources.get(api_version='argoproj.io/v1alpha1', kind='Application')
-                    if app_api.get().items:
-                        has_argocd = True
-                 except:
-                    pass
-        except:
-            pass
-
-        # Redis Enterprise Check (Lightweight)
         has_redis = False
         redis_api_status = "not_detected"
-        try:
-            for rec_ver in ('app.redislabs.com/v1', 'app.redislabs.com/v1alpha1'):
+
+        if include_addons:
+            try:
+                # Check v2
                 try:
-                    rec_api = dyn_client.resources.get(api_version=rec_ver, kind='RedisEnterpriseCluster')
-                    if rec_api.get().items:
-                        has_redis = True
-                        redis_api_status = "connected" if (cluster.redis_username and cluster.redis_password) else "unconfigured"
-                        break
+                    smcp_api = dyn_client.resources.get(api_version='maistra.io/v2', kind='ServiceMeshControlPlane')
+                    if smcp_api.get().items:
+                        has_service_mesh = True
                 except:
                     pass
-        except:
-            pass
+                
+                # Check v3 (Sail Operator - multiple possible groups/versions)
+                if not has_service_mesh:
+                    v3_groups = [
+                        ('sailoperator.io/v1', 'Istio'),
+                        ('sail.operator.openshift.io/v1', 'Istio'),
+                        ('sail.operator.openshift.io/v1alpha1', 'Istio'),
+                        ('sailoperator.io/v1alpha1', 'Istio'),
+                        ('istio.io/v1beta1', 'Istio'),
+                        ('istio.io/v1', 'Istio')
+                    ]
+                    for g_ver, g_kind in v3_groups:
+                        try:
+                            api = dyn_client.resources.get(api_version=g_ver, kind=g_kind)
+                            if api.get().items:
+                                has_service_mesh = True
+                                break
+                        except:
+                            continue
+            except:
+                pass
+
+            # ArgoCD Check (Lightweight)
+            try:
+                # Check for ArgoCD CR (Operator managed)
+                try:
+                    argo_api = dyn_client.resources.get(api_version='argoproj.io/v1alpha1', kind='ArgoCD')
+                    if argo_api.get().items:
+                        has_argocd = True
+                except:
+                    pass
+                
+                # Fallback: Check for Applications if not found via Controller CR
+                if not has_argocd:
+                    try:
+                        app_api = dyn_client.resources.get(api_version='argoproj.io/v1alpha1', kind='Application')
+                        if app_api.get().items:
+                            has_argocd = True
+                    except:
+                        pass
+            except:
+                pass
+
+            # Redis Enterprise Check (Lightweight)
+            try:
+                for rec_ver in ('app.redislabs.com/v1', 'app.redislabs.com/v1alpha1'):
+                    try:
+                        rec_api = dyn_client.resources.get(api_version=rec_ver, kind='RedisEnterpriseCluster')
+                        if rec_api.get().items:
+                            has_redis = True
+                            redis_api_status = "connected" if (cluster.redis_username and cluster.redis_password) else "unconfigured"
+                            break
+                    except:
+                        pass
+            except:
+                pass
 
         return {
             "has_service_mesh": has_service_mesh,

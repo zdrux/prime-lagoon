@@ -1,12 +1,17 @@
 from app.time_utils import as_utc, parse_snapshot_time
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select, func
 from typing import Any, List, Dict, Optional
 
 from datetime import datetime, timedelta, timezone
+import concurrent.futures
 import json
+import queue
+import threading
+import time
 from threading import Lock
-from app.database import get_session
+from app.database import engine, get_session
 from app.models import Cluster, LicenseUsage, MapidLicenseUsage, AppConfig, LicenseRule, ClusterSnapshot, User
 from app.dependencies import get_current_user_optional
 from app.services.page_access import require_page_access
@@ -644,13 +649,420 @@ dashboard_cache = DashboardCache()
 _SUMMARY_LIVE_LOCK = Lock()
 
 
+def _extract_addon_flags_from_snapshot(service_mesh_json: Optional[str], argocd_json: Optional[str], redis_json: Optional[str], kafka_json: Optional[str]) -> Dict[str, Any]:
+    has_sm = False
+    if service_mesh_json:
+        try:
+            has_sm = bool(json.loads(service_mesh_json).get("is_active", False))
+        except Exception:
+            pass
+
+    has_cd = False
+    if argocd_json:
+        try:
+            has_cd = bool(json.loads(argocd_json).get("is_active", False))
+        except Exception:
+            pass
+
+    redis_flags = extract_redis_summary_flags(redis_json)
+    kafka_flags = extract_kafka_summary_flags(kafka_json)
+    return {
+        "has_service_mesh": has_sm,
+        "has_argocd": has_cd,
+        "has_redis": redis_flags["has_redis"],
+        "redis_api_status": redis_flags["redis_api_status"],
+        "has_kafka": kafka_flags["has_kafka"],
+    }
+
+
+def _get_latest_snapshot_addons_map(session: Session, cluster_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+    """Batch-load lightweight addon flags from the latest successful snapshot per cluster (no data_json loaded)."""
+    if not cluster_ids:
+        return {}
+    addons_map: Dict[int, Dict[str, Any]] = {}
+    try:
+        subq = (
+            select(func.max(ClusterSnapshot.id))
+            .where(ClusterSnapshot.status == "Success")
+            .where(ClusterSnapshot.cluster_id.in_(cluster_ids))
+            .group_by(ClusterSnapshot.cluster_id)
+        )
+        rows = session.exec(
+            select(
+                ClusterSnapshot.cluster_id,
+                ClusterSnapshot.service_mesh_json,
+                ClusterSnapshot.argocd_json,
+                ClusterSnapshot.redis_json,
+                ClusterSnapshot.kafka_json,
+            ).where(ClusterSnapshot.id.in_(subq))
+        ).all()
+        for cid, sm_j, cd_j, re_j, kf_j in rows:
+            addons_map[cid] = _extract_addon_flags_from_snapshot(sm_j, cd_j, re_j, kf_j)
+    except Exception as e:
+        print(f"Error loading snapshot addon flags: {e}")
+    return addons_map
+
+
+def _poll_single_cluster_live(
+    cluster: Cluster,
+    rules: List[LicenseRule],
+    default_include: bool,
+    snapshot_addons: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Optimized live poll for a single cluster: reuses one DynamicClient and skips redundant enrichment/CRD probes."""
+    try:
+        dyn_client = get_dynamic_client(cluster, default_timeout=(5, 20))
+        nodes = fetch_resources(
+            cluster,
+            "v1",
+            "Node",
+            dyn_client=dyn_client,
+            timeout=(5, 20),
+            retries=1,
+            enrich=False,
+        )
+        stats = get_cluster_stats(
+            cluster,
+            nodes=nodes,
+            dyn_client=dyn_client,
+            include_addons=(snapshot_addons is None),
+        )
+        if snapshot_addons is not None:
+            stats.update(snapshot_addons)
+        elif "has_kafka" not in stats:
+            stats["has_kafka"] = False
+
+        operator_status = "green"
+        try:
+            co_api = dyn_client.resources.get(api_version='config.openshift.io/v1', kind='ClusterOperator')
+            operators = co_api.get(_request_timeout=(5, 15)).items
+            has_errors = False
+            for o in operators:
+                degraded = any(c.type == "Degraded" and c.status == "True" for c in o.status.conditions)
+                available = any(c.type == "Available" and c.status == "True" for c in o.status.conditions)
+                if degraded or not available:
+                    has_errors = True
+                    break
+            if has_errors:
+                operator_status = "red"
+        except Exception as oe:
+            print(f"Error checking operators for {cluster.name}: {oe}")
+            operator_status = "red"
+
+        lic_data = calculate_licenses(nodes, rules, default_include=default_include)
+        return {
+            "success": True,
+            "cluster": cluster,
+            "stats": stats,
+            "lic_data": lic_data,
+            "operator_status": operator_status,
+        }
+    except Exception as e:
+        print(f"Error fetching live summary for {cluster.name}: {e}")
+        return {"success": False, "cluster": cluster, "error": str(e)}
+
+
+def _build_cluster_error_entry(cluster: Cluster, status: str = "red") -> Dict[str, Any]:
+    return {
+        "id": cluster.id,
+        "name": cluster.name,
+        "unique_id": cluster.unique_id,
+        "datacenter": cluster.datacenter,
+        "environment": cluster.environment,
+        "stats": {"node_count": "-", "vcpu_count": "-", "version": "-", "console_url": "#"},
+        "license_info": {"count": "-", "usage_id": None},
+        "licensed_node_count": "-",
+        "licensed_vcpu_count": "-",
+        "status": status,
+    }
+
+
+def _recalculate_global_stats(clusters: List[Dict[str, Any]]) -> Dict[str, Any]:
+    global_stats = {
+        "total_nodes": 0,
+        "total_licensed_nodes": 0,
+        "total_vcpu": 0,
+        "total_licensed_vcpu": 0,
+        "total_licenses": 0,
+    }
+    for c in clusters:
+        stats = c.get("stats") or {}
+        if isinstance(stats.get("node_count"), (int, float)):
+            global_stats["total_nodes"] += int(stats["node_count"])
+        if isinstance(c.get("licensed_node_count"), (int, float)):
+            global_stats["total_licensed_nodes"] += int(c["licensed_node_count"])
+        if isinstance(stats.get("vcpu_count"), (int, float)):
+            global_stats["total_vcpu"] += stats["vcpu_count"]
+        if isinstance(c.get("licensed_vcpu_count"), (int, float)):
+            global_stats["total_licensed_vcpu"] += c["licensed_vcpu_count"]
+        lic_info = c.get("license_info") or {}
+        if isinstance(lic_info.get("count"), (int, float)):
+            global_stats["total_licenses"] += int(lic_info["count"])
+    return global_stats
+
+
+class _SummaryRefreshManager:
+    """Single-flight streaming coordinator for fleet live dashboard refreshes."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._in_progress = False
+        self._completed: Dict[int, Dict[str, Any]] = {}
+        self._total = 0
+        self._subscribers: List[queue.Queue] = []
+
+    def subscribe(self, force_refresh: bool = False):
+        q: queue.Queue = queue.Queue()
+        start_thread = False
+        with self._lock:
+            self._subscribers.append(q)
+            if self._in_progress:
+                # Replay any clusters already completed in this active run
+                total = self._total
+                for idx, entry in enumerate(self._completed.values(), start=1):
+                    q.put({
+                        "type": "cluster_update",
+                        "cluster": entry,
+                        "completed": idx,
+                        "total": total,
+                    })
+            else:
+                self._in_progress = True
+                self._completed = {}
+                self._total = 0
+                start_thread = True
+
+        if start_thread:
+            t = threading.Thread(target=self._run_refresh, daemon=True)
+            t.start()
+        return q
+
+    def unsubscribe(self, q: queue.Queue):
+        with self._lock:
+            if q in self._subscribers:
+                self._subscribers.remove(q)
+
+    def _broadcast(self, event: Dict[str, Any]):
+        with self._lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            q.put(event)
+
+    def _run_refresh(self):
+        try:
+            with Session(engine) as session:
+                ttl_minutes = int((session.get(AppConfig, "DASHBOARD_CACHE_TTL_MINUTES") or AppConfig(value="15")).value)
+                clusters = session.exec(select(Cluster)).all()
+                rules = session.exec(
+                    select(LicenseRule).where(LicenseRule.is_active == True).order_by(LicenseRule.order, LicenseRule.id)
+                ).all()
+                default_include = (
+                    (session.get(AppConfig, "LICENSE_DEFAULT_INCLUDE") or AppConfig(value="False")).value.lower() == "true"
+                )
+                addons_map = _get_latest_snapshot_addons_map(session, [c.id for c in clusters if c.id is not None])
+                for c in clusters:
+                    session.expunge(c)
+                for r in rules:
+                    session.expunge(r)
+
+            total = len(clusters)
+            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with self._lock:
+                self._total = total
+
+            self._broadcast({"type": "start", "total": total})
+
+            results: List[Dict[str, Any]] = []
+            completed_count = 0
+
+            if total > 0:
+                executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(30, max(1, total)))
+                futures = {}
+                try:
+                    for cluster in clusters:
+                        f = executor.submit(
+                            _poll_single_cluster_live,
+                            cluster,
+                            rules,
+                            default_include,
+                            addons_map.get(cluster.id),
+                        )
+                        futures[f] = cluster
+
+                    deadline = time.monotonic() + 45.0
+                    pending = set(futures.keys())
+
+                    while pending:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        done_batch, pending = concurrent.futures.wait(
+                            pending,
+                            timeout=min(remaining, 1.0),
+                            return_when=concurrent.futures.FIRST_COMPLETED,
+                        )
+                        for f in done_batch:
+                            cluster = futures[f]
+                            try:
+                                res = f.result()
+                            except Exception as exc:
+                                res = {"success": False, "cluster": cluster, "error": str(exc)}
+
+                            if res.get("success"):
+                                stats = res["stats"]
+                                lic_data = res["lic_data"]
+                                op_status = res.get("operator_status", "green")
+                                usage_id = None
+                                try:
+                                    with Session(engine) as w_session:
+                                        usage = LicenseUsage(
+                                            cluster_id=cluster.id,
+                                            timestamp=timestamp,
+                                            node_count=lic_data["node_count"],
+                                            total_vcpu=lic_data["total_vcpu"],
+                                            license_count=lic_data["total_licenses"],
+                                            details_json=json.dumps(lic_data["details"]),
+                                        )
+                                        w_session.add(usage)
+                                        w_session.commit()
+                                        w_session.refresh(usage)
+                                        usage_id = usage.id
+                                except Exception as db_exc:
+                                    print(f"Error committing live usage for {cluster.name}: {db_exc}")
+
+                                entry = {
+                                    "id": cluster.id,
+                                    "name": cluster.name,
+                                    "unique_id": cluster.unique_id,
+                                    "datacenter": cluster.datacenter,
+                                    "environment": cluster.environment,
+                                    "stats": stats,
+                                    "license_info": {
+                                        "count": lic_data["total_licenses"],
+                                        "usage_id": usage_id,
+                                    },
+                                    "licensed_node_count": lic_data["node_count"],
+                                    "licensed_vcpu_count": lic_data["total_vcpu"],
+                                    "status": op_status,
+                                }
+                            else:
+                                entry = _build_cluster_error_entry(cluster, status="red")
+
+                            completed_count += 1
+                            results.append(entry)
+                            with self._lock:
+                                self._completed[cluster.id] = entry
+                            self._broadcast({
+                                "type": "cluster_update",
+                                "cluster": entry,
+                                "completed": completed_count,
+                                "total": total,
+                            })
+
+                    # Emit timed-out clusters
+                    for f in pending:
+                        cluster = futures[f]
+                        entry = _build_cluster_error_entry(cluster, status="yellow")
+                        completed_count += 1
+                        results.append(entry)
+                        with self._lock:
+                            self._completed[cluster.id] = entry
+                        self._broadcast({
+                            "type": "cluster_update",
+                            "cluster": entry,
+                            "completed": completed_count,
+                            "total": total,
+                        })
+                finally:
+                    executor.shutdown(wait=False, cancel_futures=True)
+
+            results.sort(key=lambda x: x["name"])
+            global_stats = _recalculate_global_stats(results)
+            response_data = {
+                "clusters": results,
+                "global_stats": global_stats,
+                "timestamp": timestamp,
+                "ttl_minutes": ttl_minutes,
+            }
+            dashboard_cache.set(response_data)
+            self._broadcast({
+                "type": "done",
+                "timestamp": timestamp,
+                "ttl_minutes": ttl_minutes,
+                "global_stats": global_stats,
+                "total": total,
+            })
+        except Exception as exc:
+            print(f"Error in streaming summary refresh: {exc}")
+            self._broadcast({"type": "error", "message": str(exc)})
+        finally:
+            with self._lock:
+                self._in_progress = False
+                self._completed = {}
+                subs = list(self._subscribers)
+                self._subscribers.clear()
+            for q in subs:
+                q.put(None)
+
+
+_summary_refresh_manager = _SummaryRefreshManager()
+
+
+@router.get("/summary/stream")
+def stream_dashboard_summary(
+    refresh: bool = Query(False),
+    session: Session = Depends(get_session),
+):
+    """Stream real-time per-cluster live updates via Server-Sent Events (SSE)."""
+    ttl_minutes = int((session.get(AppConfig, "DASHBOARD_CACHE_TTL_MINUTES") or AppConfig(value="15")).value)
+
+    if not refresh and dashboard_cache.is_valid(ttl_minutes):
+        cached_payload = dict(dashboard_cache.data)
+
+        def cached_generator():
+            yield f"data: {json.dumps({'type': 'cached', 'data': cached_payload})}\n\n"
+
+        return StreamingResponse(
+            cached_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    sub_queue = _summary_refresh_manager.subscribe(force_refresh=refresh)
+
+    def event_generator():
+        try:
+            while True:
+                try:
+                    event = sub_queue.get(timeout=15)
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+                    continue
+                if event is None:
+                    break
+                yield f"data: {json.dumps(event)}\n\n"
+        finally:
+            _summary_refresh_manager.unsubscribe(sub_queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/summary")
 def get_dashboard_summary(snapshot_time: Optional[str] = Query(None), mode: Optional[str] = Query(None), refresh: bool = Query(False), session: Session = Depends(get_session)):
     ttl_minutes = int((session.get(AppConfig, "DASHBOARD_CACHE_TTL_MINUTES") or AppConfig(value="15")).value)
 
-    # 1. Check Cache (Live Mode only)
-    if not snapshot_time and mode != "fast" and not refresh:
+    # 1. Check Cache (Live Mode and Fast Mode when live cache is already warm & fresh)
+    if not snapshot_time and not refresh:
         if dashboard_cache.is_valid(ttl_minutes):
+            if mode == "fast":
+                cached = dict(dashboard_cache.data)
+                cached["source"] = "cache"
+                cached["needs_refresh"] = False
+                return cached
             return dashboard_cache.data
 
     # Single-flight guard for Live Mode so concurrent visitors don't trigger duplicate 45-cluster polls
@@ -697,54 +1109,49 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
 
     results = []
 
-    # Fast Mode: Return latest snapshot data immediately
+    # Fast Mode: Return latest snapshot data immediately (single batched query)
     if mode == "fast" and not target_dt:
+        cluster_ids = [c.id for c in clusters if c.id is not None]
+        snap_by_cluster: Dict[int, ClusterSnapshot] = {}
+        latest_snap_ts = None
+        if cluster_ids:
+            subq = (
+                select(func.max(ClusterSnapshot.id))
+                .where(ClusterSnapshot.status == "Success")
+                .where(ClusterSnapshot.cluster_id.in_(cluster_ids))
+                .group_by(ClusterSnapshot.cluster_id)
+            )
+            snaps = session.exec(select(ClusterSnapshot).where(ClusterSnapshot.id.in_(subq))).all()
+            for s in snaps:
+                snap_by_cluster[s.cluster_id] = s
+                if s.timestamp and (latest_snap_ts is None or s.timestamp > latest_snap_ts):
+                    latest_snap_ts = s.timestamp
+
         for cluster in clusters:
             try:
-                # Get latest snapshot
-                snap = session.exec(select(ClusterSnapshot).where(
-                    ClusterSnapshot.cluster_id == cluster.id,
-                    ClusterSnapshot.status == "Success"
-                ).order_by(ClusterSnapshot.timestamp.desc()).limit(1)).first()
-                
+                snap = snap_by_cluster.get(cluster.id)
+
                 if snap and snap.data_json:
                     snapshot_data = json.loads(snap.data_json)
                     stats = get_cluster_stats(cluster, snapshot_data=snapshot_data)
-                    
-                    # Inject Service Mesh status from snapshot
-                    stats['has_service_mesh'] = False
-                    if snap.service_mesh_json:
-                        try:
-                            sm_data = json.loads(snap.service_mesh_json)
-                            stats['has_service_mesh'] = sm_data.get('is_active', False)
-                        except:
-                            pass
-                    
-                    # Inject ArgoCD status from snapshot
-                    stats['has_argocd'] = False
-                    if snap.argocd_json:
-                        try:
-                            cd_data = json.loads(snap.argocd_json)
-                            stats['has_argocd'] = cd_data.get('is_active', False)
-                        except:
-                            pass
 
-                    # Inject Redis Enterprise status from snapshot
-                    redis_flags = extract_redis_summary_flags(snap.redis_json)
-                    stats['has_redis'] = redis_flags['has_redis']
-                    stats['redis_api_status'] = redis_flags['redis_api_status']
-
-                    # Inject Kafka (Strimzi) status from snapshot
-                    kafka_flags = extract_kafka_summary_flags(snap.kafka_json)
-                    stats['has_kafka'] = kafka_flags['has_kafka']
+                    # Inject addon flags from snapshot
+                    stats.update(
+                        _extract_addon_flags_from_snapshot(
+                            snap.service_mesh_json,
+                            snap.argocd_json,
+                            snap.redis_json,
+                            snap.kafka_json,
+                        )
+                    )
 
                     s_nodes = snapshot_data.get("nodes", [])
                     lic_data = calculate_licenses(s_nodes, rules, default_include=default_include)
-                    
+
                     # Use frozen identity if available (for snapshots)
                     c_name = snap.captured_name or cluster.name
                     c_uid = snap.captured_unique_id or cluster.unique_id
-                    
+
                     results.append({
                         "id": cluster.id,
                         "name": c_name,
@@ -760,7 +1167,7 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                         "licensed_vcpu_count": lic_data["total_vcpu"],
                         "status": "yellow" # Indicating stale/snapshot data
                     })
-                    
+
                     # Globals
                     global_stats["total_nodes"] += (stats["node_count"] if isinstance(stats["node_count"], int) else 0)
                     global_stats["total_licensed_nodes"] += lic_data["node_count"]
@@ -772,6 +1179,7 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                     results.append({
                         "id": cluster.id,
                         "name": cluster.name,
+                        "unique_id": cluster.unique_id,
                         "datacenter": cluster.datacenter,
                         "environment": cluster.environment,
                         "stats": {"node_count": "-", "vcpu_count": "-", "version": "-", "console_url": "#"},
@@ -790,66 +1198,31 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                     "status": "red",
                     "error": str(e)
                 })
-        
+
         # Sort results
         results.sort(key=lambda x: x["name"])
+        snap_ts_str = latest_snap_ts.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_snap_ts else timestamp
         return {
             "clusters": results,
             "global_stats": global_stats,
-            "timestamp": timestamp
+            "timestamp": snap_ts_str,
+            "ttl_minutes": ttl_minutes,
+            "source": "snapshot",
+            "needs_refresh": True,
         }
 
-    import concurrent.futures
+    addons_map = _get_latest_snapshot_addons_map(session, [c.id for c in clusters if c.id is not None]) if not target_dt else {}
 
     def process_cluster(cluster):
         """Helper to process a single cluster, intended for thread pool."""
-        # Create a new session for this thread if needed, OR relies on passed-in objects being thread-safe enough for read.
-        # Since we are just reading the 'cluster' object data which is already in memory, it's fine.
-        # HOWEVER, 'rules' is also bound to the main session. 
-        # But we are just reading 'rules' attributes (ints/strings), not doing lazy loads, so usually okay.
-        # For 'calculate_licenses', it operates on standard dicts/objects.
-        
-        # NOTE: DB session is NOT thread safe. We must not use 'session' here for lazy loading.
-        # 'cluster' attributes should be accessed/loaded before passing if they were lazy, 
-        # but here they are eager enough or simple columns.
-        
         if target_dt:
-             # This path is fast (DB only), so we can return early or handle it outside.
-             return None 
-        
-        # Live Logic (Slow Path)
-        try:
-             nodes = fetch_resources(cluster, "v1", "Node")
-             stats = get_cluster_stats(cluster, nodes=nodes)
-             
-             # Check Operators for Red Status
-             # We need to fetch ClusterOperators to determine health
-             # This is an extra call but needed for the Red status requirement
-             operator_status = "green"
-             try:
-                 dyn_client = get_dynamic_client(cluster)
-                 co_api = dyn_client.resources.get(api_version='config.openshift.io/v1', kind='ClusterOperator')
-                 operators = co_api.get().items
-                 
-                 # Check for degraded or not available
-                 has_errors = False
-                 for o in operators:
-                     degraded = any(c.type == "Degraded" and c.status == "True" for c in o.status.conditions)
-                     available = any(c.type == "Available" and c.status == "True" for c in o.status.conditions)
-                     if degraded or not available:
-                         has_errors = True
-                         break
-                 
-                 if has_errors:
-                     operator_status = "red"
-             except Exception as oe:
-                 print(f"Error checking operators for {cluster.name}: {oe}")
-                 operator_status = "red" # Assume error if we can't check
-
-             return {"success": True, "cluster": cluster, "stats": stats, "nodes": nodes, "operator_status": operator_status}
-        except Exception as e:
-             print(f"Error fetching nodes for {cluster.name}: {e}")
-             return {"success": False, "cluster": cluster, "error": str(e)}
+            return None
+        return _poll_single_cluster_live(
+            cluster,
+            rules,
+            default_include,
+            snapshot_addons=addons_map.get(cluster.id),
+        )
 
     # 1. Prepare tasks
     futures = {}
@@ -937,7 +1310,7 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
     else:
         # Parallel Execution for Live Mode
         # Use a manual executor to allow early exit (shutdown wait=False)
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(20, max(1, len(clusters))))
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(30, max(1, len(clusters))))
         try:
             for cluster in clusters:
                 futures[executor.submit(process_cluster, cluster)] = cluster
@@ -953,11 +1326,8 @@ def _compute_dashboard_summary(snapshot_time: Optional[str], mode: Optional[str]
                 cluster = res["cluster"]
                 if res["success"]:
                     stats = res["stats"]
-                    nodes = res["nodes"]
+                    lic_data = res["lic_data"]
                     op_status = res.get("operator_status", "green")
-                    
-                    # Lic calc (safe to run in main thread)
-                    lic_data = calculate_licenses(nodes, rules, default_include=default_include)
                     
                     # Save History
                     usage = LicenseUsage(
@@ -1060,58 +1430,43 @@ def get_cluster_live_stats(cluster_id: int, session: Session = Depends(get_sessi
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
 
-    from app.routers.dashboard import get_dynamic_client # Import here to avoid circular if any
-    
-    # 1. Fetch Resources
     try:
-        nodes = fetch_resources(cluster, "v1", "Node")
-        stats = get_cluster_stats(cluster, nodes=nodes)
-        
-        # 2. Check Operators
-        operator_status = "green"
-        try:
-            dyn_client = get_dynamic_client(cluster)
-            co_api = dyn_client.resources.get(api_version='config.openshift.io/v1', kind='ClusterOperator')
-            operators = co_api.get().items
-            
-            has_errors = False
-            for o in operators:
-                degraded = any(c.type == "Degraded" and c.status == "True" for c in o.status.conditions)
-                available = any(c.type == "Available" and c.status == "True" for c in o.status.conditions)
-                if degraded or not available:
-                    has_errors = True
-                    break
-            
-            if has_errors:
-                operator_status = "red"
-        except Exception as oe:
-             print(f"Error checking operators for {cluster.name}: {oe}")
-             operator_status = "red"
-
-        # 3. Calculate Licenses
-        from app.models import LicenseRule, AppConfig
         rules = session.exec(select(LicenseRule).where(LicenseRule.is_active == True).order_by(LicenseRule.order, LicenseRule.id)).all()
         default_include = (session.get(AppConfig, "LICENSE_DEFAULT_INCLUDE") or AppConfig(value="False")).value.lower() == "true"
-        lic_data = calculate_licenses(nodes, rules, default_include=default_include)
-        
-        # 4. Save History
-        # We should save history even for single updates? Yes, why not.
+        addons_map = _get_latest_snapshot_addons_map(session, [cluster.id])
+
+        res = _poll_single_cluster_live(
+            cluster,
+            rules,
+            default_include,
+            snapshot_addons=addons_map.get(cluster.id),
+        )
+        if not res.get("success"):
+            raise RuntimeError(res.get("error") or "Failed to fetch live cluster stats")
+
+        stats = res["stats"]
+        lic_data = res["lic_data"]
+        operator_status = res.get("operator_status", "green")
+
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         usage = LicenseUsage(
-             cluster_id=cluster.id,
-             timestamp=timestamp,
-             node_count=lic_data["node_count"],
-             total_vcpu=lic_data["total_vcpu"],
-             license_count=lic_data["total_licenses"],
-             details_json=json.dumps(lic_data["details"])
+            cluster_id=cluster.id,
+            timestamp=timestamp,
+            node_count=lic_data["node_count"],
+            total_vcpu=lic_data["total_vcpu"],
+            license_count=lic_data["total_licenses"],
+            details_json=json.dumps(lic_data["details"])
         )
         session.add(usage)
         session.commit()
         session.refresh(usage)
-        
-        return {
+
+        payload = {
             "id": cluster.id,
             "name": cluster.name,
+            "unique_id": cluster.unique_id,
+            "datacenter": cluster.datacenter,
+            "environment": cluster.environment,
             "stats": stats,
             "license_info": {
                 "count": lic_data["total_licenses"],
@@ -1121,6 +1476,19 @@ def get_cluster_live_stats(cluster_id: int, session: Session = Depends(get_sessi
             "licensed_vcpu_count": lic_data["total_vcpu"],
             "status": operator_status
         }
+
+        # Keep in-memory dashboard cache in sync for this cluster
+        if dashboard_cache.data and isinstance(dashboard_cache.data.get("clusters"), list):
+            updated = False
+            for idx, existing in enumerate(dashboard_cache.data["clusters"]):
+                if existing.get("id") == cluster.id:
+                    dashboard_cache.data["clusters"][idx] = {**existing, **payload}
+                    updated = True
+                    break
+            if updated:
+                dashboard_cache.data["global_stats"] = _recalculate_global_stats(dashboard_cache.data["clusters"])
+
+        return payload
 
     except Exception as e:
         print(f"Error fetching live stats for {cluster_id}: {e}")

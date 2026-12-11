@@ -130,7 +130,15 @@ def _thanos_instant_query(
         verify=False,
     )
     if resp.status_code != 200:
-        raise RuntimeError(f"Thanos HTTP {resp.status_code}")
+        detail = ""
+        try:
+            err_body = resp.json()
+            if isinstance(err_body, dict) and err_body.get("error"):
+                detail = f": {err_body['error']}"
+        except Exception:
+            if resp.text:
+                detail = f": {resp.text.strip()[:200]}"
+        raise RuntimeError(f"Thanos HTTP {resp.status_code}{detail}")
     payload = resp.json()
     if payload.get("status") != "success":
         raise RuntimeError(payload.get("error") or "Thanos query failed")
@@ -161,9 +169,12 @@ def _collect_thanos_kafka_metrics(
     All gauge queries use last_over_time(...[5m]) to tolerate occasional JMX scrape dips.
     """
     ns_filter = ""
-    if namespaces:
-        escaped = "|".join(re.escape(ns) for ns in sorted(set(namespaces)))
-        ns_filter = f'namespace=~"{escaped}"'
+    clean_ns = sorted({re.sub(r"[^a-zA-Z0-9._-]", "", ns) for ns in namespaces if ns})
+    clean_ns = [ns for ns in clean_ns if ns]
+    if len(clean_ns) == 1:
+        ns_filter = f'namespace="{clean_ns[0]}"'
+    elif len(clean_ns) > 1:
+        ns_filter = 'namespace=~"' + "|".join(clean_ns) + '"'
 
     def _sel(extra: str = "") -> str:
         parts = [p for p in (ns_filter, extra) if p]

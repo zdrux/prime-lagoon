@@ -247,3 +247,24 @@ def test_kafka_fleet_and_cluster_endpoints_and_search(tmp_path):
         assert sbody["kafka_topics"][0]["topic_name"] == "metrics-central-tmvc"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_thanos_promql_does_not_escape_hyphens():
+    from app.services.kafka_fleet import _collect_thanos_kafka_metrics
+
+    cluster = Cluster(id=1, name="dev", api_url="https://api.dev:6443", token="tok")
+    seen_queries = []
+
+    def fake_query(_http, _url, promql, timeout=(5, 25)):
+        seen_queries.append(promql)
+        return []
+
+    with patch("app.services.kafka_fleet._thanos_instant_query", side_effect=fake_query):
+        _collect_thanos_kafka_metrics(cluster, "https://thanos.dev", ["kafka-observability"])
+        _collect_thanos_kafka_metrics(cluster, "https://thanos.dev", ["kafka-observability", "kafka-apps"])
+
+    assert seen_queries
+    assert all("\\-" not in q for q in seen_queries)
+    assert any('namespace="kafka-observability"' in q for q in seen_queries)
+    assert any('namespace=~"kafka-apps|kafka-observability"' in q for q in seen_queries)
+

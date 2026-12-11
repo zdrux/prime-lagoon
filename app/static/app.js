@@ -10139,6 +10139,12 @@ function renderKafkaTab(clusterId, data) {
                 </div>
             </div>
 
+            ${data.metrics_status === 'error' && data.metrics_error ? `
+            <div class="card" style="padding:0.75rem 1rem; margin-bottom:0.75rem; border-left:3px solid var(--danger-color); background:rgba(239,68,68,0.07); font-size:0.82rem;">
+                <strong style="color:#fca5a5;"><i class="fas fa-exclamation-circle" style="margin-right:5px;"></i>Thanos Metrics Error:</strong>
+                <span style="opacity:0.9; font-family:monospace; margin-left:4px;">${_escRedisHtml(data.metrics_error)}</span>
+            </div>` : ''}
+
             ${kcs.length ? `
             <div class="card" style="padding:0; overflow:hidden; margin-bottom:1rem;">
                 <div class="table-container">

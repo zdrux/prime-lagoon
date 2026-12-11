@@ -36,13 +36,16 @@ def start_scheduler():
     settings = get_scheduler_settings()
     logger.info(f"Initializing scheduler. Interval: {settings['interval']}m, Vacuum: {settings['enable_vacuum']}, NsCPU: {settings['namespace_cpu_auto_collect']}")
     
-    # Add Poller Job
+    # Add Poller Job with overlap protection so slow fleet polls never stack up
     scheduler.add_job(
-        poll_all_clusters, 
-        'interval', 
-        minutes=settings['interval'], 
+        poll_all_clusters,
+        'interval',
+        minutes=settings['interval'],
         id='cluster_poller',
-        replace_existing=True
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=300,
     )
     
     # Add Namespace CPU Job only when enabled
@@ -77,6 +80,17 @@ def refresh_jobs():
         # 1. Update Poller
         if scheduler.get_job('cluster_poller'):
             scheduler.reschedule_job('cluster_poller', trigger='interval', minutes=settings['interval'])
+        else:
+            scheduler.add_job(
+                poll_all_clusters,
+                'interval',
+                minutes=settings['interval'],
+                id='cluster_poller',
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+                misfire_grace_time=300,
+            )
         
         # 2. Update Vacuum
         job = scheduler.get_job('db_vacuum')

@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -88,10 +89,10 @@ def _extract_operator_info(csvs: Optional[List[Dict[str, Any]]]) -> Dict[str, Op
     return best
 
 
-def _fetch_strimzi_resources(cluster: Cluster, kind: str, timeout: int = 45) -> List[Dict[str, Any]]:
+def _fetch_strimzi_resources(cluster: Cluster, kind: str, timeout: int = 45, dyn_client: Any = None) -> List[Dict[str, Any]]:
     for api_ver in STRIMZI_API_VERSIONS:
         try:
-            items = fetch_resources(cluster, api_ver, kind, timeout=timeout)
+            items = fetch_resources(cluster, api_ver, kind, timeout=timeout, dyn_client=dyn_client)
             if isinstance(items, list):
                 return items
         except Exception as exc:
@@ -99,11 +100,11 @@ def _fetch_strimzi_resources(cluster: Cluster, kind: str, timeout: int = 45) -> 
     return []
 
 
-def _discover_thanos_url(cluster: Cluster) -> Optional[str]:
+def _discover_thanos_url(cluster: Cluster, dyn_client: Any = None) -> Optional[str]:
     if getattr(cluster, "thanos_url", None) and str(cluster.thanos_url).startswith("https://"):
         return str(cluster.thanos_url).rstrip("/")
     try:
-        routes = fetch_resources(cluster, "route.openshift.io/v1", "Route", namespace="openshift-monitoring", timeout=20)
+        routes = fetch_resources(cluster, "route.openshift.io/v1", "Route", namespace="openshift-monitoring", timeout=20, dyn_client=dyn_client)
         if isinstance(routes, list):
             for r in routes:
                 meta = r.get("metadata") or {}
@@ -121,14 +122,26 @@ def _thanos_instant_query(
     thanos_url: str,
     promql: str,
     timeout: Tuple[int, int] = (5, 25),
+    attempts: int = 2,
 ) -> List[Dict[str, Any]]:
-    resp = http.get(
-        f"{thanos_url}/api/v1/query",
-        params={"query": promql, "timeout": "20s"},
-        timeout=timeout,
-        allow_redirects=False,
-        verify=False,
-    )
+    resp = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            resp = http.get(
+                f"{thanos_url}/api/v1/query",
+                params={"query": promql, "timeout": "20s"},
+                timeout=timeout,
+                allow_redirects=False,
+                verify=False,
+            )
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt >= attempts:
+                raise
+            time.sleep(attempt)
+            continue
+        if resp.status_code not in (408, 429, 500, 502, 503, 504) or attempt >= attempts:
+            break
+        time.sleep(attempt)
     if resp.status_code != 200:
         detail = ""
         try:
@@ -380,6 +393,7 @@ def _compute_topic_risk_flags(topic: Dict[str, Any]) -> List[str]:
 def get_kafka_details(
     cluster: Cluster,
     snapshot_csvs: Optional[List[Dict[str, Any]]] = None,
+    dyn_client: Any = None,
 ) -> Dict[str, Any]:
     """
     Discovers Strimzi / Streams for Apache Kafka clusters, node pools, and KafkaTopic CRs
@@ -388,9 +402,9 @@ def get_kafka_details(
     """
     op_info = _extract_operator_info(snapshot_csvs)
 
-    kafka_crs = _fetch_strimzi_resources(cluster, "Kafka", timeout=30)
-    nodepool_crs = _fetch_strimzi_resources(cluster, "KafkaNodePool", timeout=30)
-    topic_crs = _fetch_strimzi_resources(cluster, "KafkaTopic", timeout=45)
+    kafka_crs = _fetch_strimzi_resources(cluster, "Kafka", timeout=30, dyn_client=dyn_client)
+    nodepool_crs = _fetch_strimzi_resources(cluster, "KafkaNodePool", timeout=30, dyn_client=dyn_client)
+    topic_crs = _fetch_strimzi_resources(cluster, "KafkaTopic", timeout=45, dyn_client=dyn_client)
 
     # Count broker replicas from KafkaNodePools per (namespace, cluster_name)
     nodepool_brokers: Dict[Tuple[str, str], int] = {}
@@ -477,7 +491,7 @@ def get_kafka_details(
     metrics_status = "unavailable"
     metrics_error: Optional[str] = None
     metrics: Dict[str, Any] = {}
-    thanos_url = _discover_thanos_url(cluster)
+    thanos_url = _discover_thanos_url(cluster, dyn_client=dyn_client)
 
     if thanos_url and discovered_namespaces:
         try:

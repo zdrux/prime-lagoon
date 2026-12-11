@@ -1,6 +1,8 @@
+import time
 import urllib3
 import re
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Tuple, Union
+import requests
 from kubernetes import client
 from openshift.dynamic import DynamicClient, exceptions as dyn_exc
 from unittest.mock import MagicMock
@@ -8,6 +10,86 @@ from app.models import Cluster
 
 # Disable insecure request warnings for now as many internal OCP clusters use self-signed certs
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+DEFAULT_K8S_TIMEOUT: Tuple[int, int] = (10, 45)
+TRANSIENT_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
+
+
+def _normalize_timeout(timeout: Union[int, float, Tuple[Union[int, float], Union[int, float]], None], default: Tuple[int, int] = DEFAULT_K8S_TIMEOUT) -> Tuple[Union[int, float], Union[int, float]]:
+    if timeout is None:
+        return default
+    if isinstance(timeout, tuple) and len(timeout) == 2:
+        return timeout
+    try:
+        t = float(timeout)
+        return (min(10.0, t), t)
+    except (ValueError, TypeError):
+        return default
+
+
+def _is_transient_k8s_error(exc: Exception) -> bool:
+    if isinstance(exc, dyn_exc.ResourceNotFoundError):
+        return False
+    status = getattr(exc, "status", None)
+    if status is not None:
+        try:
+            code = int(status)
+            if code in (400, 401, 403, 404, 405, 422):
+                return False
+            if code in TRANSIENT_HTTP_STATUSES:
+                return True
+        except (ValueError, TypeError):
+            pass
+    msg = str(exc)
+    if any(tok in msg for tok in ("403", "Forbidden", "401", "Unauthorized", "404", "Not Found")):
+        return False
+    return any(
+        tok in msg
+        for tok in (
+            "ReadTimeoutError",
+            "ConnectTimeoutError",
+            "TimeoutError",
+            "timed out",
+            "ConnectionResetError",
+            "RemoteDisconnected",
+            "ProtocolError",
+            "ChunkedEncodingError",
+            "Connection aborted",
+            "502",
+            "503",
+            "504",
+            "429",
+        )
+    )
+
+
+def check_cluster_connectivity(cluster: Cluster, timeout: Tuple[int, int] = (5, 10)) -> Tuple[bool, Optional[str]]:
+    """
+    Fast pre-flight check against /version so unreachable or expired-token clusters
+    fail in seconds rather than burning timeouts across dozens of K8s API calls.
+    """
+    base_url = (cluster.api_url or "").rstrip("/")
+    if not base_url:
+        return False, "Missing cluster API URL"
+    try:
+        resp = requests.get(
+            f"{base_url}/version",
+            headers={"Authorization": f"Bearer {cluster.token}"},
+            timeout=timeout,
+            allow_redirects=False,
+            verify=False,
+        )
+        if resp.status_code == 401:
+            return False, "Authentication failed (HTTP 401 Unauthorized)"
+        if resp.status_code >= 500:
+            return False, f"Cluster API server error (HTTP {resp.status_code})"
+        return True, None
+    except requests.Timeout:
+        return False, f"Cluster API timed out after {timeout[1]}s"
+    except requests.ConnectionError as exc:
+        return False, f"Cluster API unreachable: {str(exc)[:180]}"
+    except Exception as exc:
+        return False, f"Connectivity check failed: {str(exc)[:180]}"
 
 def get_val(obj, path, case_insensitive=False):
     """
@@ -71,16 +153,24 @@ def get_val(obj, path, case_insensitive=False):
                 
     return curr
 
-def get_dynamic_client(cluster: Cluster) -> DynamicClient:
+def get_dynamic_client(cluster: Cluster, default_timeout: Tuple[int, int] = DEFAULT_K8S_TIMEOUT) -> DynamicClient:
     configuration = client.Configuration()
     configuration.host = cluster.api_url
     configuration.verify_ssl = False  # Allowing self-signed for internal clusters
     configuration.api_key = {"authorization": "Bearer " + cluster.token}
-    
-    # Create the ApiClient with the custom configuration
+
+    # Create the ApiClient with a default (connect, read) timeout so no K8s API call
+    # (including discovery, Service Mesh, or ArgoCD) can hang indefinitely.
     api_client = client.ApiClient(configuration)
-    
-# Return the DynamicClient
+    orig_call_api = api_client.call_api
+
+    def _call_api_with_default_timeout(*args, **kwargs):
+        if kwargs.get("_request_timeout") is None:
+            kwargs["_request_timeout"] = default_timeout
+        return orig_call_api(*args, **kwargs)
+
+    api_client.call_api = _call_api_with_default_timeout
+
     return DynamicClient(api_client)
 
 def parse_memory_to_gb(mem_str: str) -> float:
@@ -140,46 +230,71 @@ def parse_cpu(cpu_val: Any) -> float:
     except Exception:
         return 0.0
 
-def fetch_resources(cluster: Cluster, api_version: str, kind: str, namespace: Optional[str] = None, timeout: int = 300, use_table: bool = False):
+def fetch_resources(
+    cluster: Cluster,
+    api_version: str,
+    kind: str,
+    namespace: Optional[str] = None,
+    timeout: Union[int, float, Tuple[Union[int, float], Union[int, float]]] = (10, 60),
+    use_table: bool = False,
+    dyn_client: Optional[DynamicClient] = None,
+    retries: int = 2,
+):
     """
-    Generic fetcher with enrichment for specific types.
+    Generic fetcher with enrichment, DynamicClient reuse, (connect, read) timeout
+    enforcement, and transient retry with exponential backoff.
     """
-    dyn_client = get_dynamic_client(cluster)
-    resource_api = dyn_client.resources.get(api_version=api_version, kind=kind)
-    
-    kwargs = {'_request_timeout': timeout}
+    req_timeout = _normalize_timeout(timeout)
+    client_to_use = dyn_client if dyn_client is not None else get_dynamic_client(cluster)
+
+    kwargs = {'_request_timeout': req_timeout}
     if namespace:
         kwargs['namespace'] = namespace
-        
+
     if use_table:
         # Request Table format to reduce payload size (no full schemas/icons)
         # Fixed header: g=meta.k8s.io (not /v1 suffix)
         kwargs['header_params'] = {'Accept': 'application/json;as=Table;g=meta.k8s.io;v=v1'}
 
-    resp = resource_api.get(**kwargs)
-    
+    last_exc = None
+    attempts = max(1, int(retries) + 1)
+    resp = None
+    for attempt in range(attempts):
+        try:
+            resource_api = client_to_use.resources.get(api_version=api_version, kind=kind)
+            resp = resource_api.get(**kwargs)
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 >= attempts or not _is_transient_k8s_error(exc):
+                raise
+            time.sleep(min(4.0, float(2 ** attempt)))
+    if last_exc is not None:
+        raise last_exc
+
     if use_table:
         # Return the raw Table object (dict)
         return resp.to_dict() if hasattr(resp, 'to_dict') else resp
 
     items = resp.items
-    
+
     # Enrichment
     if kind == 'Node':
-        items = enrich_nodes_with_metrics(cluster, dyn_client, items)
+        items = enrich_nodes_with_metrics(cluster, client_to_use, items)
     elif kind == 'Machine':
         items = enrich_machines(items)
     else:
         # Ensure we return dicts, as ResourceInstance objects might not be fully serializable by FastAPI
         # effectively handling IngressController, Project, etc.
         items = [item.to_dict() if hasattr(item, 'to_dict') else item for item in items]
-        
+
     return items
 
 def get_cluster_unique_id(cluster: Cluster) -> Optional[str]:
     """Fetches the unique OpenShift Cluster ID from the ClusterVersion resource."""
     try:
-        dyn_client = get_dynamic_client(cluster)
+        dyn_client = dyn_client if dyn_client is not None else get_dynamic_client(cluster)
         version_api = dyn_client.resources.get(api_version='config.openshift.io/v1', kind='ClusterVersion')
         # OpenShift usually has a singleton ClusterVersion named 'version'
         version_obj = version_api.get(name='version')
@@ -641,7 +756,7 @@ def _normalize_mesh_ver(ver: str) -> str:
     return m.group(1) if m else str(ver).lstrip("v").strip()
 
 
-def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = None) -> dict:
+def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = None, dyn_client: Optional[DynamicClient] = None) -> dict:
     """
     Detects and inventories Service Mesh (v2 Maistra and v3 Istio/Sail).
     Returns Control Planes, Membership, Traffic, Security/Connectivity, and Drift config.
@@ -678,7 +793,7 @@ def get_service_mesh_details(cluster: Cluster, snapshot_data: Optional[dict] = N
         if snapshot_data:
             return snapshot_data.get('service_mesh', mesh_data)
 
-        dyn_client = get_dynamic_client(cluster)
+        dyn_client = dyn_client if dyn_client is not None else get_dynamic_client(cluster)
 
         # --- 1. Control Plane Detection ---
 
@@ -1574,7 +1689,7 @@ def get_machine_details(cluster, machine_name, snapshot_data=None):
         print(f"Error fetching machine details for {machine_name} on {cluster.name}: {e}")
         raise e
 
-def get_argocd_details(cluster: Cluster, snapshot_data: Optional[dict] = None) -> dict:
+def get_argocd_details(cluster: Cluster, snapshot_data: Optional[dict] = None, dyn_client: Optional[DynamicClient] = None) -> dict:
     """
     Detects and inventories ArgoCD resources.
     """
@@ -1589,7 +1704,7 @@ def get_argocd_details(cluster: Cluster, snapshot_data: Optional[dict] = None) -
         return snapshot_data.get('argocd', argocd_data)
 
     try:
-        dyn_client = get_dynamic_client(cluster)
+        dyn_client = dyn_client if dyn_client is not None else get_dynamic_client(cluster)
         
         # 1. Start by checking for Application CRD
         try:
@@ -1693,7 +1808,7 @@ def get_argocd_application_details(cluster: Cluster, namespace: str, name: str) 
     Fetches live details for a specific ArgoCD Application.
     """
     try:
-        dyn_client = get_dynamic_client(cluster)
+        dyn_client = dyn_client if dyn_client is not None else get_dynamic_client(cluster)
         app_api = dyn_client.resources.get(api_version='argoproj.io/v1alpha1', kind='Application')
         
         # Determine the namespace to search in. 
@@ -1787,7 +1902,7 @@ def get_argocd_applicationset_details(cluster: Cluster, namespace: str, name: st
     Fetches details for a specific ArgoCD ApplicationSet.
     """
     try:
-        dyn_client = get_dynamic_client(cluster)
+        dyn_client = dyn_client if dyn_client is not None else get_dynamic_client(cluster)
         appset_api = dyn_client.resources.get(api_version='argoproj.io/v1alpha1', kind='ApplicationSet')
         
         aset = appset_api.get(name=name, namespace=namespace)

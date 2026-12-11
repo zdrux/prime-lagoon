@@ -95,7 +95,7 @@ def test_get_kafka_details_enriches_topics_and_risk_flags():
         },
     }
 
-    def fake_fetch(_cluster, kind, timeout=45):
+    def fake_fetch(_cluster, kind, timeout=45, dyn_client=None):
         return {"Kafka": fake_kafkas, "KafkaNodePool": fake_nodepools, "KafkaTopic": fake_topics}.get(kind, [])
 
     with patch("app.services.kafka_fleet._fetch_strimzi_resources", side_effect=fake_fetch), \

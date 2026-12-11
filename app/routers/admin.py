@@ -337,11 +337,12 @@ async def trigger_manual_poll_stream(session: Session = Depends(get_session), us
 
 @router.post("/clusters/config/scheduler/run")
 def trigger_manual_poll(session: Session = Depends(get_session), user: User = Depends(admin_required)):
-    """Manually triggers the background poller."""
-    from app.services.poller import poll_all_clusters
+    """Manually triggers the background poller asynchronously without blocking the HTTP request."""
     try:
-        poll_all_clusters()
-        return {"status": "success", "message": "Manual poll triggered"}
+        started = poll_manager.start_poll()
+        if not started:
+            return {"status": "already_running", "message": "A snapshot poll is already in progress"}
+        return {"status": "success", "message": "Manual poll started in background"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

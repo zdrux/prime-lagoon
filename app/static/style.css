@@ -2401,8 +2401,8 @@ tr.cluster-row-updated {
 }
 
 .cmd-dialog {
-    width: 92vw;
-    max-width: 720px;
+    width: 94vw;
+    max-width: 960px;
     background: var(--bg-secondary);
     border: 1px solid #475569;
     border-radius: 12px;
@@ -2537,11 +2537,25 @@ tr.cluster-row-updated {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
     padding: 8px 10px;
     border-radius: 8px;
     cursor: pointer;
     color: var(--text-primary);
     font-size: 0.85rem;
+}
+
+.cmd-item > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cmd-item > span:last-child,
+.cmd-item .badge {
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .cmd-item:hover {

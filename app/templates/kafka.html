@@ -115,7 +115,7 @@
                 <span><strong id="kpi-kafka-storage">-</strong></span>
                 <span id="kpi-kafka-ceiling-wrap" style="display:none;">
                     <span style="opacity:0.35; margin-right:4px;">·</span>
-                    <span style="color:#fca5a5; font-weight:600;"><i class="fas fa-exclamation-triangle" style="margin-right:3px;"></i><span id="kpi-kafka-ceiling">0</span> at ceiling</span>
+                    <span style="color:#fca5a5; font-weight:600; cursor:pointer; text-decoration:underline dotted;" onclick="jumpToKafkaCeilingTopics()" title="Topics at >=95% of their retention.bytes limit — click to view"><i class="fas fa-exclamation-triangle" style="margin-right:3px;"></i><span id="kpi-kafka-ceiling">0</span> at ceiling</span>
                 </span>
                 <span id="kpi-kafka-health-wrap" style="display:none;">
                     <span style="opacity:0.35; margin-right:4px;">·</span>
@@ -350,6 +350,12 @@ function switchKafkaFleetTab(tab) {
     document.getElementById('kafka-tab-btn-clusters').classList.toggle('active', isClusters);
     document.getElementById('kafka-tab-btn-topics').classList.toggle('active', !isClusters);
     onKafkaFleetFilterChange();
+}
+
+function jumpToKafkaCeilingTopics() {
+    const riskSel = document.getElementById('kafka-topic-risk-filter');
+    if (riskSel) riskSel.value = 'at_retention_ceiling';
+    switchKafkaFleetTab('topics');
 }
 
 async function loadKafkaFleet() {

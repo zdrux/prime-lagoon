@@ -514,6 +514,37 @@ def cleanup_snapshots(request: CleanupRequest, session: Session = Depends(get_se
     session.commit()
     return {"status": "success", "deleted_count": count}
 
+@router.post("/clusters/snapshots/purge-historical")
+def purge_historical_snapshots(
+    session: Session = Depends(get_session),
+    user: User = Depends(admin_required),
+):
+    """
+    Deletes all historical/legacy ClusterSnapshot rows while preserving each cluster's
+    latest Success snapshot so live dashboards, Redis, Kafka, Operators, and Search stay intact.
+    """
+    from sqlmodel import func
+
+    latest_ids = list(
+        session.exec(
+            select(func.max(ClusterSnapshot.id))
+            .where(ClusterSnapshot.status == "Success")
+            .group_by(ClusterSnapshot.cluster_id)
+        ).all()
+    )
+    latest_ids = [sid for sid in latest_ids if sid is not None]
+
+    stmt = select(ClusterSnapshot)
+    if latest_ids:
+        stmt = stmt.where(ClusterSnapshot.id.notin_(latest_ids))
+    to_delete = session.exec(stmt).all()
+    deleted_count = len(to_delete)
+    for snap in to_delete:
+        session.delete(snap)
+    session.commit()
+    return {"status": "success", "deleted": deleted_count, "kept": len(latest_ids)}
+
+
 @router.delete("/clusters/snapshots/{snapshot_id}")
 def delete_snapshot(snapshot_id: int, session: Session = Depends(get_session), user: User = Depends(admin_required)):
     snap = session.get(ClusterSnapshot, snapshot_id)
@@ -570,24 +601,35 @@ def get_db_stats(session: Session = Depends(get_session), user: User = Depends(o
     cluster_count = session.exec(select(func.count(Cluster.id))).one()
     snapshot_count = session.exec(select(func.count(ClusterSnapshot.id))).one()
     
-    # Calculate Record Sizes
-    # OPTIMIZATION: Use estimation based on recent samples to avoid full table scans on large DBs
-    
-    def estimate_table_size(model, json_col):
-        count = session.exec(select(func.count(model.id))).one()
-        if count == 0: return 0
-        
-        # Sample last 50 records
-        sample_stmt = select(func.length(json_col)).order_by(model.id.desc()).limit(50)
-        sizes = session.exec(sample_stmt).all()
-        
-        if not sizes: return 0
-        avg_size = sum(sizes) / len(sizes)
-        return int(avg_size * count)
+    # Count latest Success snapshot per cluster (full) vs older/historical rows
+    latest_full_ids = [
+        sid for sid in session.exec(
+            select(func.max(ClusterSnapshot.id))
+            .where(ClusterSnapshot.status == "Success")
+            .group_by(ClusterSnapshot.cluster_id)
+        ).all()
+        if sid is not None
+    ]
+    full_snapshot_count = len(latest_full_ids)
+    historical_snapshot_count = max(0, snapshot_count - full_snapshot_count)
 
-    snapshot_size_bytes = estimate_table_size(ClusterSnapshot, ClusterSnapshot.data_json)
-    usage_size_bytes = estimate_table_size(LicenseUsage, LicenseUsage.details_json)
-    compliance_size_bytes = estimate_table_size(ComplianceScore, ComplianceScore.results_json)
+    # Calculate exact JSON payload sizes (avoiding skewed extrapolation from uncompacted latest rows)
+    def exact_json_bytes(*cols) -> int:
+        total = 0
+        for col in cols:
+            val = session.exec(select(func.coalesce(func.sum(func.length(col)), 0))).one()
+            total += int(val or 0)
+        return total
+
+    snapshot_size_bytes = exact_json_bytes(
+        ClusterSnapshot.data_json,
+        ClusterSnapshot.service_mesh_json,
+        ClusterSnapshot.argocd_json,
+        ClusterSnapshot.redis_json,
+        ClusterSnapshot.kafka_json,
+    )
+    usage_size_bytes = exact_json_bytes(LicenseUsage.details_json)
+    compliance_size_bytes = exact_json_bytes(ComplianceScore.results_json)
     
     # ESTIMATE Operator portion within snapshots (sum of lengths of csvs + subscriptions keys)
     # We'll use a rough estimation if json_extract is not performing well or available
@@ -633,6 +675,8 @@ def get_db_stats(session: Session = Depends(get_session), user: User = Depends(o
         "is_space_critical": free_mb < (size_bytes / (1024 * 1024)) * 1.2, # Warning if less than 120% of DB size
         "cluster_count": cluster_count,
         "snapshot_count": snapshot_count,
+        "full_snapshot_count": full_snapshot_count,
+        "historical_snapshot_count": historical_snapshot_count,
         "snapshot_data_mb": round(snapshot_size_bytes / (1024 * 1024), 2),
         "op_data_mb": round(op_data_bytes / (1024 * 1024), 2),
         "inventory_data_mb": round(inventory_data_bytes / (1024 * 1024), 2),

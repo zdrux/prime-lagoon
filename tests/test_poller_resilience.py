@@ -110,3 +110,66 @@ def test_poll_all_clusters_skips_when_lock_already_held():
         assert any("already in progress" in (e.get("message") or "") for e in events)
     finally:
         poller._POLL_LOCK.release()
+
+
+def test_purge_historical_snapshots_keeps_latest_success_per_cluster(tmp_path):
+    import asyncio
+    import httpx
+    from app.database import get_session
+    from app.dependencies import get_current_user, get_current_user_optional
+    from app.main import app
+    from app.models import User
+
+    test_engine = create_engine(
+        f"sqlite:///{(tmp_path / 'purge-hist.db').as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(test_engine)
+
+    with Session(test_engine) as session:
+        c1 = Cluster(name="c1", api_url="https://c1:6443", token="t1")
+        c2 = Cluster(name="c2", api_url="https://c2:6443", token="t2")
+        session.add(c1)
+        session.add(c2)
+        session.commit()
+        session.refresh(c1)
+        session.refresh(c2)
+
+        # c1: 2 old Success + 1 latest Success + 1 Failed
+        s1_old = ClusterSnapshot(cluster_id=c1.id, status="Success", data_json="{}")
+        s1_old2 = ClusterSnapshot(cluster_id=c1.id, status="Success", data_json="{}")
+        s1_latest = ClusterSnapshot(cluster_id=c1.id, status="Success", data_json='{"nodes":[]}')
+        s1_fail = ClusterSnapshot(cluster_id=c1.id, status="Failed", data_json="{}")
+        # c2: 1 Success
+        s2_latest = ClusterSnapshot(cluster_id=c2.id, status="Success", data_json='{"nodes":[]}')
+        session.add_all([s1_old, s1_old2, s1_latest, s1_fail, s2_latest])
+        session.commit()
+        kept_ids = {s1_latest.id, s2_latest.id}
+
+    def override_session():
+        with Session(test_engine) as session:
+            yield session
+
+    admin = User(username="admin", role="admin")
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_user] = lambda: admin
+    app.dependency_overrides[get_current_user_optional] = lambda: admin
+
+    async def post_purge():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.post("/api/admin/clusters/snapshots/purge-historical")
+
+    try:
+        resp = asyncio.run(post_purge())
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["deleted"] == 3
+        assert body["kept"] == 2
+
+        with Session(test_engine) as session:
+            remaining = {s.id for s in session.exec(select(ClusterSnapshot)).all()}
+            assert remaining == kept_ids
+    finally:
+        app.dependency_overrides.clear()
+

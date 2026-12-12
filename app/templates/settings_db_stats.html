@@ -60,6 +60,7 @@
                     style="font-size:0.75rem; color:var(--text-secondary); text-transform:uppercase; letter-spacing:1px; margin-bottom:0.5rem;">
                     Total Snapshots</div>
                 <div id="db-snapshots" style="font-size:2rem; font-weight:800;">-</div>
+                <div id="db-snapshots-sub" style="font-size:0.72rem; color:var(--text-secondary); margin-top:0.25rem;">-</div>
             </div>
             <div
                 style="background:var(--bg-secondary); padding:1rem; border-radius:8px; border:1px solid var(--border-color); text-align:center;">
@@ -144,8 +145,46 @@
     </div>
 </div>
 
+<!-- Stored Snapshots (Legacy / Historical) -->
+<div class="card fade-in" style="max-width: 900px; margin-top: 1.25rem;">
+    <div style="padding:0.9rem 1.15rem; border-bottom:1px solid var(--border-color); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.75rem;">
+        <div style="display:flex; align-items:center; gap:0.65rem;">
+            <i class="fas fa-history" style="color:var(--accent-color);"></i>
+            <h4 style="margin:0;">Stored Snapshot Runs</h4>
+            <span id="snap-runs-summary" style="font-size:0.78rem; color:var(--text-secondary);"></span>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+            <button type="button" id="btn-purge-historical" class="btn btn-secondary btn-sm" style="color:#fca5a5; border-color:rgba(239,68,68,0.35);" onclick="purgeHistoricalSnapshots()">
+                <i class="fas fa-trash-alt"></i> Delete All Historical Snapshots
+            </button>
+        </div>
+    </div>
+    <div class="table-container">
+        <table class="data-table" style="margin:0;">
+            <thead>
+                <tr>
+                    <th>Run Timestamp (UTC)</th>
+                    <th>Clusters</th>
+                    <th>Status</th>
+                    <th style="width:110px; text-align:right;">Action</th>
+                </tr>
+            </thead>
+            <tbody id="legacy-snapshots-body">
+                <tr><td colspan="4" style="text-align:center; padding:1.5rem; opacity:0.7;"><i class="fas fa-circle-notch fa-spin"></i> Loading snapshots...</td></tr>
+            </tbody>
+        </table>
+    </div>
+    <div id="legacy-snapshots-pager" style="display:flex; justify-content:space-between; align-items:center; padding:0.6rem 1rem; border-top:1px solid var(--border-color); font-size:0.78rem; color:var(--text-secondary);"></div>
+</div>
+
 <script>
-    document.addEventListener('DOMContentLoaded', loadDbStats);
+    let snapPageOffset = 0;
+    const snapPageLimit = 20;
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadDbStats();
+        loadLegacySnapshots(0);
+    });
 
     async function vacuumDb() {
         const btn = document.getElementById('vacuum-btn');
@@ -202,6 +241,10 @@
 
                 sizeEl.innerText = toGB(data.file_size_mb) + ' GB';
                 snapEl.innerText = data.snapshot_count;
+                const snapSubEl = document.getElementById('db-snapshots-sub');
+                if (snapSubEl && data.full_snapshot_count !== undefined) {
+                    snapSubEl.innerText = `${data.full_snapshot_count} latest · ${data.historical_snapshot_count} historical`;
+                }
                 avgEl.innerText = data.avg_snapshot_size_mb + ' MB';
                 freeEl.innerText = toGB(data.free_space_mb) + ' GB';
                 pathEl.innerText = data.db_filename;
@@ -246,6 +289,112 @@
         } catch (e) {
             sizeEl.innerText = 'Error';
             console.error(e);
+        }
+    }
+
+    async function loadLegacySnapshots(offset = 0) {
+        snapPageOffset = Math.max(0, offset);
+        const tbody = document.getElementById('legacy-snapshots-body');
+        const pager = document.getElementById('legacy-snapshots-pager');
+        const summary = document.getElementById('snap-runs-summary');
+        if (!tbody) return;
+
+        try {
+            const res = await fetch(`/api/admin/clusters/snapshots?limit=${snapPageLimit}&offset=${snapPageOffset}`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            const groups = data.groups || [];
+            const totalRuns = data.total_runs || 0;
+            const totalSnaps = data.total_snapshots || 0;
+            if (summary) summary.innerText = `(${totalRuns} runs · ${totalSnaps} rows)`;
+
+            if (!groups.length) {
+                tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:1.5rem; opacity:0.65;">No snapshot runs found.</td></tr>';
+                if (pager) pager.innerHTML = '';
+                return;
+            }
+
+            tbody.innerHTML = groups.map((g, idx) => {
+                const isLatestRun = (snapPageOffset === 0 && idx === 0);
+                const snaps = g.snapshots || [];
+                const okCount = snaps.filter(s => s.status === 'Success').length;
+                const partialCount = snaps.filter(s => s.status === 'Partial').length;
+                const failCount = snaps.filter(s => s.status === 'Failed').length;
+                const badges = [
+                    okCount ? `<span class="badge badge-green" style="font-size:0.7rem;">${okCount} OK</span>` : '',
+                    partialCount ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; font-size:0.7rem;">${partialCount} Partial</span>` : '',
+                    failCount ? `<span class="badge" style="background:rgba(239,68,68,0.18); color:#fca5a5; font-size:0.7rem;">${failCount} Failed</span>` : ''
+                ].filter(Boolean).join(' ');
+                const latestBadge = isLatestRun ? ' <span class="badge badge-blue" style="font-size:0.65rem; margin-left:4px;">Latest</span>' : '';
+                const ts = g.timestamp || '';
+                const safeTs = ts.replace(/'/g, "\\'");
+                return `
+                    <tr>
+                        <td style="font-family:monospace; font-size:0.82rem;">${ts}${latestBadge}</td>
+                        <td style="font-family:monospace;">${snaps.length}</td>
+                        <td>${badges || '-'}</td>
+                        <td style="text-align:right;">
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.2rem 0.5rem; font-size:0.72rem; color:#fca5a5;" onclick="deleteSnapshotRun('${safeTs}')">
+                                <i class="fas fa-trash"></i> Delete
+                            </button>
+                        </td>
+                    </tr>`;
+            }).join('');
+
+            if (pager) {
+                const from = snapPageOffset + 1;
+                const to = Math.min(totalRuns, snapPageOffset + groups.length);
+                const hasPrev = snapPageOffset > 0;
+                const hasNext = snapPageOffset + snapPageLimit < totalRuns;
+                pager.innerHTML = `
+                    <span>Showing ${from}–${to} of ${totalRuns} runs</span>
+                    <div style="display:flex; gap:0.4rem;">
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.18rem 0.5rem; font-size:0.72rem;" onclick="loadLegacySnapshots(${snapPageOffset - snapPageLimit})" ${hasPrev ? '' : 'disabled'}>Prev</button>
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.18rem 0.5rem; font-size:0.72rem;" onclick="loadLegacySnapshots(${snapPageOffset + snapPageLimit})" ${hasNext ? '' : 'disabled'}>Next</button>
+                    </div>`;
+            }
+        } catch (err) {
+            tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:1.25rem; color:var(--danger-color);">Failed to load snapshots: ${err.message}</td></tr>`;
+        }
+    }
+
+    async function deleteSnapshotRun(timestamp) {
+        if (!confirm(`Delete all snapshots from run ${timestamp}?`)) return;
+        try {
+            const res = await fetch('/api/admin/clusters/snapshots/bulk-delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ timestamps: [timestamp] })
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.detail || `HTTP ${res.status}`);
+            }
+            await loadDbStats();
+            await loadLegacySnapshots(snapPageOffset);
+        } catch (err) {
+            alert('Failed to delete snapshot run: ' + err.message);
+        }
+    }
+
+    async function purgeHistoricalSnapshots() {
+        if (!confirm('Delete ALL historical/legacy snapshots while keeping each cluster\'s latest successful snapshot?\n\nTip: Click "Optimize Database" afterward to reclaim disk space.')) return;
+        const btn = document.getElementById('btn-purge-historical');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await fetch('/api/admin/clusters/snapshots/purge-historical', { method: 'POST' });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.detail || `HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            alert(`Deleted ${data.deleted} historical snapshot(s). Kept ${data.kept} latest cluster snapshot(s).`);
+            await loadDbStats();
+            await loadLegacySnapshots(0);
+        } catch (err) {
+            alert('Failed to purge historical snapshots: ' + err.message);
+        } finally {
+            if (btn) btn.disabled = false;
         }
     }
 </script>

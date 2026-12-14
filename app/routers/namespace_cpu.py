@@ -947,6 +947,7 @@ def start_namespace_cpu_report_run(
     if payload.fields:
         _save_user_field_prefs(session, user, selected_fields, payload.field_order)
 
+    from app.services.reporting import format_requested_by
     now = utc_now()
     run = ReportRun(
         template_id=None,
@@ -958,7 +959,7 @@ def start_namespace_cpu_report_run(
             "fields": selected_fields,
         }),
         cluster_ids_json=json.dumps(cluster_ids),
-        requested_by=(user.display_name or user.username).strip(),
+        requested_by=format_requested_by(user),
         status="QUEUED",
         created_at=now,
         expires_at=now + timedelta(days=30),
@@ -1024,13 +1025,14 @@ def record_namespace_cpu_run(
         actual_row_count = int(session.exec(stmt).one() or 0)
     except Exception:
         pass
+    from app.services.reporting import format_requested_by
     run = ReportRun(
         template_id=None,
         template_name=f"Namespace Average vCPU by Hour ({payload.start} to {payload.end})",
         report_type="namespace_cpu",
         config_json=json.dumps({"start": payload.start, "end": payload.end, "fields": selected_fields}),
         cluster_ids_json=json.dumps(payload.cluster_ids),
-        requested_by=(user.display_name or user.username).strip(),
+        requested_by=format_requested_by(user),
         status=status,
         created_at=now,
         started_at=now,

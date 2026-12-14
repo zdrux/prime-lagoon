@@ -17,6 +17,14 @@ from app.services.ocp import fetch_resources, get_val, parse_cpu, parse_memory_t
 
 logger = logging.getLogger(__name__)
 REPORT_RETENTION_DAYS = 30
+
+
+def format_requested_by(user: Any) -> str:
+    username = (getattr(user, "username", None) or "").strip()
+    display_name = (getattr(user, "display_name", None) or "").strip()
+    if display_name and username and display_name.lower() != username.lower():
+        return f"{display_name} ({username})"
+    return display_name or username
 MAX_RECENT_REPORT_RUNS = 20
 _report_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ocp-report")
 _run_progress: Dict[int, Dict[str, Any]] = {}

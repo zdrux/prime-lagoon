@@ -17,6 +17,7 @@ from app.services.reporting import (
     CLUSTER_NODES_REPORT_COLUMNS,
     SUPPORTED_REPORT_TYPES,
     cleanup_expired_report_runs,
+    format_requested_by,
     get_run_progress,
     start_report_run,
     validate_rbac_report_config,
@@ -60,13 +61,30 @@ def _template_dict(template: ReportTemplate) -> Dict[str, Any]:
     }
 
 
-def _run_dict(run: ReportRun, include_config: bool = False) -> Dict[str, Any]:
+def _build_user_label_lookup(session: Session) -> Dict[str, str]:
+    lookup: Dict[str, str] = {}
+    for u in session.exec(select(User)).all():
+        label = format_requested_by(u)
+        if u.username:
+            lookup[u.username.strip().lower()] = label
+        if u.display_name:
+            lookup[u.display_name.strip().lower()] = label
+    return lookup
+
+
+def _run_dict(
+    run: ReportRun,
+    include_config: bool = False,
+    user_lookup: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    raw_requester = (run.requested_by or "").strip()
+    requested_by = user_lookup.get(raw_requester.lower(), raw_requester) if user_lookup else raw_requester
     result = {
         "id": run.id,
         "template_id": run.template_id,
         "template_name": run.template_name,
         "report_type": run.report_type,
-        "requested_by": run.requested_by,
+        "requested_by": requested_by,
         "status": run.status,
         "created_at": run.created_at,
         "started_at": run.started_at,
@@ -218,7 +236,8 @@ def list_report_runs(
     _require_reports(user, session)
     cleanup_expired_report_runs(session)
     runs = session.exec(select(ReportRun).order_by(ReportRun.created_at.desc()).limit(limit)).all()
-    return [_run_dict(run) for run in runs]
+    user_lookup = _build_user_label_lookup(session)
+    return [_run_dict(run, user_lookup=user_lookup) for run in runs]
 
 
 @router.post("/runs")
@@ -257,7 +276,7 @@ def create_report_run(
         report_type=report_type,
         config_json=json.dumps(config),
         cluster_ids_json=json.dumps(cluster_ids),
-        requested_by=user.username,
+        requested_by=format_requested_by(user),
         summary_json=json.dumps({
             "cluster_count": len(cluster_ids),
             "completed_clusters": 0,
@@ -292,7 +311,8 @@ def get_report_run(
     run = session.get(ReportRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Report run not found")
-    result = _run_dict(run, include_config=True)
+    user_lookup = _build_user_label_lookup(session)
+    result = _run_dict(run, include_config=True, user_lookup=user_lookup)
     cluster_runs = session.exec(
         select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.cluster_name)
     ).all()

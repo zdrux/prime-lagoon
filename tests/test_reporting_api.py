@@ -484,7 +484,11 @@ def test_cluster_nodes_report_includes_all_nodes_and_respects_selection(tmp_path
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[get_current_user] = lambda: User(username="report-operator", role="operator")
+    app.dependency_overrides[get_current_user] = lambda: User(
+        username="druciare",
+        display_name="Druciarek, Michael",
+        role="operator",
+    )
     monkeypatch.setattr(reporting_service, "engine", engine)
     monkeypatch.setattr(reporting, "start_report_run", reporting_service.execute_report_run)
 
@@ -515,6 +519,7 @@ def test_cluster_nodes_report_includes_all_nodes_and_respects_selection(tmp_path
         assert run_detail.status_code == 200
         assert run_detail.json()["status"] == "COMPLETED"
         assert run_detail.json()["template_name"] == "Cluster nodes report"
+        assert run_detail.json()["requested_by"] == "Druciarek, Michael (druciare)"
         assert run_detail.json()["config"]["columns"] == selected_cols
 
         results = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results"))

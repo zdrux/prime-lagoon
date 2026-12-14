@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OCP Inventory — UI/UX Redesign Mockup</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ================================================================
+         FLAT, SCANNABLE LEFT NAVIGATION RAIL (Zero nested accordions!)
+         ================================================================ -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <a href="#dashboard" class="brand-link" onclick="navigate('dashboard'); return false;">
+          <span class="brand-icon"><i class="fas fa-cubes"></i></span>
+          <span class="brand-text">OCP Inventory</span>
+        </a>
+        <button class="btn-icon" title="Collapse sidebar" onclick="toggleSidebar()">
+          <i class="fas fa-angles-left" id="sidebar-collapse-icon"></i>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Main navigation">
+        <div class="nav-section">
+          <div class="nav-section-label">Fleet</div>
+          <button class="nav-item active" data-nav="dashboard" onclick="navigate('dashboard')">
+            <i class="fas fa-th-large"></i>
+            <span class="nav-label">All Clusters</span>
+            <span class="nav-badge tabular" id="nav-cluster-count">16</span>
+          </button>
+          <button class="nav-item" data-nav="cluster" onclick="openCluster(6)">
+            <i class="fas fa-server"></i>
+            <span class="nav-label">Cluster Explorer</span>
+          </button>
+          <button class="nav-item" data-nav="operators" onclick="navigate('operators')">
+            <i class="fas fa-boxes-stacked"></i>
+            <span class="nav-label">Cluster Operators</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-section-label">Analytics</div>
+          <button class="nav-item" data-nav="license" onclick="navigate('license')">
+            <i class="fas fa-chart-line"></i>
+            <span class="nav-label">License Analytics</span>
+          </button>
+          <button class="nav-item" data-nav="storage" onclick="navigate('storage')">
+            <i class="fas fa-hard-drive"></i>
+            <span class="nav-label">Storage Analytics</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-section-label">Governance</div>
+          <button class="nav-item" data-nav="compliance" onclick="navigate('compliance')">
+            <i class="fas fa-shield-halved"></i>
+            <span class="nav-label">Compliance</span>
+          </button>
+          <button class="nav-item" data-nav="reports" onclick="navigate('reports')">
+            <i class="fas fa-file-lines"></i>
+            <span class="nav-label">Reports</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-section-label">System</div>
+          <button class="nav-item" data-nav="config" onclick="navigate('config')">
+            <i class="fas fa-sliders"></i>
+            <span class="nav-label">Cluster Config</span>
+          </button>
+          <button class="nav-item" data-nav="settings" onclick="navigate('settings')">
+            <i class="fas fa-gear"></i>
+            <span class="nav-label">App Settings</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Pinned User Profile Footer -->
+      <div class="sidebar-footer">
+        <div class="user-avatar">D</div>
+        <div class="user-meta" onclick="toggleMockRole()" style="cursor:pointer;" title="Click to toggle Admin / Operator preview">
+          <div class="user-name">druciare</div>
+          <div class="user-role" id="mock-role-label"><span class="status-dot"></span> Administrator</div>
+        </div>
+        <button class="btn-icon" title="Switch Admin / Operator preview" onclick="toggleMockRole()">
+          <i class="fas fa-user-shield"></i>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ================================================================
+         MAIN CONTENT AREA WITH PERSISTENT GLOBAL TOP BAR
+         ================================================================ -->
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="breadcrumbs" id="breadcrumbs">
+            <span>Fleet</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-current">All Clusters</span>
+          </div>
+        </div>
+
+        <!-- Global Universal Search (Ctrl+K) -->
+        <button class="quick-jump-trigger" onclick="openCmdPalette()" title="Search MAPIDs, clusters, nodes, projects, or pages">
+          <i class="fas fa-magnifying-glass"></i>
+          <span>Search MAPID, cluster, node, project...</span>
+          <span class="kbd">Ctrl K</span>
+        </button>
+
+        <div class="topbar-right">
+          <button class="btn btn-ghost btn-sm" onclick="openDesignGuideModal()" title="View UI/UX Redesign Guide">
+            <i class="fas fa-palette"></i> Design System
+          </button>
+        </div>
+      </header>
+
+      <!-- Dynamic Screen Canvas -->
+      <main class="page-canvas">
+        <div class="page-container" id="app-view"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       COMMAND PALETTE MODAL (Ctrl+K Quick Cluster & Page Switcher)
+       ================================================================ -->
+  <div class="modal-backdrop" id="cmd-modal" onclick="if(event.target===this) closeCmdPalette()">
+    <div class="cmd-dialog">
+      <div class="cmd-input-wrap">
+        <i class="fas fa-magnifying-glass" style="color:var(--text-muted);"></i>
+        <input type="text" id="cmd-input" placeholder="Try typing '4021', 'payments', 'worker', or 'CMSP'..." oninput="renderCmdResults()" />
+        <span class="kbd">ESC</span>
+      </div>
+      <div class="cmd-scope-bar" id="cmd-scope-bar"></div>
+      <div class="cmd-results" id="cmd-results"></div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       GENERIC DETAIL / TRENDS / DESIGN SYSTEM MODAL
+       ================================================================ -->
+  <div class="modal-backdrop" id="detail-modal" onclick="if(event.target===this) closeModal()">
+    <div class="modal-dialog" id="detail-modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-title">Details</h3>
+        <button class="btn-icon" onclick="closeModal()" aria-label="Close"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast">
+    <i class="fas fa-circle-check" style="color:var(--success);"></i>
+    <span id="toast-msg"></span>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

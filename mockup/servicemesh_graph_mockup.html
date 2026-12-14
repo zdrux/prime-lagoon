@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Service Mesh Canvas Mockup — Native SVG vs Cytoscape.js</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --border: #334155;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --sky: #38bdf8;
+    --green: #22c55e;
+    --purple: #a855f7;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: Inter, system-ui, -apple-system, Segoe UI, sans-serif;
+    background: var(--bg); color: var(--text); padding: 1.25rem 1.5rem;
+  }
+  .header {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;
+    margin-bottom: 1rem;
+  }
+  .title { margin: 0; font-size: 1.25rem; }
+  .subtitle { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.85rem; }
+  .tab-bar {
+    display: flex; gap: 0.5rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem;
+  }
+  .tab-btn {
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    color: var(--muted); padding: 0.6rem 1rem; font-size: 0.86rem; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 0.45rem;
+  }
+  .tab-btn.active { color: var(--sky); border-bottom-color: var(--sky); }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; margin-bottom: 1rem;
+  }
+  .toolbar {
+    padding: 0.65rem 1rem; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;
+    background: rgba(15, 23, 42, 0.5);
+  }
+  .btn {
+    background: #273549; color: var(--text); border: 1px solid var(--border);
+    padding: 0.32rem 0.7rem; border-radius: 6px; font-size: 0.78rem; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 0.35rem;
+  }
+  .btn:hover { background: #334155; }
+  .btn.active { background: rgba(56, 189, 248, 0.16); border-color: var(--sky); color: var(--sky); }
+  .legend { display: flex; gap: 0.9rem; font-size: 0.75rem; color: var(--muted); flex-wrap: wrap; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+  .canvas-wrap {
+    position: relative; height: 560px; width: 100%; overflow: hidden;
+    background: radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+  .inspector {
+    position: absolute; right: 14px; bottom: 14px; width: 310px;
+    background: rgba(15, 23, 42, 0.94); border: 1px solid var(--border);
+    border-radius: 8px; padding: 0.75rem 0.9rem; font-size: 0.78rem;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.45); display: none;
+  }
+  .inspector h4 { margin: 0 0 0.4rem; font-size: 0.86rem; color: var(--sky); }
+  .inspector .kv { display: grid; grid-template-columns: 78px 1fr; gap: 0.25rem 0.5rem; }
+  .inspector .k { color: var(--muted); }
+  .inspector code { font-family: Consolas, monospace; word-break: break-all; }
+
+  /* SVG node styling */
+  .svg-node { cursor: pointer; transition: opacity 0.15s ease; }
+  .svg-edge { fill: none; transition: opacity 0.15s ease, stroke-width 0.15s ease; }
+  .dimmed { opacity: 0.16 !important; }
+  .highlighted { opacity: 1 !important; }
+  .svg-edge.highlighted { stroke-width: 2.8 !important; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="title"><i class="fas fa-diagram-project" style="color:var(--sky); margin-right:8px;"></i>Service Mesh Canvas Comparison — <code>fxmp-sit</code> (ossm3-dev)</h1>
+      <p class="subtitle">Compare <strong>Option 1 (Native Interactive SVG)</strong> vs <strong>Option 2 (Cytoscape.js Draggable Canvas)</strong> using your real <code>fxmp-sit</code> topology. Hover any node to trace its path; click to inspect; scroll/drag to pan &amp; zoom.</p>
+    </div>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--sky)"></span>Host</span>
+      <span><span class="dot" style="background:#818cf8"></span>Gateway</span>
+      <span><span class="dot" style="background:var(--purple)"></span>VirtualService</span>
+      <span><span class="dot" style="background:var(--green)"></span>Backend Service</span>
+      <span><span class="dot" style="background:var(--amber)"></span>External Egress (SE)</span>
+    </div>
+  </div>
+
+  <div class="tab-bar">
+    <button class="tab-btn active" onclick="showTab('svg', this)"><i class="fas fa-bezier-curve"></i> Option 1: Native SVG Flow Canvas (Zero Dependencies)</button>
+    <button class="tab-btn" onclick="showTab('cy', this)"><i class="fas fa-circle-nodes"></i> Option 2: Cytoscape.js Draggable Graph</button>
+  </div>
+
+  <!-- OPTION 1: NATIVE SVG -->
+  <div id="panel-svg" class="card">
+    <div class="toolbar">
+      <div style="font-size:0.8rem; color:var(--muted);">
+        <strong style="color:var(--text);">Layered Left-to-Right DAG:</strong> Hosts → Gateways → VirtualServices → Backend Services → External Egress
+      </div>
+      <div style="display:flex; gap:0.4rem;">
+        <button class="btn" onclick="svgZoom(1.15)"><i class="fas fa-magnifying-glass-plus"></i></button>
+        <button class="btn" onclick="svgZoom(0.85)"><i class="fas fa-magnifying-glass-minus"></i></button>
+        <button class="btn" onclick="svgReset()"><i class="fas fa-expand"></i> Fit</button>
+      </div>
+    </div>
+    <div class="canvas-wrap" id="svg-wrap">
+      <svg id="mesh-svg" width="100%" height="100%"></svg>
+      <div class="inspector" id="svg-inspector"></div>
+    </div>
+  </div>
+
+  <!-- OPTION 2: CYTOSCAPE -->
+  <div id="panel-cy" class="card" style="display:none;">
+    <div class="toolbar">
+      <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+        <span style="font-size:0.8rem; color:var(--muted);">Layout:</span>
+        <button class="btn active cy-layout-btn" onclick="setCyLayout('breadthfirst', this)">Hierarchical</button>
+        <button class="btn cy-layout-btn" onclick="setCyLayout('cose', this)">Force-Directed</button>
+        <button class="btn cy-layout-btn" onclick="setCyLayout('circle', this)">Circle</button>
+      </div>
+      <div style="display:flex; gap:0.4rem;">
+        <button class="btn" onclick="cy && cy.fit(null, 30)"><i class="fas fa-expand"></i> Fit</button>
+      </div>
+    </div>
+    <div class="canvas-wrap">
+      <div id="cy-canvas" style="width:100%; height:100%;"></div>
+      <div class="inspector" id="cy-inspector"></div>
+    </div>
+  </div>
+
+<script>
+// Sample data modeled directly on your fxmp-sit namespace
+const TOPO = {
+  nodes: [
+    // Col 0: Hosts
+    { id: 'h1', col: 0, type: 'host', label: 'fxmp-sit-sit1-gateway.apps...', full: 'fxmp-sit-sit1-gateway.apps.devocp4cmspc.azcanc.cloud.cibc.com', meta: { Port: '443/HTTPS', Namespace: 'fxmp-sit' } },
+    // Col 1: Gateways
+    { id: 'g1', col: 1, type: 'gateway', label: 'fxmp-sit-sit1-gateway', full: 'fxmp-sit-sit1-gateway', meta: { Selector: 'istio=ingressgateway', Status: 'Bound (3 VS)' } },
+    // Col 2: VirtualServices
+    { id: 'v1', col: 2, type: 'vs', label: 'fxmp-sit-sit1-pays-cpdm-vs', full: 'fxmp-sit-sit1-pays-cpdm-virtualservice', meta: { Rules: '4 HTTP routes', Gateway: 'fxmp-sit-sit1-gateway' } },
+    { id: 'v2', col: 2, type: 'vs', label: 'fxmp-sit-sit1-riskms-vs', full: 'fxmp-sit-sit1-riskms-virtualservice', meta: { Rules: '1 HTTP route', Gateway: 'fxmp-sit-sit1-gateway' } },
+    { id: 'v3', col: 2, type: 'vs', label: 'fxmp-sit-sit1-virtualservice', full: 'fxmp-sit-sit1-virtualservice', meta: { Rules: '4 HTTP routes', Gateway: 'fxmp-sit-sit1-gateway' } },
+    // Col 3: Backend Services
+    { id: 's1', col: 3, type: 'service', label: 'pays-cpdm-sit1 :8009', full: 'pays-cpdm-sit1.fxmp-sit.svc.cluster.local:8009', meta: { Namespace: 'fxmp-sit', Protocol: 'HTTP / mTLS' } },
+    { id: 's2', col: 3, type: 'service', label: 'riskms-sit1 :8009', full: 'riskms-sit1.fxmp-sit.svc.cluster.local:8009', meta: { Namespace: 'fxmp-sit', Protocol: 'HTTP / mTLS' } },
+    { id: 's3', col: 3, type: 'service', label: 'dummyaxisms-sit1 :8020', full: 'dummyaxisms-sit1.fxmp-sit.svc.cluster.local:8020', meta: { Namespace: 'fxmp-sit', Protocol: 'HTTP / mTLS' } },
+    { id: 's4', col: 3, type: 'service', label: 'bookingms-sit1 :8020', full: 'bookingms-sit1.fxmp-sit.svc.cluster.local:8020', meta: { Namespace: 'fxmp-sit', Protocol: 'HTTP / mTLS' } },
+    { id: 's5', col: 3, type: 'service', label: 'amlms-sit1 :8009', full: 'amlms-sit1.fxmp-sit.svc.cluster.local:8009', meta: { Namespace: 'fxmp-sit', Protocol: 'HTTP / mTLS' } },
+    // Col 4: External Egress (ServiceEntries)
+    { id: 'e1', col: 4, type: 'egress', label: '*.vault.azure.net :443', full: 'dev01-service-entry-common-hosts', meta: { Location: 'MESH_EXTERNAL', Ports: '443/HTTPS, 9200/HTTPS' } },
+    { id: 'e2', col: 4, type: 'egress', label: 'smtprelay.cibcpte.com :25', full: 'dev01-service-entry-fx-alerts', meta: { Location: 'MESH_EXTERNAL', Ports: '25/TCP' } },
+    { id: 'e3', col: 4, type: 'egress', label: '*.blob.core.windows.net :443', full: 'dev01-service-entry-fx-bank-query', meta: { Location: 'MESH_EXTERNAL', Ports: '443/HTTPS' } },
+    { id: 'e4', col: 4, type: 'egress', label: 'asgcore.inst1.dev :11812', full: 'dev01-service-entry-fx-capabilities', meta: { Location: 'MESH_EXTERNAL', Ports: '11812/HTTP' } },
+  ],
+  edges: [
+    { from: 'h1', to: 'g1', label: '443/HTTPS' },
+    { from: 'g1', to: 'v1' },
+    { from: 'g1', to: 'v2' },
+    { from: 'g1', to: 'v3' },
+    { from: 'v1', to: 's1', label: '4 routes' },
+    { from: 'v2', to: 's2', label: '/*' },
+    { from: 'v3', to: 's3', label: '/*' },
+    { from: 'v3', to: 's4', label: '2 routes' },
+    { from: 'v3', to: 's5', label: '/*' },
+    // Egress examples
+    { from: 's1', to: 'e1', dashed: true },
+    { from: 's2', to: 'e2', dashed: true },
+    { from: 's4', to: 'e3', dashed: true },
+    { from: 's5', to: 'e4', dashed: true },
+  ]
+};
+
+const COLORS = {
+  host: { stroke: '#38bdf8', fill: 'rgba(56,189,248,0.12)', tag: 'HOST' },
+  gateway: { stroke: '#818cf8', fill: 'rgba(129,140,248,0.14)', tag: 'GATEWAY' },
+  vs: { stroke: '#a855f7', fill: 'rgba(168,85,247,0.14)', tag: 'VIRTUALSERVICE' },
+  service: { stroke: '#22c55e', fill: 'rgba(34,197,94,0.12)', tag: 'SERVICE' },
+  egress: { stroke: '#f59e0b', fill: 'rgba(245,158,11,0.12)', tag: 'EGRESS (SE)' },
+};
+
+/* ================= OPTION 1: NATIVE SVG ================= */
+let svgState = { scale: 1, x: 20, y: 20, dragging: false, sx: 0, sy: 0 };
+function renderSvgGraph() {
+  const svg = document.getElementById('mesh-svg');
+  const colX = [30, 290, 540, 810, 1080];
+  const nodeW = 215, nodeH = 48;
+  const cols = [[], [], [], [], []];
+  TOPO.nodes.forEach(n => cols[n.col].push(n));
+
+  const pos = {};
+  cols.forEach((list, ci) => {
+    const totalH = list.length * (nodeH + 26);
+    const startY = Math.max(46, (500 - totalH) / 2);
+    list.forEach((n, i) => {
+      pos[n.id] = { x: colX[ci], y: startY + i * (nodeH + 26) };
+    });
+  });
+
+  const colHeaders = ['HOSTS', 'GATEWAYS', 'VIRTUALSERVICES', 'BACKEND SERVICES', 'EXTERNAL EGRESS'];
+  const headerSvg = colHeaders.map((h, i) =>
+    `<text x="${colX[i] + nodeW/2}" y="22" text-anchor="middle" fill="#64748b" font-size="11" font-weight="700" letter-spacing="0.08em">${h}</text>`
+  ).join('');
+
+  const edgesSvg = TOPO.edges.map((e, idx) => {
+    const a = pos[e.from], b = pos[e.to];
+    const x1 = a.x + nodeW, y1 = a.y + nodeH / 2;
+    const x2 = b.x, y2 = b.y + nodeH / 2;
+    const dx = (x2 - x1) * 0.5;
+    const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    const stroke = e.dashed ? '#f59e0b' : '#475569';
+    return `<path class="svg-edge" data-from="${e.from}" data-to="${e.to}" d="${d}" stroke="${stroke}" stroke-width="1.8" ${e.dashed ? 'stroke-dasharray="5 4"' : ''} />`;
+  }).join('');
+
+  const nodesSvg = TOPO.nodes.map(n => {
+    const p = pos[n.id];
+    const c = COLORS[n.type];
+    return `
+      <g class="svg-node" data-id="${n.id}" transform="translate(${p.x}, ${p.y})">
+        <rect width="${nodeW}" height="${nodeH}" rx="8" fill="#1e293b" stroke="${c.stroke}" stroke-width="1.5" />
+        <rect width="5" height="${nodeH}" rx="2" fill="${c.stroke}" />
+        <text x="14" y="17" fill="${c.stroke}" font-size="9.5" font-weight="700" letter-spacing="0.06em">${c.tag}</text>
+        <text x="14" y="34" fill="#f8fafc" font-size="12" font-weight="600">${n.label}</text>
+      </g>`;
+  }).join('');
+
+  svg.innerHTML = `<g id="svg-viewport" transform="translate(${svgState.x}, ${svgState.y}) scale(${svgState.scale})">${headerSvg}${edgesSvg}${nodesSvg}</g>`;
+
+  // Hover path tracing + click inspect
+  svg.querySelectorAll('.svg-node').forEach(g => {
+    const id = g.dataset.id;
+    g.addEventListener('mouseenter', () => highlightSvgPath(id));
+    g.addEventListener('mouseleave', clearSvgHighlight);
+    g.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const node = TOPO.nodes.find(n => n.id === id);
+      showInspector('svg-inspector', node);
+    });
+  });
+
+  // Pan & Zoom
+  const wrap = document.getElementById('svg-wrap');
+  wrap.onwheel = (e) => {
+    e.preventDefault();
+    svgZoom(e.deltaY < 0 ? 1.1 : 0.9);
+  };
+  wrap.onmousedown = (e) => {
+    if (e.target.closest('.svg-node') || e.target.closest('.inspector')) return;
+    svgState.dragging = true; svgState.sx = e.clientX - svgState.x; svgState.sy = e.clientY - svgState.y;
+    document.getElementById('svg-inspector').style.display = 'none';
+  };
+  window.addEventListener('mousemove', (e) => {
+    if (!svgState.dragging) return;
+    svgState.x = e.clientX - svgState.sx; svgState.y = e.clientY - svgState.sy;
+    applySvgTransform();
+  });
+  window.addEventListener('mouseup', () => svgState.dragging = false);
+}
+
+function getConnectedSet(startId) {
+  const visited = new Set([startId]);
+  // Traverse forward & backward
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const e of TOPO.edges) {
+      if (visited.has(e.from) && !visited.has(e.to)) { visited.add(e.to); changed = true; }
+    }
+  }
+  const back = new Set([startId]);
+  changed = true;
+  while (changed) {
+    changed = false;
+    for (const e of TOPO.edges) {
+      if (back.has(e.to) && !back.has(e.from)) { back.add(e.from); changed = true; }
+    }
+  }
+  back.forEach(x => visited.add(x));
+  return visited;
+}
+
+function highlightSvgPath(id) {
+  const connected = getConnectedSet(id);
+  document.querySelectorAll('#mesh-svg .svg-node').forEach(el => {
+    el.classList.toggle('highlighted', connected.has(el.dataset.id));
+    el.classList.toggle('dimmed', !connected.has(el.dataset.id));
+  });
+  document.querySelectorAll('#mesh-svg .svg-edge').forEach(el => {
+    const active = connected.has(el.dataset.from) && connected.has(el.dataset.to);
+    el.classList.toggle('highlighted', active);
+    el.classList.toggle('dimmed', !active);
+    if (active) el.setAttribute('stroke', '#38bdf8');
+  });
+}
+
+function clearSvgHighlight() {
+  document.querySelectorAll('#mesh-svg .svg-node, #mesh-svg .svg-edge').forEach(el => {
+    el.classList.remove('highlighted', 'dimmed');
+    if (el.classList.contains('svg-edge')) {
+      el.setAttribute('stroke', el.getAttribute('stroke-dasharray') ? '#f59e0b' : '#475569');
+    }
+  });
+}
+
+function applySvgTransform() {
+  const vp = document.getElementById('svg-viewport');
+  if (vp) vp.setAttribute('transform', `translate(${svgState.x}, ${svgState.y}) scale(${svgState.scale})`);
+}
+function svgZoom(factor) {
+  svgState.scale = Math.max(0.45, Math.min(2.2, svgState.scale * factor));
+  applySvgTransform();
+}
+function svgReset() {
+  const wrap = document.getElementById('svg-wrap');
+  const fitScale = Math.min(1, (wrap.clientWidth - 40) / 1320);
+  svgState = { scale: fitScale, x: 15, y: 15, dragging: false, sx: 0, sy: 0 };
+  applySvgTransform();
+}
+
+function showInspector(elId, node) {
+  const el = document.getElementById(elId);
+  if (!el || !node) return;
+  const rows = Object.entries(node.meta || {}).map(([k, v]) => `<span class="k">${k}</span><span>${v}</span>`).join('');
+  el.innerHTML = `
+    <h4>${COLORS[node.type].tag}</h4>
+    <div style="margin-bottom:0.5rem;"><code>${node.full}</code></div>
+    <div class="kv">${rows}</div>
+  `;
+  el.style.display = 'block';
+}
+
+/* ================= OPTION 2: CYTOSCAPE.JS ================= */
+let cy = null;
+function initCytoscape() {
+  if (cy) { cy.resize(); cy.fit(null, 30); return; }
+  const elements = [
+    ...TOPO.nodes.map(n => ({ data: { id: n.id, label: n.label, type: n.type, nodeRef: n } })),
+    ...TOPO.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, dashed: e.dashed ? 'yes' : 'no' } })),
+  ];
+  cy = cytoscape({
+    container: document.getElementById('cy-canvas'),
+    elements,
+    style: [
+      {
+        selector: 'node',
+        style: {
+          'shape': 'round-rectangle',
+          'width': 190, 'height': 42,
+          'background-color': '#1e293b',
+          'border-width': 2,
+          'border-color': ele => COLORS[ele.data('type')].stroke,
+          'label': 'data(label)',
+          'color': '#f8fafc',
+          'font-size': 11,
+          'font-weight': 600,
+          'text-valign': 'center',
+          'text-halign': 'center',
+        }
+      },
+      {
+        selector: 'edge',
+        style: {
+          'width': 2,
+          'line-color': '#475569',
+          'target-arrow-color': '#475569',
+          'target-arrow-shape': 'triangle',
+          'curve-style': 'bezier',
+        }
+      },
+      {
+        selector: 'edge[dashed = "yes"]',
+        style: { 'line-style': 'dashed', 'line-color': '#f59e0b', 'target-arrow-color': '#f59e0b' }
+      },
+      { selector: '.faded', style: { 'opacity': 0.18 } },
+      { selector: 'edge.hi', style: { 'line-color': '#38bdf8', 'target-arrow-color': '#38bdf8', 'width': 3 } },
+    ],
+    layout: { name: 'breadthfirst', directed: true, padding: 30, spacingFactor: 1.15 }
+  });
+
+  cy.on('mouseover', 'node', (evt) => {
+    const id = evt.target.id();
+    const set = getConnectedSet(id);
+    cy.elements().addClass('faded').removeClass('hi');
+    cy.nodes().filter(n => set.has(n.id())).removeClass('faded');
+    cy.edges().filter(e => set.has(e.source().id()) && set.has(e.target().id())).removeClass('faded').addClass('hi');
+  });
+  cy.on('mouseout', 'node', () => cy.elements().removeClass('faded hi'));
+  cy.on('tap', 'node', (evt) => showInspector('cy-inspector', evt.target.data('nodeRef')));
+  cy.on('tap', (evt) => { if (evt.target === cy) document.getElementById('cy-inspector').style.display = 'none'; });
+}
+
+function setCyLayout(name, btn) {
+  document.querySelectorAll('.cy-layout-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (!cy) return;
+  cy.layout({ name, directed: true, padding: 30, animate: true }).run();
+}
+
+function showTab(tab, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('panel-svg').style.display = tab === 'svg' ? 'block' : 'none';
+  document.getElementById('panel-cy').style.display = tab === 'cy' ? 'block' : 'none';
+  if (tab === 'cy') setTimeout(initCytoscape, 30);
+  else svgReset();
+}
+
+renderSvgGraph();
+svgReset();
+</script>
+</body>
+</html>

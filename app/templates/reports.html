@@ -939,37 +939,6 @@
     }
     async function exportActiveReport(format) {
         if (!activeRunId) return;
-        if (activeRun && activeRun.report_type === 'cluster_nodes') {
-            if (clearToggleWrap) clearToggleWrap.style.display = 'none';
-            table.classList.add('is-dynamic-columns');
-            table.classList.remove('hide-nonmatching-column');
-            const cols = (activeRun.config && Array.isArray(activeRun.config.columns) && activeRun.config.columns.length)
-                ? activeRun.config.columns
-                : CLUSTER_NODES_DEFAULT_COLUMNS;
-            if (colgroup) colgroup.innerHTML = '';
-            if (thead) {
-                thead.innerHTML = `<tr>${cols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr>`;
-            }
-            const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
-            const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
-            resultPage = Math.max(1, Math.min(resultPage, totalPages));
-            if (!rows.length) {
-                body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">${['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : 'No node records found for the selected clusters.'}</td></tr>`;
-                pagination.style.display = 'none';
-                return;
-            }
-            const start = (resultPage - 1) * RESULT_PAGE_SIZE;
-            const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
-            body.innerHTML = pageRows.map(row => `<tr>${cols.map(col => renderClusterNodeCell(row, col)).join('')}</tr>`).join('');
-            pagination.style.display = 'flex';
-            pagination.innerHTML = `
-                <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
-                <span>Page ${resultPage} of ${totalPages}</span>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
-            return;
-        }
-
         if (activeRun && activeRun.report_type === 'namespace_cpu') {
             if (format === 'csv') {
                 window.location.href = `/api/reporting/runs/${activeRunId}/export?format=csv`;

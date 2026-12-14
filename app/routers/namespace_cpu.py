@@ -30,6 +30,7 @@ from app.services.namespace_cpu import (
     retention_start,
 )
 from app.services.page_access import require_page_access, require_page_edit_access
+from app.services.reporting import clear_run_progress, log_worker_future, set_run_progress
 
 router = APIRouter(prefix="/api/reporting/namespace-cpu", tags=["reporting"])
 logger = logging.getLogger(__name__)
@@ -755,122 +756,170 @@ def _count_namespace_cpu_rows(session: Session, start_d: date, end_d: date, clus
 
 
 def _execute_namespace_cpu_run(run_id: int) -> None:
-    with Session(engine) as session:
-        run = session.get(ReportRun, run_id)
-        if not run:
-            return
-        run.status = "RUNNING"
-        run.started_at = utc_now()
-        session.add(run)
-        session.commit()
-
-        try:
-            cfg = json.loads(run.config_json or "{}")
-            start_d = date.fromisoformat(cfg["start"])
-            end_d = date.fromisoformat(cfg["end"])
-            total_days = (end_d - start_d).days + 1
-            query_overrides = get_effective_queries(session)
-            mapid_lookup = load_mapid_lookup(session)
-            cluster_runs = session.exec(
-                select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.id)
-            ).all()
-            completed_clusters = 0
-            failed_clusters = 0
-            total_rows = 0
-
-            for cluster_run in cluster_runs:
-                cluster_run.status = "RUNNING"
-                cluster_run.started_at = utc_now()
-                session.add(cluster_run)
-                session.commit()
-
-                failures = []
-                succeeded_days = 0
-                cluster_rows = []
-                try:
-                    cluster = session.get(Cluster, cluster_run.cluster_id)
-                    if not cluster:
-                        raise ValueError("Cluster no longer exists.")
-                    if not cluster.namespace_cpu_enabled:
-                        raise ValueError("Namespace CPU collection is disabled for this cluster.")
-
-                    for offset in range(total_days):
-                        day = start_d + timedelta(days=offset)
-                        try:
-                            day_records = fetch_day(
-                                cluster, day, attempts=3, query_overrides=query_overrides,
-                            )
-                        except Exception as error:
-                            detail = str(error) if isinstance(error, ThanosQueryError) else type(error).__name__
-                            logger.warning(
-                                "Namespace CPU report run %s failed for cluster %s on %s (%s)",
-                                run.id, cluster_run.cluster_id, day, detail,
-                            )
-                            failures.append(f"{day} · {detail}")
-                            continue
-                        succeeded_days += 1
-                        for rec in day_records:
-                            item = summarize(rec, mapid_lookup)
-                            if hasattr(item.get("date_et"), "isoformat"):
-                                item["date_et"] = item["date_et"].isoformat()
-                            item["cluster_id"] = cluster.id
-                            cluster_rows.append(item)
-
-                    cluster_rows.sort(
-                        key=lambda r: (r.get("date_et") or "", r.get("cluster") or "", r.get("namespace") or ""),
-                    )
-                    cluster_rows.sort(key=lambda r: r.get("date_et") or "", reverse=True)
-
-                    if failures and succeeded_days == 0:
-                        cluster_run.status = "FAILED"
-                        cluster_run.error = "; ".join(failures)[:1000]
-                        failed_clusters += 1
-                    else:
-                        cluster_run.status = "COMPLETED"
-                        if failures:
-                            cluster_run.error = "; ".join(failures)[:1000]
-                        completed_clusters += 1
-                    cluster_run.results_json = json.dumps(cluster_rows)
-                    cluster_run.row_count = len(cluster_rows)
-                    total_rows += len(cluster_rows)
-                except Exception as exc:
-                    logger.exception("Namespace CPU report run %s failed for cluster %s", run.id, cluster_run.cluster_name)
-                    cluster_run.status = "FAILED"
-                    cluster_run.error = str(exc)[:1000]
-                    failed_clusters += 1
-                finally:
-                    cluster_run.completed_at = utc_now()
-                    session.add(cluster_run)
-                    run.summary_json = json.dumps({
-                        "cluster_count": len(cluster_runs),
-                        "completed_clusters": completed_clusters,
-                        "failed_clusters": failed_clusters,
-                        "row_count": total_rows,
-                    })
-                    session.add(run)
-                    session.commit()
-
-            run.summary_json = json.dumps({
-                "cluster_count": len(cluster_runs),
-                "completed_clusters": completed_clusters,
-                "failed_clusters": failed_clusters,
-                "row_count": total_rows,
-            })
-            if failed_clusters == 0:
-                run.status = "COMPLETED"
-            elif completed_clusters > 0:
-                run.status = "PARTIAL"
-            else:
-                run.status = "FAILED"
-        except Exception as exc:
-            logger.exception("Namespace CPU report run %s failed", run.id)
-            run.status = "FAILED"
-            run.summary_json = json.dumps({"error": str(exc)[:1000]})
-        finally:
-            run.completed_at = utc_now()
-            run.expires_at = run.completed_at + timedelta(days=30)
+    try:
+        with Session(engine) as session:
+            run = session.get(ReportRun, run_id)
+            if not run:
+                return
+            run.status = "RUNNING"
+            run.started_at = utc_now()
             session.add(run)
             session.commit()
+            set_run_progress(run_id, "Starting Namespace CPU report…")
+
+            try:
+                cfg = json.loads(run.config_json or "{}")
+                start_d = date.fromisoformat(cfg["start"])
+                end_d = date.fromisoformat(cfg["end"])
+                total_days = (end_d - start_d).days + 1
+                query_overrides = get_effective_queries(session)
+                mapid_lookup = load_mapid_lookup(session)
+                cluster_runs = session.exec(
+                    select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.id)
+                ).all()
+                total_clusters = len(cluster_runs)
+                completed_clusters = 0
+                failed_clusters = 0
+                total_rows = 0
+
+                for cluster_idx, cluster_run in enumerate(cluster_runs, start=1):
+                    cluster_run.status = "RUNNING"
+                    cluster_run.started_at = utc_now()
+                    session.add(cluster_run)
+                    session.commit()
+
+                    failures = []
+                    succeeded_days = 0
+                    cluster_rows = []
+                    try:
+                        cluster = session.get(Cluster, cluster_run.cluster_id)
+                        if not cluster:
+                            raise ValueError("Cluster no longer exists.")
+                        if not cluster.namespace_cpu_enabled:
+                            raise ValueError("Namespace CPU collection is disabled for this cluster.")
+                        # Snapshot cluster attributes before closing the read transaction
+                        # so we don't hold a SQLite transaction open during Thanos HTTP calls.
+                        cluster_snapshot = Cluster(
+                            id=cluster.id,
+                            name=cluster.name,
+                            api_url=cluster.api_url,
+                            token=cluster.token,
+                            datacenter=cluster.datacenter,
+                            environment=cluster.environment,
+                            namespace_cpu_enabled=cluster.namespace_cpu_enabled,
+                            thanos_url=cluster.thanos_url,
+                        )
+                        session.commit()
+
+                        for offset in range(total_days):
+                            day = start_d + timedelta(days=offset)
+                            day_num = offset + 1
+
+                            def progress(message, _c=cluster_run.cluster_name, _ci=cluster_idx, _d=day.isoformat(), _dn=day_num):
+                                set_run_progress(
+                                    run_id,
+                                    f"{_c} ({_ci}/{total_clusters}) · {_d} ET (day {_dn}/{total_days}) · {message}",
+                                    cluster_name=_c,
+                                    cluster_index=_ci,
+                                    cluster_count=total_clusters,
+                                    day=_d,
+                                    day_index=_dn,
+                                    total_days=total_days,
+                                    detail=message,
+                                )
+
+                            progress("Starting collection")
+                            try:
+                                day_records = fetch_day(
+                                    cluster_snapshot, day, progress=progress, attempts=3, query_overrides=query_overrides,
+                                )
+                            except Exception as error:
+                                detail = str(error) if isinstance(error, ThanosQueryError) else type(error).__name__
+                                logger.warning(
+                                    "Namespace CPU report run %s failed for cluster %s on %s (%s)",
+                                    run.id, cluster_run.cluster_id, day, detail,
+                                )
+                                failures.append(f"{day} · {detail}")
+                                continue
+                            succeeded_days += 1
+                            for rec in day_records:
+                                item = summarize(rec, mapid_lookup)
+                                if hasattr(item.get("date_et"), "isoformat"):
+                                    item["date_et"] = item["date_et"].isoformat()
+                                item["cluster_id"] = cluster_snapshot.id
+                                cluster_rows.append(item)
+
+                        set_run_progress(
+                            run_id,
+                            f"{cluster_run.cluster_name} ({cluster_idx}/{total_clusters}) · Saving {len(cluster_rows)} rows…",
+                            cluster_name=cluster_run.cluster_name,
+                            cluster_index=cluster_idx,
+                            cluster_count=total_clusters,
+                            detail=f"Saving {len(cluster_rows)} rows…",
+                        )
+                        cluster_rows.sort(
+                            key=lambda r: (r.get("date_et") or "", r.get("cluster") or "", r.get("namespace") or ""),
+                        )
+                        cluster_rows.sort(key=lambda r: r.get("date_et") or "", reverse=True)
+
+                        if failures and succeeded_days == 0:
+                            cluster_run.status = "FAILED"
+                            cluster_run.error = "; ".join(failures)[:1000]
+                            failed_clusters += 1
+                        else:
+                            cluster_run.status = "COMPLETED"
+                            if failures:
+                                cluster_run.error = "; ".join(failures)[:1000]
+                            completed_clusters += 1
+                        cluster_run.results_json = json.dumps(cluster_rows)
+                        cluster_run.row_count = len(cluster_rows)
+                        total_rows += len(cluster_rows)
+                    except Exception as exc:
+                        logger.exception("Namespace CPU report run %s failed for cluster %s", run.id, cluster_run.cluster_name)
+                        cluster_run.status = "FAILED"
+                        cluster_run.error = str(exc)[:1000]
+                        failed_clusters += 1
+                    finally:
+                        cluster_run.completed_at = utc_now()
+                        session.add(cluster_run)
+                        run.summary_json = json.dumps({
+                            "cluster_count": total_clusters,
+                            "completed_clusters": completed_clusters,
+                            "failed_clusters": failed_clusters,
+                            "row_count": total_rows,
+                        })
+                        session.add(run)
+                        try:
+                            session.commit()
+                        except Exception:
+                            session.rollback()
+                            raise
+
+                run.summary_json = json.dumps({
+                    "cluster_count": total_clusters,
+                    "completed_clusters": completed_clusters,
+                    "failed_clusters": failed_clusters,
+                    "row_count": total_rows,
+                })
+                if failed_clusters == 0:
+                    run.status = "COMPLETED"
+                elif completed_clusters > 0:
+                    run.status = "PARTIAL"
+                else:
+                    run.status = "FAILED"
+            except Exception as exc:
+                logger.exception("Namespace CPU report run %s failed", run.id)
+                session.rollback()
+                run = session.get(ReportRun, run_id) or run
+                run.status = "FAILED"
+                run.summary_json = json.dumps({"error": str(exc)[:1000]})
+            finally:
+                run.completed_at = utc_now()
+                run.expires_at = run.completed_at + timedelta(days=30)
+                session.add(run)
+                session.commit()
+    finally:
+        clear_run_progress(run_id)
 
 
 @router.post("/runs", status_code=202)
@@ -937,7 +986,8 @@ def start_namespace_cpu_report_run(
 
     from app.services.reporting import cleanup_expired_report_runs
     cleanup_expired_report_runs(session)
-    _nscpu_report_executor.submit(_execute_namespace_cpu_run, run.id)
+    future = _nscpu_report_executor.submit(_execute_namespace_cpu_run, run.id)
+    future.add_done_callback(lambda f: log_worker_future(f, f"Namespace CPU report run {run.id}"))
     return {"ok": True, "id": run.id, "status": run.status, "cluster_count": len(cluster_ids)}
 
 

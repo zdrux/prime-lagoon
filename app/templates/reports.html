@@ -388,6 +388,7 @@
 
     function reportTypeBadge(rt) {
         if (rt === 'thanos_promql_query' || rt === 'namespace_cpu') return '<span class="badge badge-purple" style="font-size:0.68rem;">Thanos / PromQL</span>';
+        if (rt === 'cluster_nodes') return '<span class="badge badge-blue" style="font-size:0.68rem;">Inventory / Nodes</span>';
         if (rt === 'k8s_resource_query') return '<span class="badge badge-blue" style="font-size:0.68rem;">K8s API Query</span>';
         return '<span class="badge badge-green" style="font-size:0.68rem;">RBAC (K8s API)</span>';
     }
@@ -451,7 +452,22 @@
                 </div>
             </div>` : '';
 
-        catalog.innerHTML = builtInCpuCard + builtInAdhocCard + templateCards;
+        const builtInClusterNodesCard = `
+            <div class="report-catalog-card" onclick="openClusterNodesRunModal()">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                    <strong style="font-size:0.95rem;">Cluster nodes report</strong>
+                    <span class="badge badge-blue" style="font-size:0.68rem;">Inventory / Nodes</span>
+                </div>
+                <p style="margin:0; font-size:0.82rem; color:var(--text-secondary); flex:1;">All nodes across selected clusters with capacity, MAPID, intake number, LOB, and license status (no license exclusion filter).</p>
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.65rem; border-top:1px solid var(--border-color); font-size:0.75rem; color:var(--text-secondary);" onclick="event.stopPropagation()">
+                    <span>Built-in Report</span>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="openClusterNodesRunModal()"><i class="fas fa-play"></i> Run</button>
+                    </div>
+                </div>
+            </div>`;
+
+        catalog.innerHTML = builtInCpuCard + builtInClusterNodesCard + builtInAdhocCard + templateCards;
     }
 
     function editTemplate(id) {
@@ -717,8 +733,12 @@
         const progress = document.getElementById('run-progress');
         if (['QUEUED','RUNNING'].includes(activeRun.status)) {
             const completed = activeRun.clusters.filter(c => ['COMPLETED','FAILED'].includes(c.status)).length;
-            progress.style.display = 'block'; progress.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> Processing clusters: ${completed} of ${activeRun.clusters.length}<div style="margin-top:0.5rem;font-size:0.78rem;opacity:0.7;">${activeRun.clusters.map(c => `${escapeHtml(c.cluster_name)}: ${escapeHtml(c.status)}`).join(' · ')}</div>`;
-            runPollTimer = setTimeout(() => showReportRun(id), 1800);
+            const liveDetail = activeRun.progress?.message
+                ? `<div style="margin-top:0.45rem; font-size:0.84rem; color:var(--accent-color); font-weight:500;">${escapeHtml(activeRun.progress.message)}</div>`
+                : '';
+            progress.style.display = 'block';
+            progress.innerHTML = `<i class="fas fa-circle-notch fa-spin" style="margin-right:6px;"></i> Processing clusters: ${completed} of ${activeRun.clusters.length}${liveDetail}<div style="margin-top:0.45rem;font-size:0.78rem;opacity:0.7;">${activeRun.clusters.map(c => `${escapeHtml(c.cluster_name)}: ${escapeHtml(c.status)}`).join(' · ')}</div>`;
+            runPollTimer = setTimeout(() => showReportRun(id), 1500);
         } else { progress.style.display = 'none'; await refreshRunsOnly(); }
         renderResultRows();
         document.getElementById('report-results-card').scrollIntoView({behavior:'smooth',block:'start'});
@@ -782,6 +802,37 @@
         const thead = document.getElementById('report-results-thead');
         const colgroup = document.getElementById('report-results-columns');
         const pagination = document.getElementById('result-pagination');
+
+        if (activeRun && activeRun.report_type === 'cluster_nodes') {
+            if (clearToggleWrap) clearToggleWrap.style.display = 'none';
+            table.classList.add('is-dynamic-columns');
+            table.classList.remove('hide-nonmatching-column');
+            const cols = (activeRun.config && Array.isArray(activeRun.config.columns) && activeRun.config.columns.length)
+                ? activeRun.config.columns
+                : CLUSTER_NODES_DEFAULT_COLUMNS;
+            if (colgroup) colgroup.innerHTML = '';
+            if (thead) {
+                thead.innerHTML = `<tr>${cols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr>`;
+            }
+            const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
+            const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
+            resultPage = Math.max(1, Math.min(resultPage, totalPages));
+            if (!rows.length) {
+                body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">${['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : 'No node records found for the selected clusters.'}</td></tr>`;
+                pagination.style.display = 'none';
+                return;
+            }
+            const start = (resultPage - 1) * RESULT_PAGE_SIZE;
+            const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
+            body.innerHTML = pageRows.map(row => `<tr>${cols.map(col => renderClusterNodeCell(row, col)).join('')}</tr>`).join('');
+            pagination.style.display = 'flex';
+            pagination.innerHTML = `
+                <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
+                <span>Page ${resultPage} of ${totalPages}</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
+            return;
+        }
 
         if (activeRun && activeRun.report_type === 'namespace_cpu') {
             if (clearToggleWrap) clearToggleWrap.style.display = 'none';
@@ -888,6 +939,37 @@
     }
     async function exportActiveReport(format) {
         if (!activeRunId) return;
+        if (activeRun && activeRun.report_type === 'cluster_nodes') {
+            if (clearToggleWrap) clearToggleWrap.style.display = 'none';
+            table.classList.add('is-dynamic-columns');
+            table.classList.remove('hide-nonmatching-column');
+            const cols = (activeRun.config && Array.isArray(activeRun.config.columns) && activeRun.config.columns.length)
+                ? activeRun.config.columns
+                : CLUSTER_NODES_DEFAULT_COLUMNS;
+            if (colgroup) colgroup.innerHTML = '';
+            if (thead) {
+                thead.innerHTML = `<tr>${cols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr>`;
+            }
+            const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
+            const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
+            resultPage = Math.max(1, Math.min(resultPage, totalPages));
+            if (!rows.length) {
+                body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">${['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : 'No node records found for the selected clusters.'}</td></tr>`;
+                pagination.style.display = 'none';
+                return;
+            }
+            const start = (resultPage - 1) * RESULT_PAGE_SIZE;
+            const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
+            body.innerHTML = pageRows.map(row => `<tr>${cols.map(col => renderClusterNodeCell(row, col)).join('')}</tr>`).join('');
+            pagination.style.display = 'flex';
+            pagination.innerHTML = `
+                <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
+                <span>Page ${resultPage} of ${totalPages}</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
+            return;
+        }
+
         if (activeRun && activeRun.report_type === 'namespace_cpu') {
             if (format === 'csv') {
                 window.location.href = `/api/reporting/runs/${activeRunId}/export?format=csv`;
@@ -942,6 +1024,33 @@
             window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
             return;
         }
+        if (activeRun && activeRun.report_type === 'cluster_nodes') {
+            if (format === 'excel') {
+                if (!window.XLSX) { alert('Excel export is unavailable. Use CSV.'); return; }
+                const cols = (activeRun.config && Array.isArray(activeRun.config.columns) && activeRun.config.columns.length)
+                    ? activeRun.config.columns
+                    : CLUSTER_NODES_DEFAULT_COLUMNS;
+                if (!activeResultRows.length) { alert('No report rows are available to export.'); return; }
+                const excelData = activeResultRows.map(row => {
+                    const out = {};
+                    cols.forEach(col => {
+                        if (col === 'Node Created At') {
+                            out[col] = formatClusterNodeCreatedAt(row[col]);
+                        } else {
+                            out[col] = row[col] ?? '';
+                        }
+                    });
+                    return out;
+                });
+                const ws = XLSX.utils.json_to_sheet(excelData, { header: cols });
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, 'Cluster_Nodes_Report');
+                XLSX.writeFile(wb, `Cluster_Nodes_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                return;
+            }
+            window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
+            return;
+        }
         if (format === 'excel') exportTable(`RBAC_Report_${activeRunId}`, 'excel', 'report-results-table');
         else window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;
     }
@@ -959,7 +1068,7 @@
         else closeReportResults(false);
     });
     document.addEventListener('click', closeReportMenus);
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); closeAdhocQueryModal(); } });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeReportMenus(); closeCustomQueryBuilder(); closeAdhocQueryModal(); closeClusterNodesRunModal(); } });
 
     /* === Admin Custom Query Builder (K8s API & RBAC) === */
     function openCustomQueryBuilder(templateId = null) {
@@ -1433,6 +1542,111 @@
     }
 
     let _nsCpuLaunching = false;
+    let _nsCpuModalPollTimer = null;
+    let _nsCpuModalRunId = null;
+
+    function stopNsCpuModalPoll() {
+        if (_nsCpuModalPollTimer) {
+            clearTimeout(_nsCpuModalPollTimer);
+            _nsCpuModalPollTimer = null;
+        }
+        _nsCpuModalRunId = null;
+    }
+
+    function renderNsCpuModalStatus(run, clusterCountFallback = 1) {
+        const statusEl = document.getElementById('nscpu-run-status');
+        if (!statusEl) return;
+        const runId = run.id;
+        const status = run.status || 'QUEUED';
+        const clusters = Array.isArray(run.clusters) ? run.clusters : [];
+        const totalClusters = run.summary?.cluster_count ?? clusters.length ?? clusterCountFallback;
+        const completedClusters = run.summary?.completed_clusters ?? clusters.filter(c => c.status === 'COMPLETED').length;
+        const failedClusters = run.summary?.failed_clusters ?? clusters.filter(c => c.status === 'FAILED').length;
+        const rowCount = run.summary?.row_count ?? 0;
+        const countLabel = `${totalClusters} ${totalClusters === 1 ? 'cluster' : 'clusters'}`;
+
+        if (status === 'QUEUED' || status === 'RUNNING') {
+            const detailMsg = run.progress?.message
+                || (status === 'QUEUED' ? 'Queued — waiting for a background worker…' : `Processing ${completedClusters + failedClusters} of ${totalClusters} clusters…`);
+            statusEl.innerHTML = `
+                <div class="report-note" style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:220px;">
+                        <div>
+                            <i class="fas fa-circle-notch fa-spin" style="color:var(--accent-color); margin-right:6px;"></i>
+                            <strong>${status === 'QUEUED' ? 'Queued' : 'Running'}</strong> for <strong>${countLabel}</strong>
+                            <span style="opacity:0.75;"> — safe to close this dialog; it continues on the server.</span>
+                        </div>
+                        <div style="margin-top:0.35rem; font-size:0.8rem; color:var(--accent-color); font-family:monospace;">${escapeHtml(detailMsg)}</div>
+                    </div>
+                    <a href="/reports?run=${encodeURIComponent(runId)}" class="btn btn-secondary btn-sm" style="white-space:nowrap;">View Progress</a>
+                </div>`;
+            return;
+        }
+
+        if (status === 'COMPLETED') {
+            statusEl.innerHTML = `
+                <div class="report-note" style="border-color:rgba(52,211,153,0.4); background:rgba(52,211,153,0.09); display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                    <span><i class="fas fa-check-circle" style="color:#34d399; margin-right:6px;"></i>
+                    <strong>Report completed</strong> — ${rowCount.toLocaleString()} ${rowCount === 1 ? 'row' : 'rows'} across <strong>${countLabel}</strong>.</span>
+                    <a href="/reports?run=${encodeURIComponent(runId)}" class="btn btn-primary btn-sm" style="white-space:nowrap;"><i class="fas fa-table"></i> View Results</a>
+                </div>`;
+            return;
+        }
+
+        if (status === 'PARTIAL') {
+            const firstErr = clusters.find(c => c.error)?.error || '';
+            statusEl.innerHTML = `
+                <div class="report-note" style="border-color:rgba(251,191,36,0.4); background:rgba(251,191,36,0.09); display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:220px;">
+                        <div><i class="fas fa-triangle-exclamation" style="color:#fbbf24; margin-right:6px;"></i>
+                        <strong>Completed with partial results</strong> — ${rowCount.toLocaleString()} rows (${completedClusters} succeeded, ${failedClusters} failed).</div>
+                        ${firstErr ? `<div style="margin-top:0.3rem; font-size:0.78rem; opacity:0.85;">${escapeHtml(firstErr)}</div>` : ''}
+                    </div>
+                    <a href="/reports?run=${encodeURIComponent(runId)}" class="btn btn-primary btn-sm" style="white-space:nowrap;"><i class="fas fa-table"></i> View Results</a>
+                </div>`;
+            return;
+        }
+
+        const errText = run.summary?.error || clusters.find(c => c.error)?.error || 'The report run failed on the server.';
+        statusEl.innerHTML = `
+            <div class="report-note" style="border-color:rgba(248,113,113,0.45); background:rgba(248,113,113,0.1); display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                <div style="flex:1; min-width:220px;">
+                    <div><i class="fas fa-circle-exclamation" style="color:#f87171; margin-right:6px;"></i>
+                    <strong>Report failed</strong></div>
+                    <div style="margin-top:0.3rem; font-size:0.78rem; color:#fca5a5;">${escapeHtml(errText)}</div>
+                </div>
+                <a href="/reports?run=${encodeURIComponent(runId)}" class="btn btn-secondary btn-sm" style="white-space:nowrap;">View Details</a>
+            </div>`;
+    }
+
+    async function pollNsCpuModalRun(runId, clusterCountFallback = 1) {
+        if (_nsCpuModalRunId !== runId) return;
+        const modal = document.getElementById('nscpu-quick-run-modal');
+        if (!modal || !modal.classList.contains('open')) {
+            stopNsCpuModalPoll();
+            return;
+        }
+        try {
+            const res = await fetch(`/api/reporting/runs/${encodeURIComponent(runId)}`);
+            if (!res.ok) {
+                _nsCpuModalPollTimer = setTimeout(() => pollNsCpuModalRun(runId, clusterCountFallback), 2000);
+                return;
+            }
+            const run = await res.json();
+            if (_nsCpuModalRunId !== runId) return;
+            renderNsCpuModalStatus(run, clusterCountFallback);
+            if (['QUEUED', 'RUNNING'].includes(run.status)) {
+                _nsCpuModalPollTimer = setTimeout(() => pollNsCpuModalRun(runId, clusterCountFallback), 1500);
+            } else {
+                stopNsCpuModalPoll();
+                refreshRunsOnly();
+            }
+        } catch (_) {
+            if (_nsCpuModalRunId === runId) {
+                _nsCpuModalPollTimer = setTimeout(() => pollNsCpuModalRun(runId, clusterCountFallback), 2500);
+            }
+        }
+    }
 
     function resetNsCpuModalFooter() {
         const cancelBtn = document.getElementById('nscpu-cancel-btn');
@@ -1452,6 +1666,7 @@
         if (!modal) return;
         modal.classList.add('open');
         if (_nsCpuLaunching) return;
+        stopNsCpuModalPoll();
         resetNsCpuModalFooter();
         _nsCpuFilters.env.clear();
         _nsCpuFilters.dc.clear();
@@ -1482,6 +1697,7 @@
         }
     }
     function closeNamespaceCpuRunModal() {
+        stopNsCpuModalPoll();
         const modal = document.getElementById('nscpu-quick-run-modal');
         if (modal) modal.classList.remove('open');
     }
@@ -1497,6 +1713,7 @@
         const launchBtn = document.getElementById('nscpu-launch-btn');
         const closeBtn = document.getElementById('nscpu-close-btn');
         const statusEl = document.getElementById('nscpu-run-status');
+        stopNsCpuModalPoll();
         _nsCpuLaunching = true;
         launchBtn.disabled = true;
         launchBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Starting...';
@@ -1523,14 +1740,15 @@
             if (cancelBtn) cancelBtn.style.display = 'none';
             launchBtn.style.display = 'none';
             if (closeBtn) closeBtn.style.display = '';
-            const countLabel = `${ids.length} ${ids.length === 1 ? 'cluster' : 'clusters'}`;
-            statusEl.innerHTML = `
-                <div class="report-note" style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
-                    <span><i class="fas fa-circle-notch fa-spin" style="color:var(--accent-color); margin-right:6px;"></i>
-                    Report started in the background for <strong>${countLabel}</strong>. It is safe to close this dialog or navigate away from the page — it will run to completion on the server and appear on Recent Runs.</span>
-                    <a href="/reports?run=${encodeURIComponent(data.id)}" class="btn btn-secondary btn-sm" style="white-space:nowrap;">View Progress</a>
-                </div>`;
+            _nsCpuModalRunId = data.id;
+            renderNsCpuModalStatus({
+                id: data.id,
+                status: data.status || 'QUEUED',
+                summary: { cluster_count: ids.length, completed_clusters: 0, failed_clusters: 0, row_count: 0 },
+                progress: { message: 'Queued — starting collection on server…' }
+            }, ids.length);
             refreshRunsOnly();
+            _nsCpuModalPollTimer = setTimeout(() => pollNsCpuModalRun(data.id, ids.length), 800);
         } catch (err) {
             statusEl.innerHTML = `<div style="color:var(--danger-color);">${escapeHtml(err.message || 'Unable to start report.')}</div>`;
             launchBtn.disabled = false;
@@ -1539,7 +1757,328 @@
             _nsCpuLaunching = false;
         }
     }
+
+    /* === Cluster Nodes Report 2-Column Picker Modal === */
+    const CLUSTER_NODES_DEFAULT_COLUMNS = [
+        'Cluster Name',
+        'Environment',
+        'Datacenter',
+        'Node Name',
+        'Azure SKU (Machine Type)',
+        'Node Created At',
+        'Node vCPU',
+        'Node Memory (GB)',
+        'Node MAPID',
+        'TO Intake Number',
+        'LOB',
+        'Licenses Consumed',
+        'License Status'
+    ];
+    const CLUSTER_NODES_COLS_STORAGE_KEY = 'ocp_cluster_nodes_report_columns';
+    let _cnColumns = CLUSTER_NODES_DEFAULT_COLUMNS.map(name => ({ name, included: true }));
+    let _cnSelectedClusterIds = new Set();
+    const _cnFilters = { env: new Set(), dc: new Set() };
+    let _cnLaunching = false;
+
+    function formatClusterNodeCreatedAt(timestamp) {
+        if (!timestamp) return '-';
+        if (typeof formatEST === 'function' && !Number.isNaN(new Date(timestamp).getTime())) {
+            return formatEST(timestamp);
+        }
+        return formatDate(timestamp);
+    }
+
+    function renderClusterNodeCell(row, col) {
+        const raw = row[col];
+        if (col === 'Node Created At') {
+            return `<td style="font-family:monospace; font-size:0.78rem; color:var(--text-secondary);">${escapeHtml(formatClusterNodeCreatedAt(raw))}</td>`;
+        }
+        if (col === 'Cluster Name' || col === 'Node Name') {
+            return `<td><strong>${escapeHtml(raw ?? '-')}</strong></td>`;
+        }
+        if (col === 'Environment') {
+            return `<td><span class="badge badge-green" style="font-size:0.7rem;">${escapeHtml(raw || '-')}</span></td>`;
+        }
+        if (col === 'Datacenter') {
+            return `<td><span class="badge badge-blue" style="font-size:0.7rem;">${escapeHtml(raw || '-')}</span></td>`;
+        }
+        if (col === 'Node MAPID' || col === 'Azure SKU (Machine Type)') {
+            if (!raw || raw === '-') return `<td style="color:var(--text-secondary);">-</td>`;
+            return `<td><code>${escapeHtml(raw)}</code></td>`;
+        }
+        if (col === 'License Status') {
+            const upper = String(raw || '').toUpperCase();
+            const cls = (upper === 'INCLUDED' || upper === 'LICENSED') ? 'badge-green' : 'badge';
+            return `<td><span class="badge ${cls}" style="font-size:0.7rem;">${escapeHtml(raw || '-')}</span></td>`;
+        }
+        if (col === 'Node vCPU' || col === 'Node Memory (GB)' || col === 'Licenses Consumed') {
+            return `<td style="font-family:monospace;">${escapeHtml(raw ?? 0)}</td>`;
+        }
+        return `<td>${escapeHtml(raw ?? '-')}</td>`;
+    }
+
+    function loadClusterNodesColumnSettings() {
+        _cnColumns = CLUSTER_NODES_DEFAULT_COLUMNS.map(name => ({ name, included: true }));
+        try {
+            const stored = localStorage.getItem(CLUSTER_NODES_COLS_STORAGE_KEY);
+            if (!stored) return;
+            const saved = JSON.parse(stored);
+            if (!Array.isArray(saved) || !saved.length) return;
+            const validSet = new Set(CLUSTER_NODES_DEFAULT_COLUMNS);
+            const seen = new Set();
+            const merged = [];
+            for (const item of saved) {
+                if (item && validSet.has(item.name) && !seen.has(item.name)) {
+                    merged.push({ name: item.name, included: !!item.included });
+                    seen.add(item.name);
+                }
+            }
+            for (const name of CLUSTER_NODES_DEFAULT_COLUMNS) {
+                if (!seen.has(name)) merged.push({ name, included: true });
+            }
+            if (merged.length) _cnColumns = merged;
+        } catch (_) {}
+    }
+
+    function saveClusterNodesColumnSettings() {
+        try {
+            localStorage.setItem(CLUSTER_NODES_COLS_STORAGE_KEY, JSON.stringify(_cnColumns));
+        } catch (_) {}
+    }
+
+    function renderClusterNodesColumns() {
+        const list = document.getElementById('cn-columns-list');
+        if (!list) return;
+        list.innerHTML = _cnColumns.map((col, idx) => `
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:0.32rem 0.5rem; border-bottom:1px solid var(--border-color); font-size:0.82rem;">
+                <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; flex:1; margin:0; opacity:${col.included ? 1 : 0.6};">
+                    <input type="checkbox" ${col.included ? 'checked' : ''} onchange="toggleClusterNodesColumn(${idx})">
+                    <span>${escapeHtml(col.name)}</span>
+                </label>
+                <div style="display:flex; gap:2px;">
+                    <button type="button" class="btn-icon" style="width:22px; height:22px; font-size:0.68rem;" onclick="moveClusterNodesColumn(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move up"><i class="fas fa-arrow-up"></i></button>
+                    <button type="button" class="btn-icon" style="width:22px; height:22px; font-size:0.68rem;" onclick="moveClusterNodesColumn(${idx}, 1)" ${idx === _cnColumns.length - 1 ? 'disabled' : ''} title="Move down"><i class="fas fa-arrow-down"></i></button>
+                </div>
+            </div>`).join('');
+    }
+
+    function toggleClusterNodesColumn(idx) {
+        if (!_cnColumns[idx]) return;
+        _cnColumns[idx].included = !_cnColumns[idx].included;
+        saveClusterNodesColumnSettings();
+        renderClusterNodesColumns();
+    }
+
+    function moveClusterNodesColumn(idx, delta) {
+        const target = idx + delta;
+        if (target < 0 || target >= _cnColumns.length) return;
+        const tmp = _cnColumns[idx];
+        _cnColumns[idx] = _cnColumns[target];
+        _cnColumns[target] = tmp;
+        saveClusterNodesColumnSettings();
+        renderClusterNodesColumns();
+    }
+
+    function resetClusterNodesColumns() {
+        _cnColumns = CLUSTER_NODES_DEFAULT_COLUMNS.map(name => ({ name, included: true }));
+        saveClusterNodesColumnSettings();
+        renderClusterNodesColumns();
+    }
+
+    function getVisibleClusterNodesClusters() {
+        const q = (document.getElementById('cn-cluster-search')?.value || '').trim().toLowerCase();
+        return reportClusters.filter(c => {
+            if (_cnFilters.env.size && !_cnFilters.env.has((c.environment || '').toUpperCase())) return false;
+            if (_cnFilters.dc.size && !_cnFilters.dc.has((c.datacenter || '').toUpperCase())) return false;
+            if (q && !(c.name || '').toLowerCase().includes(q)) return false;
+            return true;
+        });
+    }
+
+    function renderClusterNodesClusterList() {
+        const listEl = document.getElementById('cn-cluster-list');
+        if (!listEl) return;
+        const visible = getVisibleClusterNodesClusters();
+        if (!visible.length) {
+            listEl.innerHTML = '<div style="padding:1rem; text-align:center; color:var(--text-secondary);">No matching clusters.</div>';
+            updateClusterNodesSelectionCount();
+            return;
+        }
+        listEl.innerHTML = visible.map(c => {
+            const isChecked = _cnSelectedClusterIds.has(c.id);
+            return `
+            <label style="display:flex; align-items:center; justify-content:space-between; padding:0.35rem 0.6rem; border-bottom:1px solid var(--border-color); cursor:pointer; font-size:0.82rem;">
+                <span style="display:flex; align-items:center; gap:0.5rem; min-width:0;">
+                    <input type="checkbox" class="cn-cluster-cb" value="${c.id}" ${isChecked ? 'checked' : ''} onchange="toggleClusterNodesCluster(${c.id}, this.checked)">
+                    <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(c.name)}</strong>
+                </span>
+                <span style="display:flex; gap:0.3rem; flex-shrink:0;">
+                    <span class="badge badge-green" style="font-size:0.65rem;">${escapeHtml(c.environment || '-')}</span>
+                    <span class="badge badge-blue" style="font-size:0.65rem;">${escapeHtml(c.datacenter || '-')}</span>
+                </span>
+            </label>`;
+        }).join('');
+        updateClusterNodesSelectionCount();
+    }
+
+    function toggleClusterNodesCluster(clusterId, checked) {
+        if (checked) _cnSelectedClusterIds.add(clusterId);
+        else _cnSelectedClusterIds.delete(clusterId);
+        updateClusterNodesSelectionCount();
+    }
+
+    function updateClusterNodesSelectionCount() {
+        const el = document.getElementById('cn-selection-count');
+        if (!el) return;
+        el.textContent = `${_cnSelectedClusterIds.size} of ${reportClusters.length} selected`;
+    }
+
+    function toggleClusterNodesFilter(btn, group, val) {
+        const set = _cnFilters[group];
+        if (set.has(val)) { set.delete(val); btn.classList.remove('active'); }
+        else { set.add(val); btn.classList.add('active'); }
+        renderClusterNodesClusterList();
+    }
+
+    function selectClusterNodesClusters(mode) {
+        if (mode === 'all') {
+            _cnSelectedClusterIds = new Set(reportClusters.map(c => c.id));
+        } else if (mode === 'none') {
+            _cnSelectedClusterIds = new Set();
+        } else if (mode === 'matching') {
+            _cnSelectedClusterIds = new Set(getVisibleClusterNodesClusters().map(c => c.id));
+        }
+        renderClusterNodesClusterList();
+    }
+
+    function openClusterNodesRunModal() {
+        closeReportMenus();
+        const modal = document.getElementById('cluster-nodes-run-modal');
+        if (!modal) return;
+        _cnFilters.env.clear();
+        _cnFilters.dc.clear();
+        modal.querySelectorAll('.cn-filter-btn').forEach(b => b.classList.remove('active'));
+        const searchEl = document.getElementById('cn-cluster-search');
+        if (searchEl) searchEl.value = '';
+        const statusEl = document.getElementById('cn-run-status');
+        if (statusEl) statusEl.innerHTML = '';
+        _cnSelectedClusterIds = new Set(reportClusters.map(c => c.id));
+        loadClusterNodesColumnSettings();
+        renderClusterNodesColumns();
+        renderClusterNodesClusterList();
+        modal.classList.add('open');
+    }
+
+    function closeClusterNodesRunModal() {
+        const modal = document.getElementById('cluster-nodes-run-modal');
+        if (modal) modal.classList.remove('open');
+    }
+
+    async function executeClusterNodesRun() {
+        if (_cnLaunching) return;
+        const clusterIds = Array.from(_cnSelectedClusterIds);
+        const columns = _cnColumns.filter(c => c.included).map(c => c.name);
+        const statusEl = document.getElementById('cn-run-status');
+        if (!clusterIds.length) {
+            if (statusEl) statusEl.innerHTML = '<div style="color:var(--danger-color);">Select at least one cluster.</div>';
+            return;
+        }
+        if (!columns.length) {
+            if (statusEl) statusEl.innerHTML = '<div style="color:var(--danger-color);">Select at least one column.</div>';
+            return;
+        }
+        const btn = document.getElementById('cn-launch-btn');
+        _cnLaunching = true;
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Running...';
+        }
+        if (statusEl) statusEl.innerHTML = '';
+        try {
+            const res = await fetch('/api/reporting/runs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: 'Cluster nodes report',
+                    report_type: 'cluster_nodes',
+                    config: { columns },
+                    cluster_ids: clusterIds
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (statusEl) statusEl.innerHTML = `<div style="color:var(--danger-color);">${escapeHtml(data.detail || 'Unable to start report.')}</div>`;
+                return;
+            }
+            closeClusterNodesRunModal();
+            await loadReportData();
+            showReportRun(data.id);
+        } catch (err) {
+            if (statusEl) statusEl.innerHTML = `<div style="color:var(--danger-color);">${escapeHtml(err.message || 'Unable to start report.')}</div>`;
+        } finally {
+            _cnLaunching = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fas fa-play"></i> Run Report';
+            }
+        }
+    }
 </script>
+
+<!-- Cluster Nodes Report 2-Column Picker Modal -->
+<div id="cluster-nodes-run-modal" class="modal" onclick="if(event.target===this) closeClusterNodesRunModal()">
+    <div class="modal-content" style="max-width: 920px; width: 94vw;">
+        <div class="modal-header" style="padding-bottom:0.85rem; border-bottom:1px solid var(--border-color);">
+            <h3 style="margin:0; font-size:1rem;"><i class="fas fa-server" style="color:var(--accent-color); margin-right:8px;"></i> Run Cluster nodes report</h3>
+            <span class="close-btn" onclick="closeClusterNodesRunModal()">&times;</span>
+        </div>
+        <div class="modal-body" style="padding:0;">
+            <div class="report-picker-grid">
+                <!-- Left Pane: Target Clusters -->
+                <div class="report-picker-pane">
+                    <div class="report-picker-pane-header">
+                        <span><i class="fas fa-server" style="color:var(--accent-color); margin-right:6px;"></i> Target Clusters</span>
+                        <span class="badge badge-blue" id="cn-selection-count" style="font-size:0.72rem;">0 selected</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.4rem; margin-bottom:0.55rem;">
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.25rem;">
+                            <button type="button" class="filter-btn cn-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleClusterNodesFilter(this, 'env', 'DEV')">DEV</button>
+                            <button type="button" class="filter-btn cn-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleClusterNodesFilter(this, 'env', 'UAT')">UAT</button>
+                            <button type="button" class="filter-btn cn-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleClusterNodesFilter(this, 'env', 'PROD')">PROD</button>
+                            <span style="width:1px; height:14px; background:var(--border-color); margin:0 2px;"></span>
+                            <button type="button" class="filter-btn cn-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleClusterNodesFilter(this, 'dc', 'AZURE')">AZURE</button>
+                            <button type="button" class="filter-btn cn-filter-btn" style="font-size:0.7rem; padding:0.18rem 0.45rem;" onclick="toggleClusterNodesFilter(this, 'dc', 'HCI')">HCI</button>
+                        </div>
+                        <div style="display:flex; gap:0.25rem;">
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.45rem; font-size:0.7rem;" onclick="selectClusterNodesClusters('all')">All</button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.45rem; font-size:0.7rem;" onclick="selectClusterNodesClusters('none')">None</button>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.45rem; font-size:0.7rem;" onclick="selectClusterNodesClusters('matching')">Matching</button>
+                        </div>
+                    </div>
+                    <input type="search" id="cn-cluster-search" class="form-input" style="padding:0.35rem 0.6rem; font-size:0.8rem; margin-bottom:0.5rem;" placeholder="Search clusters..." oninput="renderClusterNodesClusterList()">
+                    <div id="cn-cluster-list" class="report-picker-scroll" style="max-height:255px; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:6px;"></div>
+                </div>
+
+                <!-- Right Pane: Report Columns (Toggle & Reorder) -->
+                <div class="report-picker-pane">
+                    <div class="report-picker-pane-header">
+                        <span><i class="fas fa-columns" style="color:var(--accent-color); margin-right:6px;"></i> Report Columns</span>
+                        <button type="button" class="btn btn-secondary btn-sm" style="padding:0.12rem 0.45rem; font-size:0.68rem;" onclick="resetClusterNodesColumns()" title="Reset to default columns and order">Reset</button>
+                    </div>
+                    <div id="cn-columns-list" class="report-picker-scroll" style="max-height:330px;"></div>
+                </div>
+            </div>
+            <div class="report-note" style="margin-top:0.7rem; font-size:0.78rem;">
+                <i class="fas fa-circle-info"></i> Includes <strong>all nodes</strong> from the latest successful snapshot for each selected cluster (licensed and excluded nodes alike).
+            </div>
+            <div id="cn-run-status" style="font-size:0.82rem; color:var(--text-secondary); margin-top:0.5rem; min-height:1rem;"></div>
+        </div>
+        <div class="modal-footer" style="padding:0.9rem 0 0; margin-top:0.5rem; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:0.6rem;">
+            <button type="button" class="btn btn-secondary" onclick="closeClusterNodesRunModal()">Cancel</button>
+            <button type="button" class="btn btn-primary" id="cn-launch-btn" onclick="executeClusterNodesRun()"><i class="fas fa-play"></i> Run Report</button>
+        </div>
+    </div>
+</div>
 
 <!-- Direct Namespace CPU Unified 2-Column Picker Modal -->
 <div id="nscpu-quick-run-modal" class="modal" onclick="if(event.target===this) closeNamespaceCpuRunModal()">

@@ -10,6 +10,10 @@ async def lifespan(app: FastAPI):
     from app.database import DATABASE_URL
     print(f"DEBUG: Active DATABASE_URL = {DATABASE_URL}")
     
+    # Recover any report runs left in QUEUED/RUNNING by a previous pod lifecycle
+    from app.services.reporting import recover_interrupted_report_runs
+    recover_interrupted_report_runs()
+
     # Start Scheduler
     from app.services.scheduler import start_scheduler
     start_scheduler()

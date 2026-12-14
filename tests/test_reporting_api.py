@@ -246,3 +246,317 @@ def test_cleanup_prunes_runs_past_latest_20(tmp_path):
         assert len(remaining_clusters) == 20
 
     engine.dispose()
+
+
+def test_namespace_cpu_run_publishes_live_progress_and_clears_on_complete(tmp_path, monkeypatch):
+    from datetime import date
+    from app.models import NamespaceCPUDaily
+    from app.routers import namespace_cpu as nscpu_router
+
+    database_path = tmp_path / "nscpu_progress.db"
+    engine = create_engine(
+        f"sqlite:///{database_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        cluster = Cluster(
+            name="CMSP DEV Central",
+            api_url="https://example.invalid:6443",
+            token="not-used",
+            environment="DEV",
+            datacenter="Azure",
+            namespace_cpu_enabled=True,
+            thanos_url="https://thanos.example.invalid",
+        )
+        session.add(cluster)
+        session.commit()
+        session.refresh(cluster)
+
+        run = ReportRun(
+            template_name="Namespace Average vCPU by Hour (2026-12-09 to 2026-12-09)",
+            report_type="namespace_cpu",
+            config_json=json.dumps({"start": "2026-12-09", "end": "2026-12-09", "fields": ["cluster", "namespace"]}),
+            cluster_ids_json=json.dumps([cluster.id]),
+            requested_by="tester",
+            status="QUEUED",
+        )
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        session.add(ReportRunCluster(
+            run_id=run.id,
+            cluster_id=cluster.id,
+            cluster_name=cluster.name,
+            status="QUEUED",
+        ))
+        session.commit()
+        run_id = run.id
+
+    observed_progress = []
+
+    def fake_fetch_day(cluster_obj, day, *, progress=None, attempts=1, query_overrides=None):
+        assert progress is not None
+        progress("Querying CPU usage (attempt 1 of 3)")
+        observed_progress.append(reporting_service.get_run_progress(run_id))
+        return [
+            NamespaceCPUDaily(
+                cluster_id=cluster_obj.id,
+                day=day,
+                eastern_day=True,
+                namespace="app-a",
+                cluster_name=cluster_obj.name,
+                environment=cluster_obj.environment,
+                usage_json=json.dumps([0.5] * 24),
+                quota_json=json.dumps([2.0] * 24),
+                mapids_json=json.dumps(["M1"] * 24),
+            )
+        ]
+
+    monkeypatch.setattr(nscpu_router, "engine", engine)
+    monkeypatch.setattr(nscpu_router, "fetch_day", fake_fetch_day)
+
+    nscpu_router._execute_namespace_cpu_run(run_id)
+
+    assert len(observed_progress) == 1
+    assert observed_progress[0] is not None
+    assert "CMSP DEV Central (1/1)" in observed_progress[0]["message"]
+    assert "2026-12-09 ET (day 1/1)" in observed_progress[0]["message"]
+    assert "Querying CPU usage (attempt 1 of 3)" in observed_progress[0]["message"]
+    assert reporting_service.get_run_progress(run_id) is None
+
+    with Session(engine) as session:
+        run = session.get(ReportRun, run_id)
+        assert run.status == "COMPLETED"
+        assert json.loads(run.summary_json)["row_count"] == 1
+
+    engine.dispose()
+
+
+def test_recover_interrupted_report_runs(tmp_path, monkeypatch):
+    database_path = tmp_path / "reporting_recover.db"
+    engine = create_engine(
+        f"sqlite:///{database_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        stuck = ReportRun(
+            template_name="Stuck Run",
+            report_type="namespace_cpu",
+            config_json="{}",
+            cluster_ids_json="[1]",
+            requested_by="tester",
+            status="RUNNING",
+        )
+        done = ReportRun(
+            template_name="Done Run",
+            report_type="namespace_cpu",
+            config_json="{}",
+            cluster_ids_json="[1]",
+            requested_by="tester",
+            status="COMPLETED",
+        )
+        session.add(stuck)
+        session.add(done)
+        session.commit()
+        session.refresh(stuck)
+        session.refresh(done)
+        session.add(ReportRunCluster(run_id=stuck.id, cluster_id=1, cluster_name="c1", status="RUNNING"))
+        session.commit()
+        stuck_id, done_id = stuck.id, done.id
+
+    monkeypatch.setattr(reporting_service, "engine", engine)
+    recovered = reporting_service.recover_interrupted_report_runs()
+    assert recovered == 1
+
+    with Session(engine) as session:
+        stuck_run = session.get(ReportRun, stuck_id)
+        done_run = session.get(ReportRun, done_id)
+        stuck_cr = session.exec(select(ReportRunCluster).where(ReportRunCluster.run_id == stuck_id)).one()
+        assert stuck_run.status == "FAILED"
+        assert "server restart" in json.loads(stuck_run.summary_json)["error"].lower()
+        assert stuck_cr.status == "FAILED"
+        assert done_run.status == "COMPLETED"
+
+    engine.dispose()
+
+
+def test_cluster_nodes_report_includes_all_nodes_and_respects_selection(tmp_path, monkeypatch):
+    from app.models import ClusterSnapshot, LicenseRule
+
+    database_path = tmp_path / "reporting_cluster_nodes.db"
+    engine = create_engine(
+        f"sqlite:///{database_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        c1 = Cluster(
+            name="prod-alpha",
+            api_url="https://alpha.invalid:6443",
+            token="unused",
+            environment="PROD",
+            datacenter="HCI",
+        )
+        c2 = Cluster(
+            name="prod-beta",
+            api_url="https://beta.invalid:6443",
+            token="unused",
+            environment="PROD",
+            datacenter="HCI",
+        )
+        session.add(c1)
+        session.add(c2)
+        session.commit()
+        session.refresh(c1)
+        session.refresh(c2)
+
+        # Include worker nodes, exclude master/infra nodes (default_include=False)
+        session.add(LicenseRule(
+            name="Include workers",
+            rule_type="name_match",
+            match_value="worker",
+            action="INCLUDE",
+            order=1,
+            is_active=True,
+        ))
+        session.add(ClusterSnapshot(
+            cluster_id=c1.id,
+            status="Success",
+            data_json=json.dumps({
+                "nodes": [
+                    {
+                        "metadata": {
+                            "name": "worker-01",
+                            "creationTimestamp": "2026-01-15T12:00:00Z",
+                            "labels": {
+                                "mapid": "1234",
+                                "intake_number": "TO-99",
+                                "lob": "Payments",
+                                "node.kubernetes.io/instance-type": "Standard_D16s_v3",
+                            },
+                        },
+                        "status": {"capacity": {"cpu": "16", "memory": "64Gi"}},
+                    },
+                    {
+                        "metadata": {
+                            "name": "master-01",
+                            "creationTimestamp": "2026-01-10T08:30:00Z",
+                            "labels": {},
+                        },
+                        "status": {"capacity": {"cpu": "8", "memory": "32Gi"}},
+                    },
+                ],
+                "machines": [
+                    {
+                        "metadata": {"name": "prod-alpha-master-0", "namespace": "openshift-machine-api"},
+                        "spec": {"providerSpec": {"value": {"vmSize": "Standard_D8s_v5"}}},
+                        "status": {"nodeRef": {"name": "master-01"}},
+                    }
+                ],
+            }),
+        ))
+        session.add(ClusterSnapshot(
+            cluster_id=c2.id,
+            status="Success",
+            data_json=json.dumps({
+                "nodes": [
+                    {
+                        "metadata": {
+                            "name": "beta-worker-01",
+                            "creationTimestamp": "2026-02-01T10:00:00Z",
+                            "labels": {"mapid": "5678"},
+                        },
+                        "status": {"capacity": {"cpu": "8", "memory": "32Gi"}},
+                    }
+                ]
+            }),
+        ))
+        session.commit()
+        c1_id = c1.id
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_user] = lambda: User(username="report-operator", role="operator")
+    monkeypatch.setattr(reporting_service, "engine", engine)
+    monkeypatch.setattr(reporting, "start_report_run", reporting_service.execute_report_run)
+
+    try:
+        async def request(method, path, **kwargs):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                return await client.request(method, path, **kwargs)
+
+        # Catalog page should expose Cluster nodes report card and modal
+        catalog_page = asyncio.run(request("GET", "/reports?tab=catalog"))
+        assert catalog_page.status_code == 200
+        assert "Cluster nodes report" in catalog_page.text
+        assert 'id="cluster-nodes-run-modal"' in catalog_page.text
+
+        # Run only for c1 (prod-alpha), not c2 (prod-beta), with custom column order
+        selected_cols = ["Node Name", "Cluster Name", "Azure SKU (Machine Type)", "Node vCPU", "Node Memory (GB)", "Licenses Consumed", "License Status"]
+        started = asyncio.run(request("POST", "/api/reporting/runs", json={
+            "name": "Cluster nodes report",
+            "report_type": "cluster_nodes",
+            "config": {"columns": selected_cols},
+            "cluster_ids": [c1_id],
+        }))
+        assert started.status_code == 200
+        run_id = started.json()["id"]
+
+        run_detail = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}"))
+        assert run_detail.status_code == 200
+        assert run_detail.json()["status"] == "COMPLETED"
+        assert run_detail.json()["template_name"] == "Cluster nodes report"
+        assert run_detail.json()["config"]["columns"] == selected_cols
+
+        results = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results"))
+        assert results.status_code == 200
+        rows = results.json()
+        # Both worker-01 (INCLUDED) and master-01 (EXCLUDED) must be present; prod-beta must not
+        assert len(rows) == 2
+        by_name = {r["Node Name"]: r for r in rows}
+        assert set(by_name.keys()) == {"worker-01", "master-01"}
+
+        assert by_name["worker-01"]["Cluster Name"] == "prod-alpha"
+        assert by_name["worker-01"]["Environment"] == "PROD"
+        assert by_name["worker-01"]["Datacenter"] == "HCI"
+        assert by_name["worker-01"]["Azure SKU (Machine Type)"] == "Standard_D16s_v3"
+        assert by_name["worker-01"]["Node Created At"] == "2026-01-15T12:00:00Z"
+        assert by_name["worker-01"]["Node vCPU"] == 16.0
+        assert by_name["worker-01"]["Node Memory (GB)"] == 64.0
+        assert by_name["worker-01"]["Node MAPID"] == "1234"
+        assert by_name["worker-01"]["TO Intake Number"] == "TO-99"
+        assert by_name["worker-01"]["LOB"] == "Payments"
+        assert by_name["worker-01"]["Licenses Consumed"] == 4
+        assert by_name["worker-01"]["License Status"] == "INCLUDED"
+
+        assert by_name["master-01"]["Azure SKU (Machine Type)"] == "Standard_D8s_v5"
+        assert by_name["master-01"]["Node vCPU"] == 8.0
+        assert by_name["master-01"]["Node Memory (GB)"] == 32.0
+        assert by_name["master-01"]["Licenses Consumed"] == 0
+        assert by_name["master-01"]["License Status"] == "EXCLUDED"
+
+        # CSV export respects selected columns and order
+        csv_res = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/export?format=csv"))
+        assert csv_res.status_code == 200
+        csv_lines = [line.strip() for line in csv_res.text.splitlines() if line.strip()]
+        assert csv_lines[0] == ",".join(selected_cols)
+        assert len(csv_lines) == 3
+
+        # JSON export respects selected columns
+        json_res = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/export?format=json"))
+        assert json_res.status_code == 200
+        exported_json = json_res.json()
+        assert len(exported_json) == 2
+        assert list(exported_json[0].keys()) == selected_cols
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

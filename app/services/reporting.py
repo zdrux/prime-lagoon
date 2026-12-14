@@ -2,21 +2,94 @@ import fnmatch
 import json
 import logging
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List
+from threading import Lock
+from typing import Any, Dict, Iterable, List, Optional
 
 from sqlmodel import Session, select
 
 from app.database import engine
-from app.models import Cluster, ReportRun, ReportRunCluster
-from app.services.ocp import fetch_resources
+from app.models import AppConfig, Cluster, ClusterSnapshot, LicenseRule, ReportRun, ReportRunCluster
+from app.services.license import calculate_licenses
+from app.services.ocp import fetch_resources, get_val, parse_cpu, parse_memory_to_gb
 
 
 logger = logging.getLogger(__name__)
 REPORT_RETENTION_DAYS = 30
 MAX_RECENT_REPORT_RUNS = 20
 _report_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ocp-report")
+_run_progress: Dict[int, Dict[str, Any]] = {}
+_run_progress_lock = Lock()
+
+
+def set_run_progress(run_id: int, message: str, **extra: Any) -> None:
+    payload: Dict[str, Any] = {
+        "message": message,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    payload.update(extra)
+    with _run_progress_lock:
+        _run_progress[run_id] = payload
+
+
+def get_run_progress(run_id: int) -> Optional[Dict[str, Any]]:
+    with _run_progress_lock:
+        state = _run_progress.get(run_id)
+        return dict(state) if state is not None else None
+
+
+def clear_run_progress(run_id: int) -> None:
+    with _run_progress_lock:
+        _run_progress.pop(run_id, None)
+
+
+def log_worker_future(future: Future, label: str = "Report worker") -> None:
+    try:
+        exc = future.exception()
+    except Exception:
+        return
+    if exc is not None:
+        logger.error("%s raised an unhandled exception", label, exc_info=exc)
+
+
+def recover_interrupted_report_runs() -> int:
+    """Mark any QUEUED/RUNNING report runs left behind by a previous pod lifecycle as FAILED."""
+    now = datetime.now(timezone.utc)
+    recovered = 0
+    with Session(engine) as session:
+        stale_runs = session.exec(
+            select(ReportRun).where(ReportRun.status.in_(["QUEUED", "RUNNING"]))
+        ).all()
+        for run in stale_runs:
+            run.status = "FAILED"
+            run.completed_at = now
+            if not run.expires_at:
+                run.expires_at = now + timedelta(days=REPORT_RETENTION_DAYS)
+            try:
+                summary = json.loads(run.summary_json) if run.summary_json else {}
+            except Exception:
+                summary = {}
+            summary["error"] = "Interrupted by server restart"
+            run.summary_json = json.dumps(summary)
+            session.add(run)
+
+            stale_clusters = session.exec(
+                select(ReportRunCluster).where(
+                    ReportRunCluster.run_id == run.id,
+                    ReportRunCluster.status.in_(["QUEUED", "RUNNING"]),
+                )
+            ).all()
+            for cr in stale_clusters:
+                cr.status = "FAILED"
+                cr.error = "Interrupted by server restart"
+                cr.completed_at = now
+                session.add(cr)
+            recovered += 1
+        if recovered:
+            session.commit()
+            logger.warning("Marked %s interrupted report run(s) as FAILED on startup", recovered)
+    return recovered
 
 
 def default_rbac_report_config() -> Dict[str, Any]:
@@ -232,7 +305,24 @@ SUPPORTED_REPORT_TYPES = {
     "rbac_access_membership",
     "k8s_resource_query",
     "thanos_promql_query",
+    "cluster_nodes",
 }
+
+CLUSTER_NODES_REPORT_COLUMNS: List[str] = [
+    "Cluster Name",
+    "Environment",
+    "Datacenter",
+    "Node Name",
+    "Azure SKU (Machine Type)",
+    "Node Created At",
+    "Node vCPU",
+    "Node Memory (GB)",
+    "Node MAPID",
+    "TO Intake Number",
+    "LOB",
+    "Licenses Consumed",
+    "License Status",
+]
 
 
 def validate_k8s_query_config(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -269,6 +359,20 @@ def validate_thanos_query_config(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def validate_cluster_nodes_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = dict(config or {})
+    raw_columns = cfg.get("columns")
+    if isinstance(raw_columns, list):
+        columns = list(dict.fromkeys(
+            str(col) for col in raw_columns if str(col) in CLUSTER_NODES_REPORT_COLUMNS
+        ))
+    else:
+        columns = []
+    if not columns:
+        columns = list(CLUSTER_NODES_REPORT_COLUMNS)
+    return {"columns": columns}
+
+
 def validate_report_config(report_type: str, config: Dict[str, Any]) -> Dict[str, Any]:
     if report_type == "rbac_access_membership":
         return validate_rbac_report_config(config)
@@ -276,6 +380,8 @@ def validate_report_config(report_type: str, config: Dict[str, Any]) -> Dict[str
         return validate_k8s_query_config(config)
     if report_type == "thanos_promql_query":
         return validate_thanos_query_config(config)
+    if report_type == "cluster_nodes":
+        return validate_cluster_nodes_config(config)
     raise ValueError(f"Unsupported report type: {report_type}")
 
 
@@ -365,6 +471,105 @@ def collect_thanos_promql_report(cluster: Cluster, config: Dict[str, Any]) -> Li
     return rows
 
 
+def _extract_machine_sku(machine: Dict[str, Any]) -> Optional[str]:
+    enriched_type = (machine.get("__enriched") or {}).get("vm_type")
+    if enriched_type and enriched_type != "-":
+        return str(enriched_type)
+    labels = (machine.get("metadata") or {}).get("labels") or {}
+    return (
+        get_val(machine, "spec.providerSpec.value.vmSize")
+        or get_val(machine, "spec.providerSpec.value.instanceType")
+        or labels.get("machine.openshift.io/instance-type")
+        or get_val(machine, "status.providerStatus.instanceType")
+    )
+
+
+def collect_cluster_nodes_report(
+    session: Session,
+    cluster: Cluster,
+    rules: List[LicenseRule],
+    default_include: bool,
+) -> List[Dict[str, Any]]:
+    """Collect all nodes from the latest successful snapshot for a cluster (no license exclusion filter)."""
+    snap = session.exec(
+        select(ClusterSnapshot)
+        .where(
+            ClusterSnapshot.cluster_id == cluster.id,
+            ClusterSnapshot.status == "Success",
+        )
+        .order_by(ClusterSnapshot.timestamp.desc())
+        .limit(1)
+    ).first()
+    if not snap or not snap.data_json:
+        return []
+
+    data = json.loads(snap.data_json)
+    nodes = data.get("nodes", []) or []
+    machines = data.get("machines", []) or []
+    lic_res = calculate_licenses(nodes, rules, default_include)
+    lic_details_map = {d["name"]: d for d in lic_res["details"]}
+
+    sku_by_node_name: Dict[str, str] = {}
+    sku_by_machine_ref: Dict[str, str] = {}
+    for machine in machines:
+        if not isinstance(machine, dict):
+            continue
+        sku = _extract_machine_sku(machine)
+        if not sku:
+            continue
+        node_ref_name = get_val(machine, "status.nodeRef.name")
+        if node_ref_name:
+            sku_by_node_name[str(node_ref_name)] = str(sku)
+        m_meta = machine.get("metadata") or {}
+        m_ns = m_meta.get("namespace")
+        m_name = m_meta.get("name")
+        if m_ns and m_name:
+            sku_by_machine_ref[f"{m_ns}/{m_name}"] = str(sku)
+
+    rows: List[Dict[str, Any]] = []
+    for node in nodes:
+        metadata = node.get("metadata", {}) or {}
+        name = metadata.get("name", "Unknown")
+        labels = metadata.get("labels", {}) or {}
+        annotations = metadata.get("annotations", {}) or {}
+
+        machine_ref = annotations.get("machine.openshift.io/machine")
+        machine_type = (
+            labels.get("node.kubernetes.io/instance-type")
+            or labels.get("beta.kubernetes.io/instance-type")
+            or sku_by_node_name.get(name)
+            or (sku_by_machine_ref.get(machine_ref) if machine_ref else None)
+            or "-"
+        )
+
+        capacity_info = node.get("__capacity", {}) or {}
+        if not capacity_info:
+            raw_cpu = get_val(node, "status.capacity.cpu")
+            raw_mem = get_val(node, "status.capacity.memory")
+            capacity_info = {
+                "cpu": parse_cpu(raw_cpu),
+                "memory_gb": parse_memory_to_gb(raw_mem),
+            }
+
+        lic_info = lic_details_map.get(name, {"licenses": 0, "status": "UNKNOWN"})
+        rows.append({
+            "Cluster Name": cluster.name,
+            "Environment": cluster.environment or "-",
+            "Datacenter": cluster.datacenter or "-",
+            "Node Name": name,
+            "Azure SKU (Machine Type)": machine_type,
+            "Node Created At": metadata.get("creationTimestamp"),
+            "Node vCPU": capacity_info.get("cpu", 0),
+            "Node Memory (GB)": round(capacity_info.get("memory_gb", 0), 1),
+            "Node MAPID": labels.get("mapid", "-"),
+            "TO Intake Number": labels.get("intake_number", "-"),
+            "LOB": labels.get("lob", "-"),
+            "Licenses Consumed": lic_info["licenses"],
+            "License Status": lic_info["status"],
+        })
+    return rows
+
+
 def collect_rbac_report(cluster: Cluster, config: Dict[str, Any]) -> List[Dict[str, Any]]:
     role_bindings = fetch_resources(cluster, "rbac.authorization.k8s.io/v1", "RoleBinding", timeout=60)
     cluster_role_bindings = fetch_resources(cluster, "rbac.authorization.k8s.io/v1", "ClusterRoleBinding", timeout=60)
@@ -379,89 +584,132 @@ def _summarize(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def execute_report_run(run_id: int) -> None:
-    with Session(engine) as session:
-        run = session.get(ReportRun, run_id)
-        if not run:
-            return
-        run.status = "RUNNING"
-        run.started_at = datetime.now(timezone.utc)
-        session.add(run)
-        session.commit()
-
-        try:
-            config = validate_report_config(run.report_type, json.loads(run.config_json))
-            cluster_runs = session.exec(
-                select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.id)
-            ).all()
-            all_rows: List[Dict[str, Any]] = []
-            completed_clusters = 0
-            failed_clusters = 0
-
-            for cluster_run in cluster_runs:
-                cluster = session.get(Cluster, cluster_run.cluster_id)
-                cluster_run.status = "RUNNING"
-                cluster_run.started_at = datetime.now(timezone.utc)
-                session.add(cluster_run)
-                session.commit()
-
-                try:
-                    if not cluster:
-                        raise ValueError("Cluster no longer exists")
-                    if run.report_type == "k8s_resource_query":
-                        rows = collect_k8s_resource_report(cluster, config)
-                    elif run.report_type == "thanos_promql_query":
-                        rows = collect_thanos_promql_report(cluster, config)
-                    else:
-                        rows = collect_rbac_report(cluster, config)
-                    cluster_run.results_json = json.dumps(rows, default=str)
-                    cluster_run.row_count = len(rows)
-                    cluster_run.status = "COMPLETED"
-                    completed_clusters += 1
-                    all_rows.extend(rows)
-                except Exception as exc:
-                    logger.exception("Report run %s failed for cluster %s", run.id, cluster_run.cluster_name)
-                    cluster_run.status = "FAILED"
-                    cluster_run.error = str(exc)[:1000]
-                    failed_clusters += 1
-                finally:
-                    cluster_run.completed_at = datetime.now(timezone.utc)
-                    session.add(cluster_run)
-                    progress_summary = _summarize(all_rows)
-                    progress_summary.update({
-                        "cluster_count": len(cluster_runs),
-                        "completed_clusters": completed_clusters,
-                        "failed_clusters": failed_clusters,
-                    })
-                    run.summary_json = json.dumps(progress_summary)
-                    session.add(run)
-                    session.commit()
-
-            summary = _summarize(all_rows)
-            summary.update({
-                "cluster_count": len(cluster_runs),
-                "completed_clusters": completed_clusters,
-                "failed_clusters": failed_clusters,
-            })
-            run.summary_json = json.dumps(summary)
-            if failed_clusters == 0:
-                run.status = "COMPLETED"
-            elif completed_clusters:
-                run.status = "PARTIAL"
-            else:
-                run.status = "FAILED"
-        except Exception as exc:
-            logger.exception("Report run %s failed", run.id)
-            run.status = "FAILED"
-            run.summary_json = json.dumps({"error": str(exc)[:1000]})
-        finally:
-            run.completed_at = datetime.now(timezone.utc)
-            run.expires_at = run.completed_at + timedelta(days=REPORT_RETENTION_DAYS)
+    try:
+        with Session(engine) as session:
+            run = session.get(ReportRun, run_id)
+            if not run:
+                return
+            run.status = "RUNNING"
+            run.started_at = datetime.now(timezone.utc)
             session.add(run)
             session.commit()
+            set_run_progress(run_id, "Starting report run…")
+
+            try:
+                config = validate_report_config(run.report_type, json.loads(run.config_json))
+                cluster_runs = session.exec(
+                    select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.id)
+                ).all()
+                all_rows: List[Dict[str, Any]] = []
+                completed_clusters = 0
+                failed_clusters = 0
+                total_clusters = len(cluster_runs)
+                license_rules: List[LicenseRule] = []
+                license_default_include = False
+                if run.report_type == "cluster_nodes":
+                    license_rules = session.exec(
+                        select(LicenseRule)
+                        .where(LicenseRule.is_active == True)
+                        .order_by(LicenseRule.order, LicenseRule.id)
+                    ).all()
+                    license_default_include = (
+                        (session.get(AppConfig, "LICENSE_DEFAULT_INCLUDE") or AppConfig(value="False")).value.lower() == "true"
+                    )
+
+                for idx, cluster_run in enumerate(cluster_runs, start=1):
+                    cluster = session.get(Cluster, cluster_run.cluster_id)
+                    cluster_run.status = "RUNNING"
+                    cluster_run.started_at = datetime.now(timezone.utc)
+                    session.add(cluster_run)
+                    session.commit()
+
+                    step_label = (
+                        f"Querying {config.get('api_version', '')}/{config.get('kind', 'resources')}"
+                        if run.report_type == "k8s_resource_query"
+                        else "Running PromQL query"
+                        if run.report_type == "thanos_promql_query"
+                        else "Collecting cluster nodes from latest snapshot"
+                        if run.report_type == "cluster_nodes"
+                        else "Fetching RoleBindings, ClusterRoleBindings, and Groups"
+                    )
+                    set_run_progress(
+                        run_id,
+                        f"{cluster_run.cluster_name} ({idx}/{total_clusters}) · {step_label}",
+                        cluster_name=cluster_run.cluster_name,
+                        cluster_index=idx,
+                        cluster_count=total_clusters,
+                        detail=step_label,
+                    )
+
+                    try:
+                        if not cluster:
+                            raise ValueError("Cluster no longer exists")
+                        if run.report_type == "k8s_resource_query":
+                            rows = collect_k8s_resource_report(cluster, config)
+                        elif run.report_type == "thanos_promql_query":
+                            rows = collect_thanos_promql_report(cluster, config)
+                        elif run.report_type == "cluster_nodes":
+                            rows = collect_cluster_nodes_report(session, cluster, license_rules, license_default_include)
+                        else:
+                            rows = collect_rbac_report(cluster, config)
+                        cluster_run.results_json = json.dumps(rows, default=str)
+                        cluster_run.row_count = len(rows)
+                        cluster_run.status = "COMPLETED"
+                        completed_clusters += 1
+                        all_rows.extend(rows)
+                    except Exception as exc:
+                        logger.exception("Report run %s failed for cluster %s", run.id, cluster_run.cluster_name)
+                        cluster_run.status = "FAILED"
+                        cluster_run.error = str(exc)[:1000]
+                        failed_clusters += 1
+                    finally:
+                        cluster_run.completed_at = datetime.now(timezone.utc)
+                        session.add(cluster_run)
+                        progress_summary = _summarize(all_rows)
+                        progress_summary.update({
+                            "cluster_count": total_clusters,
+                            "completed_clusters": completed_clusters,
+                            "failed_clusters": failed_clusters,
+                        })
+                        run.summary_json = json.dumps(progress_summary)
+                        session.add(run)
+                        try:
+                            session.commit()
+                        except Exception:
+                            session.rollback()
+                            raise
+
+                summary = _summarize(all_rows)
+                summary.update({
+                    "cluster_count": total_clusters,
+                    "completed_clusters": completed_clusters,
+                    "failed_clusters": failed_clusters,
+                })
+                run.summary_json = json.dumps(summary)
+                if failed_clusters == 0:
+                    run.status = "COMPLETED"
+                elif completed_clusters:
+                    run.status = "PARTIAL"
+                else:
+                    run.status = "FAILED"
+            except Exception as exc:
+                logger.exception("Report run %s failed", run.id)
+                session.rollback()
+                run = session.get(ReportRun, run_id) or run
+                run.status = "FAILED"
+                run.summary_json = json.dumps({"error": str(exc)[:1000]})
+            finally:
+                run.completed_at = datetime.now(timezone.utc)
+                run.expires_at = run.completed_at + timedelta(days=REPORT_RETENTION_DAYS)
+                session.add(run)
+                session.commit()
+    finally:
+        clear_run_progress(run_id)
 
 
 def start_report_run(run_id: int) -> None:
-    _report_executor.submit(execute_report_run, run_id)
+    future = _report_executor.submit(execute_report_run, run_id)
+    future.add_done_callback(lambda f: log_worker_future(f, f"Report run {run_id}"))
 
 
 def cleanup_expired_report_runs(session: Session) -> int:

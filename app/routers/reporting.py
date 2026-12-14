@@ -14,8 +14,10 @@ from app.dependencies import get_current_user, operator_allowed
 from app.models import Cluster, ReportRun, ReportRunCluster, ReportTemplate, User
 from app.services.page_access import require_page_access, require_page_edit_access
 from app.services.reporting import (
+    CLUSTER_NODES_REPORT_COLUMNS,
     SUPPORTED_REPORT_TYPES,
     cleanup_expired_report_runs,
+    get_run_progress,
     start_report_run,
     validate_rbac_report_config,
     validate_report_config,
@@ -245,7 +247,8 @@ def create_report_run(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    run_name = (payload.name or (template.name if template else "Ad-hoc RBAC report")).strip()
+    default_run_name = "Cluster nodes report" if report_type == "cluster_nodes" else "Ad-hoc RBAC report"
+    run_name = (payload.name or (template.name if template else default_run_name)).strip()
     if not run_name:
         raise HTTPException(status_code=400, detail="Report name is required")
     run = ReportRun(
@@ -305,6 +308,7 @@ def get_report_run(
         }
         for item in cluster_runs
     ]
+    result["progress"] = get_run_progress(run.id) if run.status in {"QUEUED", "RUNNING"} else None
     return result
 
 
@@ -391,11 +395,31 @@ def export_report_results(
     rows = _report_rows(session, run_id)
     safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in run.template_name)[:80]
     if format == "json":
-        body = json.dumps(rows, indent=2)
+        if run.report_type == "cluster_nodes":
+            cfg = json.loads(run.config_json or "{}")
+            selected_cols = [c for c in (cfg.get("columns") or CLUSTER_NODES_REPORT_COLUMNS) if c in CLUSTER_NODES_REPORT_COLUMNS] or list(CLUSTER_NODES_REPORT_COLUMNS)
+            export_rows = [{col: row.get(col) for col in selected_cols} for row in rows]
+        else:
+            export_rows = rows
+        body = json.dumps(export_rows, indent=2)
         return StreamingResponse(
             iter([body]),
             media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="{safe_name}_{run.id}.json"'},
+        )
+
+    if run.report_type == "cluster_nodes":
+        cfg = json.loads(run.config_json or "{}")
+        columns = [c for c in (cfg.get("columns") or CLUSTER_NODES_REPORT_COLUMNS) if c in CLUSTER_NODES_REPORT_COLUMNS] or list(CLUSTER_NODES_REPORT_COLUMNS)
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: _csv_safe(row.get(key)) for key in columns})
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}_{run.id}.csv"'},
         )
 
     if run.report_type == "namespace_cpu":

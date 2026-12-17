@@ -9141,6 +9141,31 @@ function expandUniversalSearchScope(scope, targetLimit) {
 }
 
 let _uSearchAbort = null;
+const _uSearchCache = new Map();
+const _uSearchCacheTTL = 30000;
+const _uSearchCacheMax = 60;
+
+function _uSearchCacheKey(q, scope, limit) {
+    return `${(q || '').trim().toLowerCase()}|${scope || 'all'}|${limit || ''}`;
+}
+
+function _uSearchCacheGet(key) {
+    const hit = _uSearchCache.get(key);
+    if (!hit) return null;
+    if (Date.now() - hit.ts > _uSearchCacheTTL) {
+        _uSearchCache.delete(key);
+        return null;
+    }
+    return hit.data;
+}
+
+function _uSearchCacheSet(key, data) {
+    if (_uSearchCache.size >= _uSearchCacheMax) {
+        const oldestKey = _uSearchCache.keys().next().value;
+        if (oldestKey !== undefined) _uSearchCache.delete(oldestKey);
+    }
+    _uSearchCache.set(key, { ts: Date.now(), data });
+}
 
 function setUniversalSearchLoading(isLoading) {
     const icon = document.getElementById('universal-search-icon');
@@ -9157,8 +9182,23 @@ function handleUniversalSearchInput() {
         _uSearchLimits = {};
     }
     clearTimeout(_uSearchTimer);
+    const scope = _uSearchScope || 'all';
+    const limit = scope !== 'all' ? String(_uSearchLimits[scope] || 100) : '';
+    const cached = _uSearchCacheGet(_uSearchCacheKey(q, scope, limit));
+    if (cached) {
+        if (_uSearchAbort) {
+            try { _uSearchAbort.abort(); } catch (_) {}
+            _uSearchAbort = null;
+        }
+        _uSearchLastQuery = q;
+        _uSearchLastData = cached;
+        updateUniversalSearchScopeCounts(cached);
+        renderUniversalSearchResults(cached);
+        setUniversalSearchLoading(false);
+        return;
+    }
     setUniversalSearchLoading(true);
-    _uSearchTimer = setTimeout(() => fetchUniversalSearch(q), 180);
+    _uSearchTimer = setTimeout(() => fetchUniversalSearch(q), 90);
 }
 
 function updateUniversalSearchScopeCounts(data) {
@@ -9196,6 +9236,22 @@ function updateUniversalSearchScopeCounts(data) {
 async function fetchUniversalSearch(q) {
     const box = document.getElementById('universal-search-results');
     if (!box) return;
+    const scope = _uSearchScope || 'all';
+    const limit = scope !== 'all' ? String(_uSearchLimits[scope] || 100) : '';
+    const cacheKey = _uSearchCacheKey(q, scope, limit);
+    const cached = _uSearchCacheGet(cacheKey);
+    if (cached) {
+        if (_uSearchAbort) {
+            try { _uSearchAbort.abort(); } catch (_) {}
+            _uSearchAbort = null;
+        }
+        _uSearchLastQuery = (q || '').trim();
+        _uSearchLastData = cached;
+        updateUniversalSearchScopeCounts(cached);
+        renderUniversalSearchResults(cached);
+        setUniversalSearchLoading(false);
+        return;
+    }
     if (_uSearchAbort) {
         try { _uSearchAbort.abort(); } catch (_) {}
     }
@@ -9204,13 +9260,14 @@ async function fetchUniversalSearch(q) {
     try {
         const params = new URLSearchParams();
         params.set('q', q);
-        params.set('scope', _uSearchScope || 'all');
-        if (_uSearchScope && _uSearchScope !== 'all') {
-            params.set('limit', String(_uSearchLimits[_uSearchScope] || 100));
+        params.set('scope', scope);
+        if (limit) {
+            params.set('limit', limit);
         }
         const res = await fetch('/api/dashboard/search?' + params.toString(), { signal: _uSearchAbort.signal });
         if (!res.ok) throw new Error('Search failed');
         const data = await res.json();
+        _uSearchCacheSet(cacheKey, data);
         _uSearchLastQuery = (q || '').trim();
         _uSearchLastData = data;
         updateUniversalSearchScopeCounts(data);

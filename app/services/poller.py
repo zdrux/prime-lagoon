@@ -539,6 +539,22 @@ def poll_cluster(
         elapsed = round(time.monotonic() - cluster_start, 1)
         logger.info(f"Snapshot saved for {cluster.name} (status={status}, elapsed={elapsed}s)")
 
+        # Keep in-memory global search index warm with the freshly polled dicts (avoids re-parsing JSON on next search)
+        if status == "Success" and snapshot.id is not None and cluster.id is not None:
+            try:
+                from app.routers.dashboard import update_search_index_for_cluster
+                update_search_index_for_cluster(
+                    cluster_id=cluster.id,
+                    snap_id=snapshot.id,
+                    data=snapshot_data,
+                    rdata=redis_data,
+                    kdata=kafka_data,
+                    adata=argocd_data,
+                    sm=sm_data,
+                )
+            except Exception as idx_err:
+                logger.warning(f"Failed to update search index for {cluster.name}: {idx_err}")
+
         # 4b. Compact older snapshots for this cluster
         if status == "Success" and snapshot.id is not None:
             try:

@@ -129,6 +129,15 @@ def create_db_and_tables():
                 conn.commit()
                 print("MIGRATION: Success.")
 
+            # Covering index for latest successful snapshot lookup per cluster (global search & dashboard)
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_clustersnapshot_cluster_status_id "
+                    "ON clustersnapshot (cluster_id, status, id)"
+                )
+            )
+            conn.commit()
+
     except Exception as e:
         print(f"MIGRATION ERROR: {e}")
 

@@ -17,6 +17,11 @@ async def lifespan(app: FastAPI):
     # Start Scheduler
     from app.services.scheduler import start_scheduler
     start_scheduler()
+
+    # Pre-warm global search index in background so the first search is instant
+    import threading
+    from app.routers.dashboard import warm_search_index
+    threading.Thread(target=warm_search_index, name="search-index-warmup", daemon=True).start()
     yield
 
 app = FastAPI(lifespan=lifespan)

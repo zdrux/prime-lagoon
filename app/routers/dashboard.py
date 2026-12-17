@@ -2521,231 +2521,362 @@ def get_resource_trends_diffs(
 
 
 _SEARCH_INDEX_LOCK = Lock()
-# cluster_id -> {"snap_id": int, "projects": [(name, name_l, mapid, mapid_l)], "nodes": [(name, name_l, mapid, mapid_l, vcpu)]}
+_SEARCH_INDEX_BUILD_LOCK = Lock()
+# cluster_id -> {"snap_id": int, "projects": [...], "nodes": [...], ...}
 _SEARCH_INDEX: Dict[int, Dict[str, Any]] = {}
 
+_SEARCH_META_LOCK = Lock()
+_SEARCH_META_TTL_SECONDS = 15.0
+# id(bind) -> {"ts": float, "clusters": [...], "app_mappings": {...}, "latest_map": {...}}
+_SEARCH_META_CACHE: Dict[int, Dict[str, Any]] = {}
 
-def _get_search_index(session: Session, cluster_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+
+def invalidate_search_meta_cache() -> None:
+    with _SEARCH_META_LOCK:
+        _SEARCH_META_CACHE.clear()
+
+
+def _parse_json_dict(raw: Optional[str]) -> Dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _build_search_index_entry(
+    snap_id: int,
+    data: Optional[Dict[str, Any]] = None,
+    rdata: Optional[Dict[str, Any]] = None,
+    kdata: Optional[Dict[str, Any]] = None,
+    adata: Optional[Dict[str, Any]] = None,
+    sm: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    proj_entries = []
+    node_entries = []
+    operator_entries = []
+    pvc_entries = []
+    redis_cluster_entries = []
+    redis_db_entries = []
+    kafka_topic_entries = []
+    argocd_app_entries = []
+    service_mesh_entries = []
+
+    if isinstance(data, dict) and data:
+        for proj in data.get("projects") or []:
+            meta = proj.get("metadata") or {}
+            p_name = meta.get("name") or ""
+            labels = meta.get("labels") or {}
+            p_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
+            proj_entries.append((p_name, p_name.lower(), p_mapid, p_mapid.lower()))
+        for node in data.get("nodes") or []:
+            meta = node.get("metadata") or {}
+            n_name = meta.get("name") or ""
+            labels = meta.get("labels") or {}
+            n_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
+            cap = (node.get("status") or {}).get("capacity") or {}
+            vcpu = cap.get("cpu", "-")
+            node_entries.append((n_name, n_name.lower(), n_mapid, n_mapid.lower(), vcpu))
+        seen_ops = set()
+        for csv in data.get("csvs") or []:
+            if not isinstance(csv, dict):
+                continue
+            meta = csv.get("metadata") or {}
+            spec = csv.get("spec") or {}
+            status = csv.get("status") or {}
+            c_name = str(meta.get("name") or "")
+            c_ns = str(meta.get("namespace") or "")
+            c_display = str(spec.get("displayName") or c_name)
+            c_ver = str(spec.get("version") or "")
+            c_phase = str(status.get("phase") or "")
+            dedup_key = (c_display.lower(), c_ver.lower())
+            if not c_name or dedup_key in seen_ops:
+                continue
+            seen_ops.add(dedup_key)
+            hay = f"operator {c_name} {c_display} {c_ver} {c_ns}".lower()
+            operator_entries.append((c_name, c_display, c_ver, c_ns, c_phase, hay))
+        for pvc in data.get("persistentvolumeclaims") or []:
+            if not isinstance(pvc, dict):
+                continue
+            meta = pvc.get("metadata") or {}
+            spec = pvc.get("spec") or {}
+            status = pvc.get("status") or {}
+            pvc_name = str(meta.get("name") or "")
+            pvc_ns = str(meta.get("namespace") or "")
+            sc = str(spec.get("storageClassName") or "")
+            cap = str((status.get("capacity") or {}).get("storage") or ((spec.get("resources") or {}).get("requests") or {}).get("storage") or "")
+            phase = str(status.get("phase") or "")
+            if not pvc_name:
+                continue
+            hay = f"pvc storage {pvc_name} {pvc_ns} {sc}".lower()
+            pvc_entries.append((pvc_name, pvc_ns, sc, cap, phase, hay))
+
+    if isinstance(rdata, dict) and rdata.get("is_active"):
+        op_ver = rdata.get("operator_version") or ""
+        rec_tag = rdata.get("rec_image_tag") or ""
+        api_status = rdata.get("api_status") or "unconfigured"
+        db_count = int(rdata.get("database_count") or len(rdata.get("databases") or []))
+        rec_instances = rdata.get("rec_instances") or []
+        if rec_instances:
+            for rec in rec_instances:
+                if not isinstance(rec, dict):
+                    continue
+                r_name = rec.get("name") or "rec"
+                r_ns = rec.get("namespace") or ""
+                r_tag = rec.get("image_tag") or rec_tag
+                hay = f"redis {r_name} {r_ns} {op_ver} {r_tag}".lower()
+                redis_cluster_entries.append((r_name, r_ns, op_ver, r_tag, api_status, db_count, hay))
+        else:
+            hay = f"redis {op_ver} {rec_tag}".lower()
+            redis_cluster_entries.append(("Redis Enterprise", "", op_ver, rec_tag, api_status, db_count, hay))
+        for db in rdata.get("databases") or []:
+            if not isinstance(db, dict):
+                continue
+            db_name = str(db.get("name") or "")
+            db_ver = str(db.get("redis_version") or "Unknown")
+            mods = [
+                f"{m.get('display_name') or m.get('module_name') or ''} {m.get('semantic_version') or ''}".strip()
+                for m in (db.get("modules") or [])
+                if isinstance(m, dict)
+            ]
+            hay = f"redis {db_name} {db_ver} {' '.join(mods)}".lower()
+            redis_db_entries.append((db_name, db_ver, mods, bool(db.get("is_lagging", False)), hay))
+
+    if isinstance(kdata, dict) and kdata.get("is_active"):
+        for t in kdata.get("topics") or []:
+            if not isinstance(t, dict):
+                continue
+            t_name = str(t.get("topic_name") or "")
+            t_ns = str(t.get("namespace") or "")
+            t_kc = str(t.get("kafka_cluster") or "")
+            t_storage = t.get("storage_bytes")
+            t_ret_pct = t.get("retention_used_pct")
+            t_managed = bool(t.get("managed", False))
+            t_flags = list(t.get("risk_flags") or [])
+            hay = f"kafka topic {t_name} {t_ns} {t_kc} {' '.join(t_flags)}".lower()
+            kafka_topic_entries.append((t_name, t_ns, t_kc, t_storage, t_ret_pct, t_managed, t_flags, hay))
+
+    if isinstance(adata, dict) and adata.get("is_active"):
+        for app_item in adata.get("applications") or []:
+            if not isinstance(app_item, dict):
+                continue
+            a_name = str(app_item.get("name") or "")
+            a_ns = str(app_item.get("namespace") or "")
+            a_proj = str(app_item.get("project") or "default")
+            a_sync = str(app_item.get("sync_status") or "Unknown")
+            a_health = str(app_item.get("health_status") or "Unknown")
+            a_repo = str(app_item.get("repo_url") or "")
+            if not a_name:
+                continue
+            hay = f"argocd {a_name} {a_ns} {a_proj} {a_sync} {a_health} {a_repo}".lower()
+            argocd_app_entries.append((a_name, a_ns, a_proj, a_sync, a_health, hay))
+
+    if isinstance(sm, dict) and sm.get("is_active"):
+        for cp in sm.get("control_planes") or []:
+            if not isinstance(cp, dict):
+                continue
+            cp_name = str(cp.get("name") or "")
+            cp_ns = str(cp.get("namespace") or "")
+            cp_ver = str(cp.get("version") or "")
+            cp_type = str(cp.get("type") or "")
+            hay = f"servicemesh mesh controlplane {cp_name} {cp_ns} {cp_ver} {cp_type}".lower()
+            service_mesh_entries.append(("ControlPlane", cp_name, cp_ns, cp_ver or cp_type, [], hay))
+        traffic = sm.get("traffic") or {}
+        for gw in traffic.get("gateways") or []:
+            if not isinstance(gw, dict):
+                continue
+            gw_name = str(gw.get("name") or "")
+            gw_ns = str(gw.get("namespace") or "")
+            gw_hosts = []
+            for srv in gw.get("servers") or []:
+                if isinstance(srv, dict):
+                    gw_hosts.extend([str(h) for h in (srv.get("hosts") or []) if h])
+            hay = f"servicemesh mesh gateway {gw_name} {gw_ns} {' '.join(gw_hosts)}".lower()
+            service_mesh_entries.append(("Gateway", gw_name, gw_ns, "", gw_hosts[:3], hay))
+        for vs in traffic.get("virtual_services") or []:
+            if not isinstance(vs, dict):
+                continue
+            vs_name = str(vs.get("name") or "")
+            vs_ns = str(vs.get("namespace") or "")
+            vs_hosts = [str(h) for h in (vs.get("hosts") or []) if h]
+            vs_gws = [str(g) for g in (vs.get("gateways") or []) if g]
+            hay = f"servicemesh mesh virtualservice {vs_name} {vs_ns} {' '.join(vs_hosts)} {' '.join(vs_gws)}".lower()
+            service_mesh_entries.append(("VirtualService", vs_name, vs_ns, "", vs_hosts[:3], hay))
+
+    return {
+        "snap_id": snap_id,
+        "projects": proj_entries,
+        "nodes": node_entries,
+        "operators": operator_entries,
+        "pvcs": pvc_entries,
+        "redis_clusters": redis_cluster_entries,
+        "redis_databases": redis_db_entries,
+        "kafka_topics": kafka_topic_entries,
+        "argocd_apps": argocd_app_entries,
+        "service_mesh": service_mesh_entries,
+    }
+
+
+def update_search_index_for_cluster(
+    cluster_id: int,
+    snap_id: int,
+    data: Optional[Dict[str, Any]] = None,
+    rdata: Optional[Dict[str, Any]] = None,
+    kdata: Optional[Dict[str, Any]] = None,
+    adata: Optional[Dict[str, Any]] = None,
+    sm: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Update the in-memory search index directly from freshly polled snapshot dicts."""
+    entry = _build_search_index_entry(snap_id, data=data, rdata=rdata, kdata=kdata, adata=adata, sm=sm)
+    with _SEARCH_INDEX_LOCK:
+        _SEARCH_INDEX[cluster_id] = entry
+    invalidate_search_meta_cache()
+
+
+def _get_search_metadata(session: Session) -> Dict[str, Any]:
+    """Return clusters, MAPID mappings, and latest successful snapshot IDs with short-TTL caching."""
+    from app.models import MapIdAppMapping
+
+    bind_key = id(session.get_bind())
+    now = time.monotonic()
+    with _SEARCH_INDEX_LOCK:
+        index_has_entries = bool(_SEARCH_INDEX)
+
+    if index_has_entries:
+        with _SEARCH_META_LOCK:
+            cached = _SEARCH_META_CACHE.get(bind_key)
+            if cached and (now - cached["ts"]) < _SEARCH_META_TTL_SECONDS:
+                return cached
+
+    cluster_rows = session.exec(select(Cluster).order_by(Cluster.name)).all()
+    clusters = [
+        {
+            "id": c.id,
+            "name": c.name,
+            "name_l": (c.name or "").lower(),
+            "environment": c.environment or "DEV",
+            "env_l": (c.environment or "DEV").lower(),
+            "datacenter": c.datacenter or "Azure",
+            "dc_l": (c.datacenter or "Azure").lower(),
+            "api_url": c.api_url,
+        }
+        for c in cluster_rows
+    ]
+    app_mappings = {
+        m.mapid.lower(): {
+            "mapid": m.mapid,
+            "app_name": m.app_name,
+            "app_name_l": (m.app_name or "").lower(),
+            "lob": m.lob,
+        }
+        for m in session.exec(select(MapIdAppMapping)).all()
+    }
+    cluster_ids = [c["id"] for c in clusters if c["id"] is not None]
+    latest_map: Dict[int, int] = {}
+    if cluster_ids:
+        latest_rows = session.exec(
+            select(ClusterSnapshot.cluster_id, func.max(ClusterSnapshot.id))
+            .where(
+                ClusterSnapshot.cluster_id.in_(cluster_ids),
+                ClusterSnapshot.status == "Success",
+            )
+            .group_by(ClusterSnapshot.cluster_id)
+        ).all()
+        latest_map = {cid: sid for cid, sid in latest_rows if sid is not None}
+
+    meta = {
+        "ts": time.monotonic(),
+        "clusters": clusters,
+        "app_mappings": app_mappings,
+        "latest_map": latest_map,
+    }
+    with _SEARCH_META_LOCK:
+        _SEARCH_META_CACHE[bind_key] = meta
+    return meta
+
+
+def _get_search_index(
+    session: Session,
+    cluster_ids: List[int],
+    latest_map: Optional[Dict[int, int]] = None,
+) -> Dict[int, Dict[str, Any]]:
     if not cluster_ids:
         return {}
-    latest_rows = session.exec(
-        select(ClusterSnapshot.cluster_id, func.max(ClusterSnapshot.id))
-        .where(
-            ClusterSnapshot.cluster_id.in_(cluster_ids),
-            ClusterSnapshot.status == "Success",
-        )
-        .group_by(ClusterSnapshot.cluster_id)
-    ).all()
-    latest_map = {cid: sid for cid, sid in latest_rows if sid is not None}
+    if latest_map is None:
+        latest_rows = session.exec(
+            select(ClusterSnapshot.cluster_id, func.max(ClusterSnapshot.id))
+            .where(
+                ClusterSnapshot.cluster_id.in_(cluster_ids),
+                ClusterSnapshot.status == "Success",
+            )
+            .group_by(ClusterSnapshot.cluster_id)
+        ).all()
+        latest_map = {cid: sid for cid, sid in latest_rows if sid is not None}
 
-    stale_ids = []
+    # Fast path: check if everything is already warm in memory
+    needs_build = False
     with _SEARCH_INDEX_LOCK:
         for cid, sid in latest_map.items():
             cached = _SEARCH_INDEX.get(cid)
             if not cached or cached.get("snap_id") != sid:
-                stale_ids.append(sid)
+                needs_build = True
+                break
+        if not needs_build:
+            return {cid: _SEARCH_INDEX[cid] for cid in latest_map if cid in _SEARCH_INDEX}
 
-    if stale_ids:
-        snaps = session.exec(
-            select(
-                ClusterSnapshot.id,
-                ClusterSnapshot.cluster_id,
-                ClusterSnapshot.data_json,
-                ClusterSnapshot.redis_json,
-                ClusterSnapshot.kafka_json,
-                ClusterSnapshot.argocd_json,
-                ClusterSnapshot.service_mesh_json,
-            )
-            .where(ClusterSnapshot.id.in_(stale_ids))
-        ).all()
-        updates: Dict[int, Dict[str, Any]] = {}
-        for sid, cid, raw_json, raw_redis_json, raw_kafka_json, raw_argocd_json, raw_sm_json in snaps:
-            proj_entries = []
-            node_entries = []
-            operator_entries = []
-            pvc_entries = []
-            redis_cluster_entries = []
-            redis_db_entries = []
-            kafka_topic_entries = []
-            argocd_app_entries = []
-            service_mesh_entries = []
-            if raw_json:
-                try:
-                    data = json.loads(raw_json)
-                except Exception:
-                    data = {}
-                for proj in data.get("projects") or []:
-                    meta = proj.get("metadata") or {}
-                    p_name = meta.get("name") or ""
-                    labels = meta.get("labels") or {}
-                    p_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
-                    proj_entries.append((p_name, p_name.lower(), p_mapid, p_mapid.lower()))
-                for node in data.get("nodes") or []:
-                    meta = node.get("metadata") or {}
-                    n_name = meta.get("name") or ""
-                    labels = meta.get("labels") or {}
-                    n_mapid = str(labels.get("mapid") or labels.get("MAPID") or "").strip()
-                    cap = (node.get("status") or {}).get("capacity") or {}
-                    vcpu = cap.get("cpu", "-")
-                    node_entries.append((n_name, n_name.lower(), n_mapid, n_mapid.lower(), vcpu))
-                seen_ops = set()
-                for csv in data.get("csvs") or []:
-                    if not isinstance(csv, dict):
-                        continue
-                    meta = csv.get("metadata") or {}
-                    spec = csv.get("spec") or {}
-                    status = csv.get("status") or {}
-                    c_name = str(meta.get("name") or "")
-                    c_ns = str(meta.get("namespace") or "")
-                    c_display = str(spec.get("displayName") or c_name)
-                    c_ver = str(spec.get("version") or "")
-                    c_phase = str(status.get("phase") or "")
-                    dedup_key = (c_display.lower(), c_ver.lower())
-                    if not c_name or dedup_key in seen_ops:
-                        continue
-                    seen_ops.add(dedup_key)
-                    hay = f"operator {c_name} {c_display} {c_ver} {c_ns}".lower()
-                    operator_entries.append((c_name, c_display, c_ver, c_ns, c_phase, hay))
-                for pvc in data.get("persistentvolumeclaims") or []:
-                    if not isinstance(pvc, dict):
-                        continue
-                    meta = pvc.get("metadata") or {}
-                    spec = pvc.get("spec") or {}
-                    status = pvc.get("status") or {}
-                    pvc_name = str(meta.get("name") or "")
-                    pvc_ns = str(meta.get("namespace") or "")
-                    sc = str(spec.get("storageClassName") or "")
-                    cap = str((status.get("capacity") or {}).get("storage") or ((spec.get("resources") or {}).get("requests") or {}).get("storage") or "")
-                    phase = str(status.get("phase") or "")
-                    if not pvc_name:
-                        continue
-                    hay = f"pvc storage {pvc_name} {pvc_ns} {sc}".lower()
-                    pvc_entries.append((pvc_name, pvc_ns, sc, cap, phase, hay))
-            if raw_redis_json:
-                try:
-                    rdata = json.loads(raw_redis_json)
-                except Exception:
-                    rdata = {}
-                if isinstance(rdata, dict) and rdata.get("is_active"):
-                    op_ver = rdata.get("operator_version") or ""
-                    rec_tag = rdata.get("rec_image_tag") or ""
-                    api_status = rdata.get("api_status") or "unconfigured"
-                    db_count = int(rdata.get("database_count") or len(rdata.get("databases") or []))
-                    rec_instances = rdata.get("rec_instances") or []
-                    if rec_instances:
-                        for rec in rec_instances:
-                            if not isinstance(rec, dict):
-                                continue
-                            r_name = rec.get("name") or "rec"
-                            r_ns = rec.get("namespace") or ""
-                            r_tag = rec.get("image_tag") or rec_tag
-                            hay = f"redis {r_name} {r_ns} {op_ver} {r_tag}".lower()
-                            redis_cluster_entries.append((r_name, r_ns, op_ver, r_tag, api_status, db_count, hay))
-                    else:
-                        hay = f"redis {op_ver} {rec_tag}".lower()
-                        redis_cluster_entries.append(("Redis Enterprise", "", op_ver, rec_tag, api_status, db_count, hay))
-                    for db in rdata.get("databases") or []:
-                        if not isinstance(db, dict):
-                            continue
-                        db_name = str(db.get("name") or "")
-                        db_ver = str(db.get("redis_version") or "Unknown")
-                        mods = [
-                            f"{m.get('display_name') or m.get('module_name') or ''} {m.get('semantic_version') or ''}".strip()
-                            for m in (db.get("modules") or [])
-                            if isinstance(m, dict)
-                        ]
-                        hay = f"redis {db_name} {db_ver} {' '.join(mods)}".lower()
-                        redis_db_entries.append((db_name, db_ver, mods, bool(db.get("is_lagging", False)), hay))
-            if raw_kafka_json:
-                try:
-                    kdata = json.loads(raw_kafka_json)
-                except Exception:
-                    kdata = {}
-                if isinstance(kdata, dict) and kdata.get("is_active"):
-                    for t in kdata.get("topics") or []:
-                        if not isinstance(t, dict):
-                            continue
-                        t_name = str(t.get("topic_name") or "")
-                        t_ns = str(t.get("namespace") or "")
-                        t_kc = str(t.get("kafka_cluster") or "")
-                        t_storage = t.get("storage_bytes")
-                        t_ret_pct = t.get("retention_used_pct")
-                        t_managed = bool(t.get("managed", False))
-                        t_flags = list(t.get("risk_flags") or [])
-                        hay = f"kafka topic {t_name} {t_ns} {t_kc} {' '.join(t_flags)}".lower()
-                        kafka_topic_entries.append((t_name, t_ns, t_kc, t_storage, t_ret_pct, t_managed, t_flags, hay))
-            if raw_argocd_json:
-                try:
-                    adata = json.loads(raw_argocd_json)
-                except Exception:
-                    adata = {}
-                if isinstance(adata, dict) and adata.get("is_active"):
-                    for app_item in adata.get("applications") or []:
-                        if not isinstance(app_item, dict):
-                            continue
-                        a_name = str(app_item.get("name") or "")
-                        a_ns = str(app_item.get("namespace") or "")
-                        a_proj = str(app_item.get("project") or "default")
-                        a_sync = str(app_item.get("sync_status") or "Unknown")
-                        a_health = str(app_item.get("health_status") or "Unknown")
-                        a_repo = str(app_item.get("repo_url") or "")
-                        if not a_name:
-                            continue
-                        hay = f"argocd {a_name} {a_ns} {a_proj} {a_sync} {a_health} {a_repo}".lower()
-                        argocd_app_entries.append((a_name, a_ns, a_proj, a_sync, a_health, hay))
-            if raw_sm_json:
-                try:
-                    sm = json.loads(raw_sm_json)
-                except Exception:
-                    sm = {}
-                if isinstance(sm, dict) and sm.get("is_active"):
-                    for cp in sm.get("control_planes") or []:
-                        if not isinstance(cp, dict):
-                            continue
-                        cp_name = str(cp.get("name") or "")
-                        cp_ns = str(cp.get("namespace") or "")
-                        cp_ver = str(cp.get("version") or "")
-                        cp_type = str(cp.get("type") or "")
-                        hay = f"servicemesh mesh controlplane {cp_name} {cp_ns} {cp_ver} {cp_type}".lower()
-                        service_mesh_entries.append(("ControlPlane", cp_name, cp_ns, cp_ver or cp_type, [], hay))
-                    traffic = sm.get("traffic") or {}
-                    for gw in traffic.get("gateways") or []:
-                        if not isinstance(gw, dict):
-                            continue
-                        gw_name = str(gw.get("name") or "")
-                        gw_ns = str(gw.get("namespace") or "")
-                        gw_hosts = []
-                        for srv in gw.get("servers") or []:
-                            if isinstance(srv, dict):
-                                gw_hosts.extend([str(h) for h in (srv.get("hosts") or []) if h])
-                        hay = f"servicemesh mesh gateway {gw_name} {gw_ns} {' '.join(gw_hosts)}".lower()
-                        service_mesh_entries.append(("Gateway", gw_name, gw_ns, "", gw_hosts[:3], hay))
-                    for vs in traffic.get("virtual_services") or []:
-                        if not isinstance(vs, dict):
-                            continue
-                        vs_name = str(vs.get("name") or "")
-                        vs_ns = str(vs.get("namespace") or "")
-                        vs_hosts = [str(h) for h in (vs.get("hosts") or []) if h]
-                        vs_gws = [str(g) for g in (vs.get("gateways") or []) if g]
-                        hay = f"servicemesh mesh virtualservice {vs_name} {vs_ns} {' '.join(vs_hosts)} {' '.join(vs_gws)}".lower()
-                        service_mesh_entries.append(("VirtualService", vs_name, vs_ns, "", vs_hosts[:3], hay))
-            updates[cid] = {
-                "snap_id": sid,
-                "projects": proj_entries,
-                "nodes": node_entries,
-                "operators": operator_entries,
-                "pvcs": pvc_entries,
-                "redis_clusters": redis_cluster_entries,
-                "redis_databases": redis_db_entries,
-                "kafka_topics": kafka_topic_entries,
-                "argocd_apps": argocd_app_entries,
-                "service_mesh": service_mesh_entries,
-            }
+    # Single-flight rebuild so concurrent typing requests never stampede SQLite/JSON parsing
+    with _SEARCH_INDEX_BUILD_LOCK:
+        stale_ids = []
         with _SEARCH_INDEX_LOCK:
-            _SEARCH_INDEX.update(updates)
+            for cid, sid in latest_map.items():
+                cached = _SEARCH_INDEX.get(cid)
+                if not cached or cached.get("snap_id") != sid:
+                    stale_ids.append(sid)
+
+        if stale_ids:
+            snaps = session.exec(
+                select(
+                    ClusterSnapshot.id,
+                    ClusterSnapshot.cluster_id,
+                    ClusterSnapshot.data_json,
+                    ClusterSnapshot.redis_json,
+                    ClusterSnapshot.kafka_json,
+                    ClusterSnapshot.argocd_json,
+                    ClusterSnapshot.service_mesh_json,
+                )
+                .where(ClusterSnapshot.id.in_(stale_ids))
+            ).all()
+            updates: Dict[int, Dict[str, Any]] = {}
+            for sid, cid, raw_json, raw_redis_json, raw_kafka_json, raw_argocd_json, raw_sm_json in snaps:
+                updates[cid] = _build_search_index_entry(
+                    snap_id=sid,
+                    data=_parse_json_dict(raw_json),
+                    rdata=_parse_json_dict(raw_redis_json),
+                    kdata=_parse_json_dict(raw_kafka_json),
+                    adata=_parse_json_dict(raw_argocd_json),
+                    sm=_parse_json_dict(raw_sm_json),
+                )
+            with _SEARCH_INDEX_LOCK:
+                _SEARCH_INDEX.update(updates)
 
     with _SEARCH_INDEX_LOCK:
         return {cid: _SEARCH_INDEX[cid] for cid in latest_map if cid in _SEARCH_INDEX}
+
+
+def warm_search_index() -> None:
+    """Pre-warm the global search index in the background so the first search is instant."""
+    try:
+        t0 = time.monotonic()
+        with Session(engine) as session:
+            meta = _get_search_metadata(session)
+            cluster_ids = [c["id"] for c in meta["clusters"] if c["id"] is not None]
+            idx = _get_search_index(session, cluster_ids, latest_map=meta["latest_map"])
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        print(f"Search index pre-warmed for {len(idx)} cluster(s) in {elapsed_ms:.0f}ms")
+    except Exception as exc:
+        print(f"Search index pre-warm skipped: {exc}")
 
 
 @router.get("/search")
@@ -2797,31 +2928,26 @@ def universal_fleet_search(
 
     mapid_branch_cap = max(25, limit or 100) if scope_norm == "mapids" else 8
 
-    from app.models import MapIdAppMapping
-
-    clusters = session.exec(select(Cluster).order_by(Cluster.name)).all()
+    meta = _get_search_metadata(session)
+    clusters = meta["clusters"]
+    app_mappings = meta["app_mappings"]
+    latest_map = meta["latest_map"]
 
     all_matched_clusters = [
         {
-            "id": c.id,
-            "name": c.name,
-            "environment": c.environment or "DEV",
-            "datacenter": c.datacenter or "Azure",
-            "api_url": c.api_url,
+            "id": c["id"],
+            "name": c["name"],
+            "environment": c["environment"],
+            "datacenter": c["datacenter"],
+            "api_url": c["api_url"],
         }
         for c in clusters
         if not query
-        or query in (c.name or "").lower()
-        or query in (c.environment or "").lower()
-        or query in (c.datacenter or "").lower()
+        or query in c["name_l"]
+        or query in c["env_l"]
+        or query in c["dc_l"]
     ]
     matched_clusters = all_matched_clusters[:caps["clusters"]]
-
-    # MapId app names
-    app_mappings = {
-        m.mapid.lower(): {"mapid": m.mapid, "app_name": m.app_name, "app_name_l": (m.app_name or "").lower(), "lob": m.lob}
-        for m in session.exec(select(MapIdAppMapping)).all()
-    }
 
     projects_matches = []
     nodes_matches = []
@@ -2849,37 +2975,38 @@ def universal_fleet_search(
     include_ops_mesh = bool(user and user.is_operator)
 
     if query:
-        index = _get_search_index(session, [c.id for c in clusters])
+        matched_app_mapids = {
+            k for k, v in app_mappings.items() if v["app_name_l"] and query in v["app_name_l"]
+        }
+        index = _get_search_index(session, [c["id"] for c in clusters if c["id"] is not None], latest_map=latest_map)
         for c in clusters:
-            entry = index.get(c.id)
+            cid = c["id"]
+            entry = index.get(cid)
             if not entry:
                 continue
-            env = c.environment or "DEV"
-            dc = c.datacenter or "Azure"
+            c_name = c["name"]
+            c_match = query in c["name_l"]
+            env = c["environment"]
+            dc = c["datacenter"]
 
             # Search projects / namespaces
             for p_name, p_name_l, p_mapid, p_mapid_l in entry["projects"]:
-                app_info = app_mappings.get(p_mapid_l) if p_mapid_l else None
-                app_name = app_info["app_name"] if app_info else ""
-                app_name_l = app_info["app_name_l"] if app_info else ""
-
-                if (
-                    query in p_name_l
-                    or (p_mapid_l and query in p_mapid_l)
-                    or (app_name_l and query in app_name_l)
-                ):
+                mapid_hit = bool(p_mapid_l) and (query in p_mapid_l or p_mapid_l in matched_app_mapids)
+                if mapid_hit or query in p_name_l:
                     totals["projects"] += 1
+                    app_info = app_mappings.get(p_mapid_l) if p_mapid_l else None
+                    app_name = app_info["app_name"] if app_info else ""
                     if len(projects_matches) < caps["projects"]:
                         projects_matches.append({
                             "name": p_name,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                             "datacenter": dc,
                             "mapid": p_mapid,
                             "app_name": app_name,
                         })
-                    if p_mapid and (query in p_mapid_l or (app_name_l and query in app_name_l)):
+                    if p_mapid and mapid_hit:
                         tree = mapid_trees.setdefault(
                             p_mapid,
                             {
@@ -2889,10 +3016,10 @@ def universal_fleet_search(
                             },
                         )
                         c_branch = tree["clusters"].setdefault(
-                            c.id,
+                            cid,
                             {
-                                "cluster_id": c.id,
-                                "cluster_name": c.name,
+                                "cluster_id": cid,
+                                "cluster_name": c_name,
                                 "environment": env,
                                 "datacenter": dc,
                                 "projects": [],
@@ -2904,27 +3031,22 @@ def universal_fleet_search(
 
             # Search nodes
             for n_name, n_name_l, n_mapid, n_mapid_l, vcpu in entry["nodes"]:
-                app_info = app_mappings.get(n_mapid_l) if n_mapid_l else None
-                app_name = app_info["app_name"] if app_info else ""
-                app_name_l = app_info["app_name_l"] if app_info else ""
-
-                if (
-                    query in n_name_l
-                    or (n_mapid_l and query in n_mapid_l)
-                    or (app_name_l and query in app_name_l)
-                ):
+                mapid_hit = bool(n_mapid_l) and (query in n_mapid_l or n_mapid_l in matched_app_mapids)
+                if mapid_hit or query in n_name_l:
                     totals["nodes"] += 1
                     if len(nodes_matches) < caps["nodes"]:
                         nodes_matches.append({
                             "name": n_name,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                             "datacenter": dc,
                             "mapid": n_mapid,
                             "vcpu": vcpu,
                         })
-                    if n_mapid and (query in n_mapid_l or (app_name_l and query in app_name_l)):
+                    if n_mapid and mapid_hit:
+                        app_info = app_mappings.get(n_mapid_l)
+                        app_name = app_info["app_name"] if app_info else ""
                         tree = mapid_trees.setdefault(
                             n_mapid,
                             {
@@ -2934,10 +3056,10 @@ def universal_fleet_search(
                             },
                         )
                         c_branch = tree["clusters"].setdefault(
-                            c.id,
+                            cid,
                             {
-                                "cluster_id": c.id,
-                                "cluster_name": c.name,
+                                "cluster_id": cid,
+                                "cluster_name": c_name,
                                 "environment": env,
                                 "datacenter": dc,
                                 "projects": [],
@@ -2948,16 +3070,15 @@ def universal_fleet_search(
                             c_branch["nodes"].append({"name": n_name, "vcpu": vcpu})
 
             # Search Redis clusters (REC instances)
-            c_name_l = (c.name or "").lower()
             for r_name, r_ns, op_ver, r_tag, api_status, db_count, r_hay in entry.get("redis_clusters") or []:
-                if query in r_hay or query in c_name_l:
+                if c_match or query in r_hay:
                     totals["redis_clusters"] += 1
                     if len(redis_clusters_matches) < caps["redis_clusters"]:
                         redis_clusters_matches.append({
                             "name": r_name,
                             "namespace": r_ns,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                             "datacenter": dc,
                             "operator_version": op_ver,
@@ -2968,7 +3089,7 @@ def universal_fleet_search(
 
             # Search Redis databases
             for db_name, db_ver, db_mods, is_lagging, db_hay in entry.get("redis_databases") or []:
-                if query in db_hay or query in c_name_l:
+                if c_match or query in db_hay:
                     totals["redis_databases"] += 1
                     if len(redis_databases_matches) < caps["redis_databases"]:
                         redis_databases_matches.append({
@@ -2976,15 +3097,15 @@ def universal_fleet_search(
                             "redis_version": db_ver,
                             "modules": db_mods,
                             "is_lagging": is_lagging,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                             "datacenter": dc,
                         })
 
-            # Search Operators (CSVs)
+            # Search Kafka topics
             for t_name, t_ns, t_kc, t_storage, t_ret_pct, t_managed, t_flags, t_hay in entry.get("kafka_topics") or []:
-                if query in t_hay or query in c_name_l:
+                if c_match or query in t_hay:
                     totals["kafka_topics"] += 1
                     if len(kafka_topics_matches) < caps["kafka_topics"]:
                         kafka_topics_matches.append({
@@ -2995,23 +3116,24 @@ def universal_fleet_search(
                             "retention_used_pct": t_ret_pct,
                             "managed": t_managed,
                             "risk_flags": t_flags,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                         })
 
-            for c_name, c_display, c_ver, c_ns, c_phase, op_hay in entry.get("operators") or []:
-                if query in op_hay or query in c_name_l:
+            # Search Operators (CSVs)
+            for op_name, c_display, c_ver, c_ns, c_phase, op_hay in entry.get("operators") or []:
+                if c_match or query in op_hay:
                     totals["operators"] += 1
                     if len(operators_matches) < caps["operators"]:
                         operators_matches.append({
-                            "name": c_name,
+                            "name": op_name,
                             "display_name": c_display,
                             "version": c_ver,
                             "namespace": c_ns,
                             "phase": c_phase,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                         })
 
@@ -3026,15 +3148,15 @@ def universal_fleet_search(
                             "storage_class": sc,
                             "capacity": cap,
                             "phase": phase,
-                            "cluster_id": c.id,
-                            "cluster_name": c.name,
+                            "cluster_id": cid,
+                            "cluster_name": c_name,
                             "environment": env,
                         })
 
             if include_ops_mesh:
                 # Search ArgoCD Applications
                 for a_name, a_ns, a_proj, a_sync, a_health, a_hay in entry.get("argocd_apps") or []:
-                    if query in a_hay or query in c_name_l:
+                    if c_match or query in a_hay:
                         totals["argocd_apps"] += 1
                         if len(argocd_apps_matches) < caps["argocd_apps"]:
                             argocd_apps_matches.append({
@@ -3043,14 +3165,14 @@ def universal_fleet_search(
                                 "project": a_proj,
                                 "sync_status": a_sync,
                                 "health_status": a_health,
-                                "cluster_id": c.id,
-                                "cluster_name": c.name,
+                                "cluster_id": cid,
+                                "cluster_name": c_name,
                                 "environment": env,
                             })
 
                 # Search Service Mesh (ControlPlanes, Gateways, VirtualServices)
                 for sm_kind, sm_name, sm_ns, sm_meta, sm_hosts, sm_hay in entry.get("service_mesh") or []:
-                    if query in sm_hay or query in c_name_l:
+                    if c_match or query in sm_hay:
                         totals["service_mesh"] += 1
                         if len(service_mesh_matches) < caps["service_mesh"]:
                             service_mesh_matches.append({
@@ -3059,8 +3181,8 @@ def universal_fleet_search(
                                 "namespace": sm_ns,
                                 "meta": sm_meta,
                                 "hosts": sm_hosts,
-                                "cluster_id": c.id,
-                                "cluster_name": c.name,
+                                "cluster_id": cid,
+                                "cluster_name": c_name,
                                 "environment": env,
                             })
 

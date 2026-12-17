@@ -1,7 +1,7 @@
 import json
 from sqlmodel import SQLModel, Session, create_engine
 
-from app.models import Cluster, ClusterSnapshot, User
+from app.models import Cluster, ClusterSnapshot, MapIdAppMapping, User
 from app.routers import dashboard as dashboard_router
 
 
@@ -88,3 +88,71 @@ def test_universal_search_totals_and_scope_limits(monkeypatch):
         )
         assert len(res_limited["nodes"]) == 10
         assert res_limited["totals"]["nodes"] == 34
+
+
+def test_universal_search_live_update_and_mapid_app_name(monkeypatch):
+    dashboard_router._SEARCH_INDEX.clear()
+    dashboard_router.invalidate_search_meta_cache()
+    monkeypatch.setattr(dashboard_router, "require_page_access", lambda *a, **kw: None)
+
+    admin = User(username="tester", role="admin")
+
+    with _make_session() as session:
+        c = Cluster(
+            name="CMSP PROD Central",
+            api_url="https://api.central.example.com:6443",
+            token="tok",
+            environment="PROD",
+            datacenter="Azure",
+        )
+        session.add(c)
+        session.add(MapIdAppMapping(mapid="157781", app_name="Simplii Assisted Pilot", lob="Retail"))
+        session.commit()
+        session.refresh(c)
+
+        snap = ClusterSnapshot(
+            cluster_id=c.id,
+            status="Success",
+            data_json=json.dumps({
+                "projects": [
+                    {"metadata": {"name": "simplii-assisted-pilot", "labels": {"mapid": "157781"}}}
+                ],
+                "nodes": [],
+            }),
+        )
+        session.add(snap)
+        session.commit()
+        session.refresh(snap)
+
+        # Live-update index directly from poller dicts (no JSON re-parse needed)
+        dashboard_router.update_search_index_for_cluster(
+            cluster_id=c.id,
+            snap_id=snap.id,
+            data={
+                "projects": [
+                    {"metadata": {"name": "simplii-assisted-pilot", "labels": {"mapid": "157781"}}}
+                ],
+                "nodes": [],
+            },
+        )
+
+        # Ensure _parse_json_dict is NOT called on a warm hit
+        parse_calls = []
+        orig_parse = dashboard_router._parse_json_dict
+
+        def _spy_parse(raw):
+            parse_calls.append(raw)
+            return orig_parse(raw)
+
+        monkeypatch.setattr(dashboard_router, "_parse_json_dict", _spy_parse)
+
+        # Search by app_name via MapIdAppMapping
+        res = dashboard_router.universal_fleet_search(
+            q="assisted pilot", scope="all", limit=None, session=session, user=admin
+        )
+        assert parse_calls == []
+        assert res["totals"]["projects"] == 1
+        assert res["projects"][0]["name"] == "simplii-assisted-pilot"
+        assert res["projects"][0]["app_name"] == "Simplii Assisted Pilot"
+        assert res["totals"]["mapids"] == 1
+        assert res["mapids"][0]["mapid"] == "157781"

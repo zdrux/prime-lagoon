@@ -122,7 +122,7 @@
                 </div>
                 <div style="font-size:0.75rem; color:var(--text-secondary); background:rgba(15,23,42,0.55); border:1px solid var(--border-color); border-radius:6px; padding:0.55rem 0.7rem;">
                     <i class="fas fa-shield-halved" style="color:var(--accent-color); margin-right:5px;"></i>
-                    Credentials are encrypted in server RAM only and automatically expire after <strong>30 minutes</strong> (or immediately on Disconnect / Logout).
+                    Credentials are encrypted in server RAM only and automatically expire after <strong>{{ ldap_tools_timeout_hours }} hour{{ '' if ldap_tools_timeout_hours == 1 else 's' }}</strong> of inactivity (or immediately on Disconnect / Logout).
                 </div>
                 <div id="ldap-connect-error" style="display:none; margin-top:0.65rem; font-size:0.82rem; color:var(--danger-color);"></div>
             </div>
@@ -165,8 +165,11 @@
 
     function formatMinsLeft(seconds) {
         if (!seconds || seconds <= 0) return 'expired';
-        const mins = Math.ceil(seconds / 60);
-        return `${mins}m left`;
+        const totalMins = Math.ceil(seconds / 60);
+        if (totalMins < 60) return `${totalMins}m left`;
+        const hrs = Math.floor(totalMins / 60);
+        const mins = totalMins % 60;
+        return mins > 0 ? `${hrs}h ${mins}m left` : `${hrs}h left`;
     }
 
     function updateConnectionUI() {
@@ -281,7 +284,9 @@
             dom.session = data;
             closeLdapConnectModal();
             updateConnectionUI();
-            if (typeof showGlobalToast === 'function') showGlobalToast(`Connected to ${dom.name} for 30 minutes`);
+            const hrs = Math.round((data.expires_in_seconds || 0) / 3600);
+            const durLabel = hrs >= 1 ? `${hrs} hour${hrs === 1 ? '' : 's'}` : `${Math.max(1, Math.ceil((data.expires_in_seconds || 0) / 60))} minute(s)`;
+            if (typeof showGlobalToast === 'function') showGlobalToast(`Connected to ${dom.name} for ${durLabel}`);
             setTimeout(() => document.getElementById('ldap-search-input').focus(), 80);
         } catch (e) {
             errEl.textContent = e.message;

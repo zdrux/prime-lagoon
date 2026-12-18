@@ -12,6 +12,7 @@ from app.models import Cluster, AuditRule, AuditBundle, User
 from app.dependencies import get_current_user_optional, is_ldap_enabled
 from app.services.page_access import require_page_access, template_page_access, user_can_edit_page
 from app.services.namespace_cpu import namespace_cpu_schedule_enabled
+from app.services.ldap_tools import get_ldap_tools_timeout_hours
 import json
 
 templates = Jinja2Templates(directory="app/templates")
@@ -437,4 +438,5 @@ def tools_view(request: Request, session: Session = Depends(get_session), user: 
         "page": "tools",
         "user": user,
         "page_access": template_page_access(user, session),
+        "ldap_tools_timeout_hours": get_ldap_tools_timeout_hours(session),
     })

@@ -7,6 +7,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -22,6 +23,115 @@ logger = logging.getLogger(__name__)
 _ENDPOINT_CACHE: Dict[int, Tuple[float, Dict[str, Any]]] = {}
 _ENDPOINT_CACHE_TTL = 300.0
 _VALID_TENANTS = {"application", "infrastructure", "audit"}
+_LOG_TYPE_MATCHER_RE = re.compile(r"(?:^|,)\s*log_type\s*(?:=|!=|=~|!~)")
+
+
+def _has_log_type_matcher(selector_inner: str) -> bool:
+    """Return True if selector_inner contains an unquoted `log_type` label matcher."""
+    unquoted: List[str] = []
+    i = 0
+    n = len(selector_inner)
+    while i < n:
+        ch = selector_inner[i]
+        if ch == '"':
+            i += 1
+            while i < n:
+                if selector_inner[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if selector_inner[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            unquoted.append('""')
+        elif ch == "`":
+            i += 1
+            while i < n and selector_inner[i] != "`":
+                i += 1
+            if i < n:
+                i += 1
+            unquoted.append("``")
+        else:
+            unquoted.append(ch)
+            i += 1
+    return bool(_LOG_TYPE_MATCHER_RE.search("".join(unquoted)))
+
+
+def _ensure_loki_log_type(query: str, tenant: str) -> str:
+    """
+    Ensure every LogQL stream selector `{...}` includes `log_type="<tenant>"`
+    when querying OpenShift LokiStack (`observatorium-api` rejects selectors
+    without `log_type` with HTTP 400).
+    """
+    out: List[str] = []
+    i = 0
+    n = len(query)
+    while i < n:
+        ch = query[i]
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if query[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if query[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append(query[start:i])
+        elif ch == "`":
+            start = i
+            i += 1
+            while i < n and query[i] != "`":
+                i += 1
+            if i < n:
+                i += 1
+            out.append(query[start:i])
+        elif ch == "{":
+            start = i
+            i += 1
+            depth = 1
+            while i < n and depth > 0:
+                c = query[i]
+                if c == '"':
+                    i += 1
+                    while i < n:
+                        if query[i] == "\\" and i + 1 < n:
+                            i += 2
+                            continue
+                        if query[i] == '"':
+                            i += 1
+                            break
+                        i += 1
+                elif c == "`":
+                    i += 1
+                    while i < n and query[i] != "`":
+                        i += 1
+                    if i < n:
+                        i += 1
+                elif c == "{":
+                    depth += 1
+                    i += 1
+                elif c == "}":
+                    depth -= 1
+                    i += 1
+                else:
+                    i += 1
+            if depth != 0:
+                out.append(query[start:i])
+                continue
+            inner = query[start + 1 : i - 1]
+            if _has_log_type_matcher(inner):
+                out.append(query[start:i])
+            elif not inner.strip():
+                out.append(f'{{log_type="{tenant}"}}')
+            else:
+                out.append(f'{{log_type="{tenant}", {inner.lstrip()}}}')
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -297,22 +407,23 @@ def run_adhoc_query_on_cluster(
         last_err = "Unable to reach Loki endpoint."
         for cand in candidates:
             base = cand["url"].rstrip("/")
+            lokistack_query = _ensure_loki_log_type(query, clean_tenant)
             attempts = (
                 [
-                    (f"{base}/api/logs/v1/{clean_tenant}/loki/api/v1/query", headers),
-                    (f"{base}/loki/api/v1/query", {**headers, "X-Scope-OrgID": clean_tenant}),
+                    (f"{base}/api/logs/v1/{clean_tenant}/loki/api/v1/query", headers, lokistack_query),
+                    (f"{base}/loki/api/v1/query", {**headers, "X-Scope-OrgID": clean_tenant}, query),
                 ]
                 if cand.get("is_lokistack")
                 else [
-                    (f"{base}/loki/api/v1/query", {**headers, "X-Scope-OrgID": clean_tenant}),
-                    (f"{base}/api/logs/v1/{clean_tenant}/loki/api/v1/query", headers),
+                    (f"{base}/loki/api/v1/query", {**headers, "X-Scope-OrgID": clean_tenant}, query),
+                    (f"{base}/api/logs/v1/{clean_tenant}/loki/api/v1/query", headers, lokistack_query),
                 ]
             )
-            for url, req_headers in attempts:
+            for url, req_headers, req_query in attempts:
                 try:
                     resp = requests.get(
                         url,
-                        params={"query": query, "limit": limit},
+                        params={"query": req_query, "limit": limit},
                         headers=req_headers,
                         timeout=(5, 45),
                         verify=False,

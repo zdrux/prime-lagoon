@@ -1120,7 +1120,7 @@
         const input = document.getElementById('adhoc-query-input');
         if (input) {
             input.placeholder = _adhocEngine === 'loki'
-                ? 'sum by (kubernetes_namespace_name) (bytes_over_time({kubernetes_namespace_name="cah"}[1d])) / 1073741824'
+                ? 'sum by (kubernetes_namespace_name) (bytes_over_time({log_type="application", kubernetes_namespace_name="cah"}[1h])) / 1073741824'
                 : 'sum by (namespace) (kube_pod_container_status_restarts_total{namespace!~"openshift-.*"}) > 0';
         }
     }

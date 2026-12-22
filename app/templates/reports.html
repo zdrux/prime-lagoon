@@ -304,6 +304,16 @@
     .adhoc-results-table td { padding:0.48rem 0.7rem; border-bottom:1px solid var(--border-color); vertical-align:top; }
     .adhoc-results-table tr:last-child td { border-bottom:0; }
     .adhoc-log-line { font-family:Consolas, monospace; font-size:0.75rem; white-space:pre-wrap; word-break:break-word; max-width:560px; }
+    .adhoc-history-panel { border:1px solid var(--border-color); border-radius:7px; background:var(--bg-primary); overflow:hidden; }
+    .adhoc-history-header { display:flex; align-items:center; justify-content:space-between; padding:0.42rem 0.7rem; border-bottom:1px solid var(--border-color); background:rgba(255,255,255,0.02); font-size:0.74rem; color:var(--text-secondary); }
+    .adhoc-history-list { max-height:190px; overflow-y:auto; }
+    .adhoc-history-item { display:flex; align-items:flex-start; justify-content:space-between; gap:0.5rem; padding:0.45rem 0.7rem; border-bottom:1px solid var(--border-color); cursor:pointer; transition:background 0.12s; }
+    .adhoc-history-item:last-child { border-bottom:0; }
+    .adhoc-history-item:hover { background:rgba(56,189,248,0.08); }
+    .adhoc-history-query { font-family:Consolas, monospace; font-size:0.75rem; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .adhoc-history-meta { display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap; margin-top:0.2rem; font-size:0.68rem; color:var(--text-secondary); }
+    .adhoc-history-del { border:0; background:transparent; color:var(--text-secondary); cursor:pointer; padding:0.1rem 0.3rem; border-radius:4px; font-size:0.78rem; line-height:1; flex-shrink:0; }
+    .adhoc-history-del:hover { color:#f87171; background:rgba(248,113,113,0.12); }
     @media (max-width:900px) {
         .adhoc-layout { grid-template-columns:1fr; }
         .page-header { align-items:flex-start; gap:1rem; }
@@ -1095,6 +1105,131 @@
     let _adhocLastData = null;
     let _adhocClusterFilterId = null;
     const _adhocFilters = { env: new Set(), dc: new Set() };
+    const ADHOC_HISTORY_KEY = 'ocp_adhoc_query_history_v1';
+    const ADHOC_HISTORY_MAX = 25;
+
+    function loadAdhocHistory() {
+        try {
+            const raw = localStorage.getItem(ADHOC_HISTORY_KEY);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+            return [];
+        }
+    }
+    function saveAdhocHistory(items) {
+        try {
+            localStorage.setItem(ADHOC_HISTORY_KEY, JSON.stringify(items.slice(0, ADHOC_HISTORY_MAX)));
+        } catch (_) {}
+    }
+    function recordAdhocHistory({ engine, query, tenant, limit, clusterIds }) {
+        const items = loadAdhocHistory();
+        const normQuery = query.trim();
+        const filtered = items.filter(it => !(it.engine === engine && it.query === normQuery && (engine !== 'loki' || it.tenant === tenant)));
+        const selectedNames = clusterIds
+            .map(id => reportClusters.find(c => c.id === id)?.name)
+            .filter(Boolean);
+        const clusterLabel = selectedNames.length === 1
+            ? selectedNames[0]
+            : `${clusterIds.length} cluster${clusterIds.length === 1 ? '' : 's'}`;
+        filtered.unshift({
+            id: Date.now() + Math.random(),
+            engine,
+            query: normQuery,
+            tenant: engine === 'loki' ? tenant : null,
+            limit: engine === 'loki' ? limit : null,
+            clusterIds: [...clusterIds],
+            clusterLabel,
+            ts: new Date().toISOString(),
+        });
+        saveAdhocHistory(filtered);
+        renderAdhocHistory();
+    }
+    function formatAdhocTimeAgo(iso) {
+        const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+        if (Number.isNaN(diffSec)) return '';
+        if (diffSec < 60) return 'just now';
+        if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+        if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+        return `${Math.floor(diffSec / 86400)}d ago`;
+    }
+    function toggleAdhocHistory(forceState) {
+        const panel = document.getElementById('adhoc-history-panel');
+        if (!panel) return;
+        const show = typeof forceState === 'boolean' ? forceState : (panel.style.display === 'none' || !panel.style.display);
+        panel.style.display = show ? 'block' : 'none';
+        if (show) renderAdhocHistory();
+    }
+    function renderAdhocHistory() {
+        const items = loadAdhocHistory();
+        const countEl = document.getElementById('adhoc-history-count');
+        if (countEl) countEl.textContent = items.length ? `(${items.length})` : '';
+        const listEl = document.getElementById('adhoc-history-list');
+        if (!listEl) return;
+        if (!items.length) {
+            listEl.innerHTML = '<div style="padding:0.85rem; text-align:center; font-size:0.76rem; color:var(--text-secondary);">No prior queries yet.</div>';
+            return;
+        }
+        listEl.innerHTML = items.map((item, idx) => {
+            const engBadge = item.engine === 'loki'
+                ? `<span class="badge badge-blue" style="font-size:0.62rem;">LogQL · ${escapeHtml(item.tenant || 'application')}</span>`
+                : '<span class="badge badge-purple" style="font-size:0.62rem;">PromQL</span>';
+            const singleLine = String(item.query || '').replace(/\s+/g, ' ');
+            return `
+            <div class="adhoc-history-item" onclick="rehydrateAdhocHistory(${idx})" title="${escapeHtml(item.query || '')}">
+                <div style="min-width:0; flex:1;">
+                    <div class="adhoc-history-query">${escapeHtml(singleLine)}</div>
+                    <div class="adhoc-history-meta">
+                        ${engBadge}
+                        <span>${escapeHtml(item.clusterLabel || '')}</span>
+                        <span>· ${escapeHtml(formatAdhocTimeAgo(item.ts))}</span>
+                    </div>
+                </div>
+                <button type="button" class="adhoc-history-del" title="Remove from history" onclick="event.stopPropagation(); deleteAdhocHistory(${idx})">&times;</button>
+            </div>`;
+        }).join('');
+    }
+    function rehydrateAdhocHistory(index) {
+        const items = loadAdhocHistory();
+        const item = items[index];
+        if (!item) return;
+        setAdhocEngine(item.engine === 'loki' ? 'loki' : 'prometheus');
+        const input = document.getElementById('adhoc-query-input');
+        if (input) input.value = item.query || '';
+        if (item.engine === 'loki') {
+            const tenantEl = document.getElementById('adhoc-loki-tenant');
+            if (tenantEl && item.tenant) tenantEl.value = item.tenant;
+            const limitEl = document.getElementById('adhoc-loki-limit');
+            if (limitEl && item.limit) limitEl.value = item.limit;
+        }
+        if (Array.isArray(item.clusterIds) && item.clusterIds.length) {
+            const targetSet = new Set(item.clusterIds.map(Number));
+            const availableIds = new Set(reportClusters.map(c => Number(c.id)));
+            const hasAnyValid = Array.from(targetSet).some(id => availableIds.has(id));
+            if (hasAnyValid) {
+                _adhocFilters.env.clear();
+                _adhocFilters.dc.clear();
+                document.querySelectorAll('#adhoc-query-modal .filter-btn.active').forEach(b => b.classList.remove('active'));
+                renderAdhocClusterList(false);
+                document.querySelectorAll('.adhoc-cluster-cb').forEach(cb => {
+                    cb.checked = targetSet.has(Number(cb.value));
+                });
+                updateAdhocSelectionCount();
+            }
+        }
+        toggleAdhocHistory(false);
+        input?.focus();
+    }
+    function deleteAdhocHistory(index) {
+        const items = loadAdhocHistory();
+        items.splice(index, 1);
+        saveAdhocHistory(items);
+        renderAdhocHistory();
+    }
+    function clearAdhocHistory() {
+        saveAdhocHistory([]);
+        renderAdhocHistory();
+    }
 
     function openAdhocQueryModal() {
         closeReportMenus();
@@ -1104,6 +1239,7 @@
         if (!document.querySelectorAll('.adhoc-cluster-cb').length) {
             renderAdhocClusterList(true);
         }
+        renderAdhocHistory();
         setTimeout(() => document.getElementById('adhoc-query-input')?.focus(), 50);
     }
     function closeAdhocQueryModal() {
@@ -1176,6 +1312,12 @@
         _adhocClusterFilterId = null;
         const panel = document.getElementById('adhoc-results-panel');
         if (panel) panel.style.display = 'none';
+        const pillsEl = document.getElementById('adhoc-cluster-pills');
+        if (pillsEl) pillsEl.innerHTML = '';
+        const tbody = document.getElementById('adhoc-results-tbody');
+        if (tbody) tbody.innerHTML = '';
+        const metaEl = document.getElementById('adhoc-results-meta');
+        if (metaEl) metaEl.textContent = '';
         const errEl = document.getElementById('adhoc-error-banner');
         if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
     }
@@ -1249,7 +1391,10 @@
         const headers = ['Cluster', 'Env', ...labelKeys, 'Value'];
         thead.innerHTML = `<tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr>`;
         if (!rows.length) {
-            tbody.innerHTML = `<tr><td colspan="${headers.length}" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">Query succeeded with 0 matching series.</td></tr>`;
+            const emptyMsg = okCount === 0
+                ? 'All selected clusters failed — see error details above.'
+                : 'Query succeeded with 0 matching series.';
+            tbody.innerHTML = `<tr><td colspan="${headers.length}" style="text-align:center; padding:1.5rem; color:var(--text-secondary);">${emptyMsg}</td></tr>`;
             return;
         }
         tbody.innerHTML = rows.map(r => {
@@ -1279,6 +1424,10 @@
         const tenant = document.getElementById('adhoc-loki-tenant')?.value || 'application';
         const limit = Math.max(1, Math.min(1000, Number(document.getElementById('adhoc-loki-limit')?.value) || 200));
 
+        clearAdhocResults();
+        toggleAdhocHistory(false);
+        recordAdhocHistory({ engine: _adhocEngine, query, tenant, limit, clusterIds });
+
         _adhocRunning = true;
         _adhocClusterFilterId = null;
         btn.disabled = true;
@@ -1291,7 +1440,7 @@
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                errEl.textContent = data.detail || 'Ad-hoc query failed.';
+                errEl.textContent = data.detail || `Ad-hoc query failed (HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}).`;
                 errEl.style.display = 'block';
                 return;
             }
@@ -2227,9 +2376,18 @@
                             <i class="fas fa-circle-info" style="margin-right:4px;"></i>Ctrl+Enter to run · Results stay in this window (not saved to Recent Runs)
                         </span>
                         <div style="display:flex; gap:0.5rem;">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAdhocHistory()"><i class="fas fa-clock-rotate-left"></i> History <span id="adhoc-history-count"></span></button>
                             <button type="button" class="btn btn-secondary btn-sm" onclick="clearAdhocResults()">Clear</button>
                             <button type="button" class="btn btn-primary btn-sm" id="adhoc-run-btn" onclick="executeAdhocQuery()" style="padding:0.45rem 1rem;"><i class="fas fa-play"></i> Run Query</button>
                         </div>
+                    </div>
+
+                    <div id="adhoc-history-panel" class="adhoc-history-panel" style="display:none;">
+                        <div class="adhoc-history-header">
+                            <span><i class="fas fa-clock-rotate-left" style="margin-right:5px; color:var(--accent-color);"></i> Recent Queries (click to load)</span>
+                            <button type="button" class="btn btn-secondary btn-sm" style="padding:0.1rem 0.45rem; font-size:0.68rem;" onclick="clearAdhocHistory()">Clear All</button>
+                        </div>
+                        <div id="adhoc-history-list" class="adhoc-history-list"></div>
                     </div>
                 </div>
             </div>

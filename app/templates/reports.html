@@ -79,9 +79,9 @@
             <div id="result-title" style="font-weight:700;">Report Results</div>
             <div id="result-meta" style="font-size:0.78rem; opacity:0.65; margin-top:0.15rem;"></div>
         </div>
-        <input id="result-search" class="form-input" style="width:250px; padding:0.4rem;" placeholder="Filter results…" oninput="resultPage = 1; renderResultRows()">
+        <input id="result-search" class="form-input" style="width:250px; padding:0.4rem;" placeholder="Filter results…" oninput="onResultSearchInput()">
         <label id="result-clear-toggle-wrap" class="report-clear-toggle" title="Exclude rows whose finding is CLEAR">
-            <input id="result-hide-clear" type="checkbox" onchange="resultPage = 1; renderResultRows()">
+            <input id="result-hide-clear" type="checkbox" onchange="onResultFilterChange()">
             Hide clear findings
         </label>
         <button class="btn btn-secondary btn-sm" onclick="exportActiveReport('excel')"><i class="fas fa-file-excel"></i> Excel</button>
@@ -341,9 +341,18 @@
     let activeRunId = null;
     let activeRun = null;
     let activeResultRows = [];
+    let activeResultTotal = 0;
+    let activeResultTotalPages = 1;
+    let activeResultHasNonmatching = false;
+    let activeResultsLoaded = false;
     let resultPage = 1;
     let runPollTimer = null;
     let runsListPollTimer = null;
+    let resultSearchTimer = null;
+    let activeRunRequestSeq = 0;
+    let activeRunAbortController = null;
+    let activeResultsRequestSeq = 0;
+    let activeResultsAbortController = null;
     const RESULT_PAGE_SIZE = 100;
 
     function escapeHtml(value) {
@@ -537,9 +546,30 @@
         scheduleRunsListPoll();
     }
 
+    function cancelActiveReportRequests() {
+        activeRunRequestSeq += 1;
+        activeResultsRequestSeq += 1;
+        if (runPollTimer) { clearTimeout(runPollTimer); runPollTimer = null; }
+        if (resultSearchTimer) { clearTimeout(resultSearchTimer); resultSearchTimer = null; }
+        if (activeRunAbortController) {
+            activeRunAbortController.abort();
+            activeRunAbortController = null;
+        }
+        if (activeResultsAbortController) {
+            activeResultsAbortController.abort();
+            activeResultsAbortController = null;
+        }
+    }
+
     function closeReportResults(pushHistory = true) {
-        if (runPollTimer) clearTimeout(runPollTimer);
+        cancelActiveReportRequests();
         activeRunId = null;
+        activeRun = null;
+        activeResultRows = [];
+        activeResultTotal = 0;
+        activeResultTotalPages = 1;
+        activeResultHasNonmatching = false;
+        activeResultsLoaded = false;
         document.getElementById('report-results-card').style.display = 'none';
         const hub = document.getElementById('reports-hub-view');
         if (hub) hub.style.display = 'block';
@@ -718,49 +748,261 @@
         }
     }
 
+    function renderRunHeader(run) {
+        document.getElementById('result-title').innerText = run.template_name || 'Report Results';
+        const clusterCount = run.summary?.cluster_count ?? run.cluster_ids?.length ?? run.clusters?.length ?? 0;
+        const clusterLabel = clusterCount > 0 ? ` · ${clusterCount} ${clusterCount === 1 ? 'cluster' : 'clusters'}` : '';
+        document.getElementById('result-meta').innerText = `${run.status}${clusterLabel} · requested by ${run.requested_by} · ${formatDate(run.created_at)}`;
+        const progress = document.getElementById('run-progress');
+        if (['QUEUED', 'RUNNING'].includes(run.status)) {
+            const clusters = Array.isArray(run.clusters) ? run.clusters : [];
+            const completed = clusters.length
+                ? clusters.filter(c => ['COMPLETED', 'FAILED'].includes(c.status)).length
+                : (run.summary?.completed_clusters ?? 0) + (run.summary?.failed_clusters ?? 0);
+            const total = clusters.length || clusterCount;
+            const liveDetail = run.progress?.message
+                ? `<div style="margin-top:0.45rem; font-size:0.84rem; color:var(--accent-color); font-weight:500;">${escapeHtml(run.progress.message)}</div>`
+                : '';
+            const clusterListHtml = clusters.length
+                ? `<div style="margin-top:0.45rem;font-size:0.78rem;opacity:0.7;">${clusters.map(c => `${escapeHtml(c.cluster_name)}: ${escapeHtml(c.status)}`).join(' · ')}</div>`
+                : '';
+            progress.style.display = 'block';
+            progress.innerHTML = `<i class="fas fa-circle-notch fa-spin" style="margin-right:6px;"></i> Processing clusters: ${completed} of ${total}${liveDetail}${clusterListHtml}`;
+        } else {
+            progress.style.display = 'none';
+        }
+    }
+
+    function renderResultsLoadingState(message = 'Loading report results…') {
+        const body = document.getElementById('report-result-body');
+        const pagination = document.getElementById('result-pagination');
+        const thead = document.getElementById('report-results-thead');
+        const colCount = Math.max(1, thead ? thead.querySelectorAll('th').length : 9);
+        if (body) {
+            body.innerHTML = `<tr><td colspan="${colCount}" style="text-align:center; padding:2.25rem; color:var(--text-secondary);"><i class="fas fa-circle-notch fa-spin" style="margin-right:8px; color:var(--accent-color);"></i>${escapeHtml(message)}</td></tr>`;
+        }
+        if (pagination) pagination.style.display = 'none';
+    }
+
+    function renderResultsErrorState(message) {
+        const body = document.getElementById('report-result-body');
+        const pagination = document.getElementById('result-pagination');
+        const thead = document.getElementById('report-results-thead');
+        const colCount = Math.max(1, thead ? thead.querySelectorAll('th').length : 9);
+        if (body) {
+            body.innerHTML = `<tr><td colspan="${colCount}" style="text-align:center; padding:2rem; color:var(--danger-color);">${escapeHtml(message)}</td></tr>`;
+        }
+        if (pagination) pagination.style.display = 'none';
+    }
+
+    function runProgressSignature(run) {
+        if (!run) return '';
+        const summary = run.summary || {};
+        return `${run.status || ''}|${summary.completed_clusters ?? ''}|${summary.failed_clusters ?? ''}|${summary.row_count ?? ''}`;
+    }
+
+    async function loadActiveReportResults({ showLoading = true } = {}) {
+        const runId = activeRunId;
+        if (!runId) return;
+        activeResultsRequestSeq += 1;
+        const resultsSeq = activeResultsRequestSeq;
+        if (activeResultsAbortController) {
+            activeResultsAbortController.abort();
+        }
+        activeResultsAbortController = new AbortController();
+        const signal = activeResultsAbortController.signal;
+
+        if (showLoading) {
+            renderResultsLoadingState('Loading report results…');
+        }
+
+        const searchEl = document.getElementById('result-search');
+        const hideClearEl = document.getElementById('result-hide-clear');
+        const params = new URLSearchParams({
+            page: String(resultPage),
+            page_size: String(RESULT_PAGE_SIZE),
+        });
+        const searchVal = (searchEl?.value || '').trim();
+        if (searchVal) params.set('search', searchVal);
+        if (hideClearEl?.checked && (!activeRun || !['cluster_nodes', 'namespace_cpu'].includes(activeRun.report_type))) {
+            params.set('hide_clear', 'true');
+        }
+
+        try {
+            const res = await fetch(`/api/reporting/runs/${encodeURIComponent(runId)}/results?${params.toString()}`, { signal });
+            if (resultsSeq !== activeResultsRequestSeq || activeRunId !== runId) return;
+            if (!res.ok) {
+                renderResultsErrorState('Unable to load report results.');
+                return;
+            }
+            const payload = await res.json();
+            if (resultsSeq !== activeResultsRequestSeq || activeRunId !== runId) return;
+            if (Array.isArray(payload)) {
+                activeResultRows = payload;
+                activeResultTotal = payload.length;
+                activeResultTotalPages = Math.max(1, Math.ceil(payload.length / RESULT_PAGE_SIZE));
+                activeResultHasNonmatching = payload.some(row => row.nonmatching_users?.length);
+            } else {
+                activeResultRows = Array.isArray(payload.rows) ? payload.rows : [];
+                activeResultTotal = Number(payload.total ?? activeResultRows.length);
+                activeResultTotalPages = Math.max(1, Number(payload.total_pages ?? 1));
+                activeResultHasNonmatching = !!payload.has_nonmatching;
+                resultPage = Math.max(1, Math.min(Number(payload.page ?? resultPage), activeResultTotalPages));
+            }
+            activeResultsLoaded = true;
+            if (activeRun) {
+                renderResultRows();
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (resultsSeq !== activeResultsRequestSeq || activeRunId !== runId) return;
+            renderResultsErrorState(err?.message || 'Unable to load report results.');
+        }
+    }
+
+    async function pollActiveReportRun(id) {
+        if (activeRunId !== id) return;
+        const seq = activeRunRequestSeq;
+        if (activeRunAbortController) {
+            activeRunAbortController.abort();
+        }
+        activeRunAbortController = new AbortController();
+        const signal = activeRunAbortController.signal;
+        const prevSig = runProgressSignature(activeRun);
+        try {
+            const runRes = await fetch(`/api/reporting/runs/${encodeURIComponent(id)}`, { signal });
+            if (seq !== activeRunRequestSeq || activeRunId !== id) return;
+            if (!runRes.ok) {
+                runPollTimer = setTimeout(() => pollActiveReportRun(id), 2500);
+                return;
+            }
+            const updatedRun = await runRes.json();
+            if (seq !== activeRunRequestSeq || activeRunId !== id) return;
+            activeRun = updatedRun;
+            renderRunHeader(activeRun);
+            const nextSig = runProgressSignature(activeRun);
+            if (nextSig !== prevSig) {
+                loadActiveReportResults({ showLoading: false });
+            }
+            if (['QUEUED', 'RUNNING'].includes(activeRun.status)) {
+                runPollTimer = setTimeout(() => pollActiveReportRun(id), 2000);
+            } else {
+                await refreshRunsOnly();
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (seq === activeRunRequestSeq && activeRunId === id) {
+                runPollTimer = setTimeout(() => pollActiveReportRun(id), 3000);
+            }
+        }
+    }
+
     async function showReportRun(id, pushHistory = true) {
         closeReportMenus();
+        cancelActiveReportRequests();
+        if (runsListPollTimer) { clearTimeout(runsListPollTimer); runsListPollTimer = null; }
+
         activeRunId = id;
+        activeRun = null;
+        activeResultRows = [];
+        activeResultTotal = 0;
+        activeResultTotalPages = 1;
+        activeResultHasNonmatching = false;
+        activeResultsLoaded = false;
+        resultPage = 1;
+
+        const searchEl = document.getElementById('result-search');
+        if (searchEl) searchEl.value = '';
+        const hideClearEl = document.getElementById('result-hide-clear');
+        if (hideClearEl) hideClearEl.checked = false;
+
         if (pushHistory) {
             const targetUrl = `/reports?run=${encodeURIComponent(id)}`;
             if (window.location.pathname + window.location.search !== targetUrl) {
                 window.history.pushState({ view: 'report-run', runId: id }, '', targetUrl);
             }
         }
-        if (runPollTimer) clearTimeout(runPollTimer);
-        if (runsListPollTimer) { clearTimeout(runsListPollTimer); runsListPollTimer = null; }
-        const [runRes, resultRes] = await Promise.all([fetch(`/api/reporting/runs/${id}`), fetch(`/api/reporting/runs/${id}/results`)]);
-        if (!runRes.ok || !resultRes.ok) { alert('Unable to load report run.'); return; }
-        activeRun = await runRes.json(); activeResultRows = await resultRes.json();
-        resultPage = 1;
+
         const hub = document.getElementById('reports-hub-view');
         if (hub) hub.style.display = 'none';
-        document.getElementById('report-results-card').style.display = 'block';
-        document.getElementById('result-title').innerText = activeRun.template_name;
-        const clusterCount = activeRun.summary?.cluster_count ?? activeRun.cluster_ids?.length ?? activeRun.clusters?.length ?? 0;
-        const clusterLabel = clusterCount > 0 ? ` · ${clusterCount} ${clusterCount === 1 ? 'cluster' : 'clusters'}` : '';
-        document.getElementById('result-meta').innerText = `${activeRun.status}${clusterLabel} · requested by ${activeRun.requested_by} · ${formatDate(activeRun.created_at)}`;
-        const progress = document.getElementById('run-progress');
-        if (['QUEUED','RUNNING'].includes(activeRun.status)) {
-            const completed = activeRun.clusters.filter(c => ['COMPLETED','FAILED'].includes(c.status)).length;
-            const liveDetail = activeRun.progress?.message
-                ? `<div style="margin-top:0.45rem; font-size:0.84rem; color:var(--accent-color); font-weight:500;">${escapeHtml(activeRun.progress.message)}</div>`
-                : '';
-            progress.style.display = 'block';
-            progress.innerHTML = `<i class="fas fa-circle-notch fa-spin" style="margin-right:6px;"></i> Processing clusters: ${completed} of ${activeRun.clusters.length}${liveDetail}<div style="margin-top:0.45rem;font-size:0.78rem;opacity:0.7;">${activeRun.clusters.map(c => `${escapeHtml(c.cluster_name)}: ${escapeHtml(c.status)}`).join(' · ')}</div>`;
-            runPollTimer = setTimeout(() => showReportRun(id), 1500);
-        } else { progress.style.display = 'none'; await refreshRunsOnly(); }
-        renderResultRows();
-        document.getElementById('report-results-card').scrollIntoView({behavior:'smooth',block:'start'});
+        const resultsCard = document.getElementById('report-results-card');
+        resultsCard.style.display = 'block';
+
+        const previewRun = reportRuns.find(r => Number(r.id) === Number(id)) || null;
+        if (previewRun) {
+            renderRunHeader(previewRun);
+            const clearToggleWrap = document.getElementById('result-clear-toggle-wrap');
+            if (clearToggleWrap) {
+                clearToggleWrap.style.display = ['cluster_nodes', 'namespace_cpu'].includes(previewRun.report_type) ? 'none' : 'inline-flex';
+            }
+        } else {
+            document.getElementById('result-title').innerText = 'Loading report…';
+            document.getElementById('result-meta').innerText = 'Fetching report details…';
+            document.getElementById('run-progress').style.display = 'none';
+        }
+        renderResultsLoadingState('Loading report results…');
+        resultsCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+        const seq = activeRunRequestSeq;
+        activeRunAbortController = new AbortController();
+        const signal = activeRunAbortController.signal;
+
+        // Fetch paginated first page of results in parallel with run metadata
+        const resultsPromise = loadActiveReportResults({ showLoading: false });
+
+        try {
+            const runRes = await fetch(`/api/reporting/runs/${encodeURIComponent(id)}`, { signal });
+            if (seq !== activeRunRequestSeq || activeRunId !== id) return;
+            if (!runRes.ok) {
+                renderResultsErrorState('Unable to load report run.');
+                return;
+            }
+            activeRun = await runRes.json();
+            if (seq !== activeRunRequestSeq || activeRunId !== id) return;
+            renderRunHeader(activeRun);
+            if (activeResultsLoaded) {
+                renderResultRows();
+            }
+            if (['QUEUED', 'RUNNING'].includes(activeRun.status)) {
+                runPollTimer = setTimeout(() => pollActiveReportRun(id), 2000);
+            } else {
+                await refreshRunsOnly();
+            }
+            await resultsPromise;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (seq !== activeRunRequestSeq || activeRunId !== id) return;
+            renderResultsErrorState(err?.message || 'Unable to load report run.');
+        }
     }
+
+    function onResultSearchInput() {
+        if (!activeRunId) return;
+        if (resultSearchTimer) clearTimeout(resultSearchTimer);
+        resultSearchTimer = setTimeout(() => {
+            resultPage = 1;
+            loadActiveReportResults({ showLoading: true });
+        }, 250);
+    }
+
+    function onResultFilterChange() {
+        if (!activeRunId) return;
+        if (resultSearchTimer) { clearTimeout(resultSearchTimer); resultSearchTimer = null; }
+        resultPage = 1;
+        loadActiveReportResults({ showLoading: true });
+    }
+
     async function refreshRunsOnly() { const res = await fetch('/api/reporting/runs'); if (res.ok) { reportRuns = await res.json(); renderRuns(); } }
     function renderUserList(users, nonmatching = false) {
         if (!users?.length) return '-';
         return `<div class="report-user-list">${users.map(user => `<span class="report-user-chip${nonmatching ? ' is-nonmatching' : ''}">${escapeHtml(user)}</span>`).join('')}</div>`;
     }
     function changeResultPage(delta) {
-        resultPage += delta;
-        renderResultRows();
+        if (!activeRunId) return;
+        const nextPage = Math.max(1, Math.min(activeResultTotalPages, resultPage + delta));
+        if (nextPage === resultPage) return;
+        resultPage = nextPage;
+        loadActiveReportResults({ showLoading: true });
         document.getElementById('report-results-card').scrollIntoView({behavior:'smooth', block:'start'});
     }
     const NSCPU_HOURLY_PREFIXES = {
@@ -805,13 +1047,16 @@
         return String(val);
     }
     function renderResultRows() {
-        const query = document.getElementById('result-search').value.toLowerCase();
         const clearToggleWrap = document.getElementById('result-clear-toggle-wrap');
         const body = document.getElementById('report-result-body');
         const table = document.getElementById('report-results-table');
         const thead = document.getElementById('report-results-thead');
         const colgroup = document.getElementById('report-results-columns');
         const pagination = document.getElementById('result-pagination');
+        const totalRows = activeResultTotal;
+        const totalPages = Math.max(1, activeResultTotalPages);
+        const start = (resultPage - 1) * RESULT_PAGE_SIZE;
+        const pageRows = activeResultRows;
 
         if (activeRun && activeRun.report_type === 'cluster_nodes') {
             if (clearToggleWrap) clearToggleWrap.style.display = 'none';
@@ -824,20 +1069,15 @@
             if (thead) {
                 thead.innerHTML = `<tr>${cols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr>`;
             }
-            const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
-            const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
-            resultPage = Math.max(1, Math.min(resultPage, totalPages));
-            if (!rows.length) {
+            if (!totalRows || !pageRows.length) {
                 body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">${['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : 'No node records found for the selected clusters.'}</td></tr>`;
                 pagination.style.display = 'none';
                 return;
             }
-            const start = (resultPage - 1) * RESULT_PAGE_SIZE;
-            const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
             body.innerHTML = pageRows.map(row => `<tr>${cols.map(col => renderClusterNodeCell(row, col)).join('')}</tr>`).join('');
             pagination.style.display = 'flex';
             pagination.innerHTML = `
-                <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
+                <span>Showing ${start + 1}–${Math.min(start + pageRows.length, totalRows)} of ${totalRows}</span>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
                 <span>Page ${resultPage} of ${totalPages}</span>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
@@ -856,16 +1096,11 @@
             if (thead) {
                 thead.innerHTML = `<tr>${cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join('')}</tr>`;
             }
-            const rows = activeResultRows.filter(row => !query || JSON.stringify(row).toLowerCase().includes(query));
-            const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
-            resultPage = Math.max(1, Math.min(resultPage, totalPages));
-            if (!rows.length) {
+            if (!totalRows || !pageRows.length) {
                 body.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;opacity:0.6;">${['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : 'No namespace CPU records found for this report scope.'}</td></tr>`;
                 pagination.style.display = 'none';
                 return;
             }
-            const start = (resultPage - 1) * RESULT_PAGE_SIZE;
-            const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
             body.innerHTML = pageRows.map(row => `<tr>${cols.map(col => {
                 const formatted = getNsCpuCellValue(row, col);
                 if (!formatted) return `<td style="color:var(--text-secondary);"></td>`;
@@ -876,7 +1111,7 @@
             }).join('')}</tr>`).join('');
             pagination.style.display = 'flex';
             pagination.innerHTML = `
-                <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
+                <span>Showing ${start + 1}–${Math.min(start + pageRows.length, totalRows)} of ${totalRows}</span>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
                 <span>Page ${resultPage} of ${totalPages}</span>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
@@ -898,20 +1133,12 @@
             </tr>`;
         }
         const hideClear = document.getElementById('result-hide-clear').checked;
-        const rows = activeResultRows.filter(row =>
-            (!hideClear || row.finding !== 'CLEAR') &&
-            (!query || JSON.stringify(row).toLowerCase().includes(query))
-        );
-        table.classList.toggle('hide-nonmatching-column', rows.length > 0 && !rows.some(row => row.nonmatching_users?.length));
-        const totalPages = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
-        resultPage = Math.max(1, Math.min(resultPage, totalPages));
-        if (!rows.length) {
+        table.classList.toggle('hide-nonmatching-column', totalRows > 0 && !activeResultHasNonmatching);
+        if (!totalRows || !pageRows.length) {
             body.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:2rem;opacity:0.6;">${activeRun && ['QUEUED','RUNNING'].includes(activeRun.status) ? 'Waiting for results…' : (hideClear ? 'No review findings match the current filter.' : 'No matching access assignments found.')}</td></tr>`;
             pagination.style.display = 'none';
             return;
         }
-        const start = (resultPage - 1) * RESULT_PAGE_SIZE;
-        const pageRows = rows.slice(start, start + RESULT_PAGE_SIZE);
         body.innerHTML = pageRows.map(row => `<tr>
             <td><b>${escapeHtml(row.cluster)}</b><br><small>${escapeHtml(row.environment)} / ${escapeHtml(row.datacenter)}</small></td>
             <td>${escapeHtml(row.scope)}</td>
@@ -924,7 +1151,7 @@
             <td>${escapeHtml(row.detail)}</td></tr>`).join('');
         pagination.style.display = 'flex';
         pagination.innerHTML = `
-            <span>Showing ${start + 1}–${Math.min(start + RESULT_PAGE_SIZE, rows.length)} of ${rows.length}</span>
+            <span>Showing ${start + 1}–${Math.min(start + pageRows.length, totalRows)} of ${totalRows}</span>
             <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(-1)" ${resultPage === 1 ? 'disabled' : ''}>Previous</button>
             <span>Page ${resultPage} of ${totalPages}</span>
             <button type="button" class="btn btn-secondary btn-sm" onclick="changeResultPage(1)" ${resultPage === totalPages ? 'disabled' : ''}>Next</button>`;
@@ -1009,22 +1236,29 @@
                 const cols = (activeRun.config && Array.isArray(activeRun.config.columns) && activeRun.config.columns.length)
                     ? activeRun.config.columns
                     : CLUSTER_NODES_DEFAULT_COLUMNS;
-                if (!activeResultRows.length) { alert('No report rows are available to export.'); return; }
-                const excelData = activeResultRows.map(row => {
-                    const out = {};
-                    cols.forEach(col => {
-                        if (col === 'Node Created At') {
-                            out[col] = formatClusterNodeCreatedAt(row[col]);
-                        } else {
-                            out[col] = row[col] ?? '';
-                        }
+                try {
+                    const response = await fetch(`/api/reporting/runs/${encodeURIComponent(activeRunId)}/export?format=json`);
+                    if (!response.ok) throw new Error('Unable to load data for Excel export.');
+                    const allRows = await response.json();
+                    if (!Array.isArray(allRows) || !allRows.length) { alert('No report rows are available to export.'); return; }
+                    const excelData = allRows.map(row => {
+                        const out = {};
+                        cols.forEach(col => {
+                            if (col === 'Node Created At') {
+                                out[col] = formatClusterNodeCreatedAt(row[col]);
+                            } else {
+                                out[col] = row[col] ?? '';
+                            }
+                        });
+                        return out;
                     });
-                    return out;
-                });
-                const ws = XLSX.utils.json_to_sheet(excelData, { header: cols });
-                const wb = XLSX.utils.book_new();
-                XLSX.utils.book_append_sheet(wb, ws, 'Cluster_Nodes_Report');
-                XLSX.writeFile(wb, `Cluster_Nodes_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                    const ws = XLSX.utils.json_to_sheet(excelData, { header: cols });
+                    const wb = XLSX.utils.book_new();
+                    XLSX.utils.book_append_sheet(wb, ws, 'Cluster_Nodes_Report');
+                    XLSX.writeFile(wb, `Cluster_Nodes_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                } catch (err) {
+                    alert(err.message || 'Excel export failed.');
+                }
                 return;
             }
             window.location.href = `/api/reporting/runs/${activeRunId}/export?format=${format}`;

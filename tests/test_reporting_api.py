@@ -565,3 +565,99 @@ def test_cluster_nodes_report_includes_all_nodes_and_respects_selection(tmp_path
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_report_results_pagination_filtering_and_cache_invalidation(tmp_path):
+    database_path = tmp_path / "reporting_paginated.db"
+    engine = create_engine(
+        f"sqlite:///{database_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        run = ReportRun(
+            template_name="Paginated RBAC report",
+            report_type="rbac_access_membership",
+            config_json=json.dumps({"cluster_roles": ["admin"]}),
+            cluster_ids_json=json.dumps([1]),
+            requested_by="tester",
+            status="RUNNING",
+        )
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        cr = ReportRunCluster(
+            run_id=run.id,
+            cluster_id=1,
+            cluster_name="prod-1",
+            status="COMPLETED",
+            row_count=3,
+            results_json=json.dumps([
+                {"cluster": "prod-1", "scope": "payments", "finding": "CLEAR", "nonmatching_users": []},
+                {"cluster": "prod-1", "scope": "billing", "finding": "NONMATCHING_USER", "nonmatching_users": ["bob"]},
+                {"cluster": "prod-1", "scope": "orders", "finding": "EMPTY_GROUP_REVIEW", "nonmatching_users": []},
+            ]),
+        )
+        session.add(cr)
+        session.commit()
+        run_id = run.id
+        cr_id = cr.id
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_current_user] = lambda: User(username="report-admin", role="admin")
+
+    try:
+        async def request(method, path, **kwargs):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                return await client.request(method, path, **kwargs)
+
+        # Unpaginated call remains backwards-compatible and returns a list
+        full_res = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results"))
+        assert full_res.status_code == 200
+        assert isinstance(full_res.json(), list)
+        assert len(full_res.json()) == 3
+
+        # Paginated call returns only requested slice + metadata
+        p1 = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results?page=1&page_size=2"))
+        assert p1.status_code == 200
+        p1_data = p1.json()
+        assert p1_data["total"] == 3
+        assert p1_data["total_pages"] == 2
+        assert p1_data["page"] == 1
+        assert p1_data["has_nonmatching"] is True
+        assert len(p1_data["rows"]) == 2
+
+        p2 = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results?page=2&page_size=2"))
+        assert p2.status_code == 200
+        assert len(p2.json()["rows"]) == 1
+        assert p2.json()["rows"][0]["scope"] == "orders"
+
+        # Server-side search and hide_clear filtering
+        filtered = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results?page=1&page_size=10&hide_clear=true&search=bob"))
+        assert filtered.status_code == 200
+        f_data = filtered.json()
+        assert f_data["total"] == 1
+        assert f_data["rows"][0]["scope"] == "billing"
+
+        # Updating cluster row_count invalidates cache
+        with Session(engine) as session:
+            cr = session.get(ReportRunCluster, cr_id)
+            cr.row_count = 4
+            cr.results_json = json.dumps(json.loads(cr.results_json) + [
+                {"cluster": "prod-1", "scope": "shipping", "finding": "CLEAR", "nonmatching_users": []},
+            ])
+            session.add(cr)
+            session.commit()
+
+        refreshed = asyncio.run(request("GET", f"/api/reporting/runs/{run_id}/results?page=1&page_size=10"))
+        assert refreshed.status_code == 200
+        assert refreshed.json()["total"] == 4
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

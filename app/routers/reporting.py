@@ -1,8 +1,10 @@
 import csv
 import io
 import json
+from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from threading import Lock
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -26,6 +28,10 @@ from app.services.reporting import (
 
 
 router = APIRouter(prefix="/api/reporting", tags=["reporting"])
+
+_REPORT_ROWS_CACHE_MAX = 3
+_report_rows_cache: "OrderedDict[Tuple[Any, ...], List[Dict[str, Any]]]" = OrderedDict()
+_report_rows_cache_lock = Lock()
 
 
 class ReportTemplatePayload(BaseModel):
@@ -314,19 +320,37 @@ def get_report_run(
     user_lookup = _build_user_label_lookup(session)
     result = _run_dict(run, include_config=True, user_lookup=user_lookup)
     cluster_runs = session.exec(
-        select(ReportRunCluster).where(ReportRunCluster.run_id == run.id).order_by(ReportRunCluster.cluster_name)
+        select(
+            ReportRunCluster.cluster_id,
+            ReportRunCluster.cluster_name,
+            ReportRunCluster.status,
+            ReportRunCluster.row_count,
+            ReportRunCluster.error,
+            ReportRunCluster.started_at,
+            ReportRunCluster.completed_at,
+        )
+        .where(ReportRunCluster.run_id == run.id)
+        .order_by(ReportRunCluster.cluster_name)
     ).all()
     result["clusters"] = [
         {
-            "cluster_id": item.cluster_id,
-            "cluster_name": item.cluster_name,
-            "status": item.status,
-            "row_count": item.row_count,
-            "error": item.error,
-            "started_at": item.started_at,
-            "completed_at": item.completed_at,
+            "cluster_id": cluster_id,
+            "cluster_name": cluster_name,
+            "status": status,
+            "row_count": row_count,
+            "error": error,
+            "started_at": started_at,
+            "completed_at": completed_at,
         }
-        for item in cluster_runs
+        for (
+            cluster_id,
+            cluster_name,
+            status,
+            row_count,
+            error,
+            started_at,
+            completed_at,
+        ) in cluster_runs
     ]
     result["progress"] = get_run_progress(run.id) if run.status in {"QUEUED", "RUNNING"} else None
     return result
@@ -363,33 +387,106 @@ def _namespace_cpu_rows(session: Session, run: ReportRun) -> List[Dict[str, Any]
 
 def _report_rows(session: Session, run_id: int) -> List[Dict[str, Any]]:
     run = session.get(ReportRun, run_id)
-    cluster_runs = session.exec(
-        select(ReportRunCluster).where(ReportRunCluster.run_id == run_id).order_by(ReportRunCluster.cluster_name)
-    ).all()
-    if cluster_runs:
+    if not run:
+        return []
+    cluster_meta = tuple(
+        session.exec(
+            select(
+                ReportRunCluster.id,
+                ReportRunCluster.status,
+                ReportRunCluster.row_count,
+                ReportRunCluster.completed_at,
+            )
+            .where(ReportRunCluster.run_id == run_id)
+            .order_by(ReportRunCluster.cluster_name, ReportRunCluster.id)
+        ).all()
+    )
+    cache_key = (id(session.get_bind()), run_id, run.status, cluster_meta)
+    if cluster_meta:
+        with _report_rows_cache_lock:
+            cached = _report_rows_cache.get(cache_key)
+            if cached is not None:
+                _report_rows_cache.move_to_end(cache_key)
+                return cached
+
+        raw_blobs = session.exec(
+            select(ReportRunCluster.results_json)
+            .where(ReportRunCluster.run_id == run_id, ReportRunCluster.results_json != None)
+            .order_by(ReportRunCluster.cluster_name, ReportRunCluster.id)
+        ).all()
         rows: List[Dict[str, Any]] = []
-        for cluster_run in cluster_runs:
-            if cluster_run.results_json:
-                rows.extend(json.loads(cluster_run.results_json))
-        if run and run.report_type == "namespace_cpu":
+        for blob in raw_blobs:
+            if blob:
+                rows.extend(json.loads(blob))
+        if run.report_type == "namespace_cpu":
             rows.sort(key=lambda r: (r.get("cluster") or "", r.get("namespace") or ""))
             rows.sort(key=lambda r: r.get("date_et") or "", reverse=True)
+        with _report_rows_cache_lock:
+            _report_rows_cache[cache_key] = rows
+            _report_rows_cache.move_to_end(cache_key)
+            while len(_report_rows_cache) > _REPORT_ROWS_CACHE_MAX:
+                _report_rows_cache.popitem(last=False)
         return rows
-    if run and run.report_type == "namespace_cpu":
+    if run.report_type == "namespace_cpu":
         return _namespace_cpu_rows(session, run)
     return []
+
+
+def _row_matches_search(row: Dict[str, Any], term: str) -> bool:
+    for value in row.values():
+        if value is None:
+            continue
+        if isinstance(value, list):
+            for item in value:
+                if item is not None and term in str(item).lower():
+                    return True
+        elif term in str(value).lower():
+            return True
+    return False
 
 
 @router.get("/runs/{run_id}/results")
 def get_report_results(
     run_id: int,
+    page: Optional[int] = Query(default=None, ge=1),
+    page_size: int = Query(default=100, ge=1, le=500),
+    search: str = Query(default=""),
+    hide_clear: bool = Query(default=False),
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ):
     _require_reports(user, session)
     if not session.get(ReportRun, run_id):
         raise HTTPException(status_code=404, detail="Report run not found")
-    return _report_rows(session, run_id)
+    rows = _report_rows(session, run_id)
+    if page is None:
+        return rows
+
+    term = (search or "").strip().lower()
+    if hide_clear or term:
+        filtered = [
+            row
+            for row in rows
+            if (not hide_clear or row.get("finding") != "CLEAR")
+            and (not term or _row_matches_search(row, term))
+        ]
+    else:
+        filtered = rows
+
+    total = len(filtered)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    clamped_page = min(page, total_pages)
+    start = (clamped_page - 1) * page_size
+    page_rows = filtered[start : start + page_size]
+    has_nonmatching = any(bool(row.get("nonmatching_users")) for row in filtered)
+    return {
+        "rows": page_rows,
+        "total": total,
+        "page": clamped_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "has_nonmatching": has_nonmatching,
+    }
 
 
 def _csv_safe(value: Any) -> Any:

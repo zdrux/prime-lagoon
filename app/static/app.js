@@ -4837,164 +4837,10 @@ async function loadTrendsDiffs() {
         const res = await fetch(url);
         if (res.ok) {
             const data = await res.json();
-
-            if (data.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; opacity:0.6; padding:1.5rem;">No specific node changes detected.</td></tr>';
-                // Clear MAPID tally
-                const tallyBody = document.getElementById('trends-mapid-tally-body');
-                if (tallyBody) tallyBody.innerHTML = '<span style="opacity:0.5; font-size:0.75rem;">No changes detected.</span>';
-            } else {
-                // Grouping Logic: Aggregate by Cluster
-                const groups = {};
-                // Global MAPID tally: mapid -> { added: N, removed: N }
-                const mapidTally = {};
-
-                data.forEach(row => {
-                    changedClusters.add(row.cluster);
-                    const key = row.cluster; // Group by Cluster Name only
-                    if (!groups[key]) {
-                        groups[key] = {
-                            cluster: row.cluster,
-                            net: 0,
-                            items: [],
-                            minTs: row.timestamp,
-                            maxTs: row.timestamp,
-                            mapids: new Set()
-                        };
-                    }
-                    groups[key].net += row.diff; // diff comes from backend
-                    groups[key].items.push(row);
-                    if (row.mapid && row.mapid !== '-') groups[key].mapids.add(row.mapid);
-
-                    if (row.timestamp < groups[key].minTs) groups[key].minTs = row.timestamp;
-                    if (row.timestamp > groups[key].maxTs) groups[key].maxTs = row.timestamp;
-
-                    // Build global MAPID tally
-                    const mid = row.mapid || '-';
-                    if (!mapidTally[mid]) mapidTally[mid] = { added: 0, removed: 0 };
-                    if (row.type === 'ADDED') mapidTally[mid].added++;
-                    else if (row.type === 'REMOVED') mapidTally[mid].removed++;
-                });
-
-                // Render MAPID Tally Summary
-                const tallyBody = document.getElementById('trends-mapid-tally-body');
-                if (tallyBody) {
-                    const tallyEntries = Object.entries(mapidTally).sort((a, b) => {
-                        const aNet = a[1].added - a[1].removed;
-                        const bNet = b[1].added - b[1].removed;
-                        return Math.abs(bNet) - Math.abs(aNet); // Largest absolute change first
-                    });
-
-                    tallyBody.innerHTML = tallyEntries.map(([mid, counts]) => {
-                        const net = counts.added - counts.removed;
-                        let color = 'rgba(255,255,255,0.1)';
-                        let textColor = 'var(--text-secondary)';
-                        let sign = '';
-                        if (net > 0) { color = 'rgba(16,185,129,0.15)'; textColor = '#10b981'; sign = '+'; }
-                        if (net < 0) { color = 'rgba(239,68,68,0.15)'; textColor = '#ef4444'; }
-                        return `<span style="display:inline-flex; align-items:center; gap:0.3rem; padding:0.2rem 0.5rem; background:${color}; border-radius:6px; font-size:0.75rem; border:1px solid rgba(255,255,255,0.05);">
-                            <span style="font-family:monospace; font-weight:600;">${mid}</span>
-                            <span style="color:${textColor}; font-weight:700;">${sign}${net}</span>
-                            <span style="opacity:0.4; font-size:0.65rem;">(+${counts.added}/-${counts.removed})</span>
-                        </span>`;
-                    }).join('');
-                }
-
-                // Render Groups
-                Object.values(groups).sort((a, b) => a.cluster.localeCompare(b.cluster)).forEach((g, idx) => {
-                    const groupId = `diff-group-${idx}`;
-
-                    // Determine Net Badge
-                    let badgeClass = 'badge-gray';
-                    let sign = '';
-                    if (g.net > 0) { badgeClass = 'badge-green'; sign = '+'; }
-                    if (g.net < 0) { badgeClass = 'badge-red'; sign = ''; } // negative number has sign already
-
-                    // MAPID display for parent row
-                    const mapidArr = Array.from(g.mapids);
-                    let mapidDisplay = '-';
-                    if (mapidArr.length === 1) {
-                        mapidDisplay = `<span style="font-family:monospace; font-size:0.8rem;">${mapidArr[0]}</span>`;
-                    } else if (mapidArr.length > 1) {
-                        mapidDisplay = `<span style="font-size:0.75rem; opacity:0.8;">${mapidArr.length} MAPIDs</span>`;
-                    }
-
-                    const parentRow = document.createElement('tr');
-                    parentRow.style.background = 'rgba(255,255,255,0.02)';
-                    parentRow.style.cursor = 'pointer';
-                    parentRow.onclick = function () {
-                        const child = document.getElementById(groupId);
-                        const icon = this.querySelector('.fa-chevron-right');
-                        if (child.style.display === 'none') {
-                            child.style.display = 'table-row';
-                            if (icon) icon.style.transform = 'rotate(90deg)';
-                        } else {
-                            child.style.display = 'none';
-                            if (icon) icon.style.transform = 'rotate(0deg)';
-                        }
-                    };
-
-                    // Format concise Date + node count delta
-                    const addedCnt = g.items.filter(i => i.type === 'ADDED').length;
-                    const removedCnt = g.items.filter(i => i.type === 'REMOVED').length;
-                    const nodeDeltaParts = [];
-                    if (addedCnt) nodeDeltaParts.push(`<span style="color:var(--success-color);">+${addedCnt}</span>`);
-                    if (removedCnt) nodeDeltaParts.push(`<span style="color:var(--danger-color);">-${removedCnt}</span>`);
-                    const nodeDeltaHtml = nodeDeltaParts.length ? `${nodeDeltaParts.join(' / ')} nodes` : `${g.items.length} event(s)`;
-
-                    let dateDisplay = formatEST(g.maxTs, false).split(',')[0];
-                    if (g.minTs !== g.maxTs) {
-                        const d1 = formatEST(g.minTs, false).split(',')[0];
-                        if (d1 !== dateDisplay) dateDisplay = `${d1} – ${dateDisplay}`;
-                    }
-
-                    parentRow.innerHTML = `
-                        <td style="text-align:center; width:26px;"><i class="fas fa-chevron-right" style="transition:transform 0.2s; font-size:0.7rem; opacity:0.7;"></i></td>
-                        <td style="font-family:monospace; color:var(--text-secondary); font-size:0.76rem; white-space:nowrap;">${dateDisplay}</td>
-                        <td style="font-weight:600; white-space:nowrap;">${g.cluster}</td>
-                        <td style="white-space:nowrap;">${mapidDisplay}</td>
-                        <td style="white-space:nowrap;">
-                             <span class="badge ${badgeClass}" style="font-size:0.78rem;">${sign}${g.net} Lic</span>
-                        </td>
-                        <td style="font-size:0.75rem; white-space:nowrap;">${nodeDeltaHtml}</td>
-                   `;
-
-                    const childRow = document.createElement('tr');
-                    childRow.id = groupId;
-                    childRow.style.display = 'none';
-                    childRow.style.background = 'rgba(15,23,42,0.45)';
-
-                    const childContent = g.items
-                        .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-                        .map(item => {
-                            const shortNode = (item.detail || '').replace(/^Node\s+/i, '').replace(/\s*\(Licensed\)$/i, '');
-                            const shortTime = formatEST(item.timestamp, false).replace(/,\s*/, ' ');
-                            return `
-                        <div style="padding:0.35rem 0.5rem; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; gap:0.5rem; align-items:center; justify-content:space-between;">
-                             <div style="display:flex; align-items:center; gap:0.5rem; min-width:0; flex:1;">
-                                 <span class="badge ${item.type === 'ADDED' ? 'badge-green' : 'badge-red'}" style="font-size:0.62rem; min-width:52px; text-align:center; flex-shrink:0;">${item.type}</span>
-                                 <span style="font-family:monospace; font-size:0.74rem; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${shortNode}">${shortNode}</span>
-                             </div>
-                             <div style="display:flex; align-items:center; gap:0.4rem; flex-shrink:0;">
-                                 ${item.mapid && item.mapid !== '-' ? `<span class="badge badge-blue" style="font-size:0.62rem;" title="MAPID">${item.mapid}</span>` : ''}
-                                 ${item.vcpu ? `<span class="badge badge-purple" style="font-size:0.62rem;">${item.vcpu} vCPU</span>` : ''}
-                                 <span style="font-family:monospace; font-size:0.68rem; color:var(--text-secondary); white-space:nowrap;">${shortTime}</span>
-                             </div>
-                        </div>`;
-                        }).join('');
-
-                    childRow.innerHTML = `
-                        <td colspan="6" style="padding:0;">
-                            <div style="max-height:240px; overflow-y:auto; padding:0.35rem 0.75rem 0.5rem 1.5rem;">
-                                ${childContent}
-                            </div>
-                        </td>
-                   `;
-
-                    tbody.appendChild(parentRow);
-                    tbody.appendChild(childRow);
-                });
-            }
+            window._lastTrendsDiffData = Array.isArray(data) ? data : [];
+            const filteredChanged = renderTrendsDiffs(window._lastTrendsDiffData);
+            window._lastTrendsAllowedClusters = filteredChanged;
+            return filteredChanged;
         } else {
             tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--danger-color);">Failed to load changes.</td></tr>';
         }
@@ -5004,6 +4850,196 @@ async function loadTrendsDiffs() {
     } finally {
         if (loader) loader.style.display = 'none';
     }
+
+    return changedClusters;
+}
+
+function getTrendsClusterSearchTerm() {
+    const input = document.getElementById('trends-cluster-search');
+    return (input ? input.value : '').trim().toLowerCase();
+}
+
+function onTrendsClusterSearch() {
+    let allowedClusters = null;
+    if (window._trendsChangesOnly) {
+        allowedClusters = renderTrendsDiffs(window._lastTrendsDiffData || []);
+        window._lastTrendsAllowedClusters = allowedClusters;
+    }
+    if (window._lastTrendsData) {
+        renderTrendsChart(window._lastTrendsData, allowedClusters);
+    }
+}
+
+function renderTrendsDiffs(data) {
+    const tbody = document.getElementById('trends-diff-body');
+    const tallyBody = document.getElementById('trends-mapid-tally-body');
+    const changedClusters = new Set();
+    if (!tbody) return changedClusters;
+
+    tbody.innerHTML = '';
+    const searchTerm = getTrendsClusterSearchTerm();
+    const filteredData = searchTerm
+        ? (data || []).filter(row => (row.cluster || '').toLowerCase().includes(searchTerm))
+        : (data || []);
+
+    if (filteredData.length === 0) {
+        const emptyMsg = searchTerm && (data || []).length > 0
+            ? 'No clusters match the filter.'
+            : 'No specific node changes detected.';
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; opacity:0.6; padding:1.5rem;">${emptyMsg}</td></tr>`;
+        if (tallyBody) tallyBody.innerHTML = '<span style="opacity:0.5; font-size:0.75rem;">No changes detected.</span>';
+        return changedClusters;
+    }
+
+    // Grouping Logic: Aggregate by Cluster
+    const groups = {};
+    // Global MAPID tally: mapid -> { added: N, removed: N }
+    const mapidTally = {};
+
+    filteredData.forEach(row => {
+        changedClusters.add(row.cluster);
+        const key = row.cluster; // Group by Cluster Name only
+        if (!groups[key]) {
+            groups[key] = {
+                cluster: row.cluster,
+                net: 0,
+                items: [],
+                minTs: row.timestamp,
+                maxTs: row.timestamp,
+                mapids: new Set()
+            };
+        }
+        groups[key].net += row.diff; // diff comes from backend
+        groups[key].items.push(row);
+        if (row.mapid && row.mapid !== '-') groups[key].mapids.add(row.mapid);
+
+        if (row.timestamp < groups[key].minTs) groups[key].minTs = row.timestamp;
+        if (row.timestamp > groups[key].maxTs) groups[key].maxTs = row.timestamp;
+
+        // Build global MAPID tally
+        const mid = row.mapid || '-';
+        if (!mapidTally[mid]) mapidTally[mid] = { added: 0, removed: 0 };
+        if (row.type === 'ADDED') mapidTally[mid].added++;
+        else if (row.type === 'REMOVED') mapidTally[mid].removed++;
+    });
+
+    // Render MAPID Tally Summary
+    if (tallyBody) {
+        const tallyEntries = Object.entries(mapidTally).sort((a, b) => {
+            const aNet = a[1].added - a[1].removed;
+            const bNet = b[1].added - b[1].removed;
+            return Math.abs(bNet) - Math.abs(aNet); // Largest absolute change first
+        });
+
+        tallyBody.innerHTML = tallyEntries.map(([mid, counts]) => {
+            const net = counts.added - counts.removed;
+            let color = 'rgba(255,255,255,0.1)';
+            let textColor = 'var(--text-secondary)';
+            let sign = '';
+            if (net > 0) { color = 'rgba(16,185,129,0.15)'; textColor = '#10b981'; sign = '+'; }
+            if (net < 0) { color = 'rgba(239,68,68,0.15)'; textColor = '#ef4444'; }
+            return `<span style="display:inline-flex; align-items:center; gap:0.3rem; padding:0.2rem 0.5rem; background:${color}; border-radius:6px; font-size:0.75rem; border:1px solid rgba(255,255,255,0.05);">
+                <span style="font-family:monospace; font-weight:600;">${mid}</span>
+                <span style="color:${textColor}; font-weight:700;">${sign}${net}</span>
+                <span style="opacity:0.4; font-size:0.65rem;">(+${counts.added}/-${counts.removed})</span>
+            </span>`;
+        }).join('');
+    }
+
+    // Render Groups (sorted alphabetically by Cluster name)
+    Object.values(groups).sort((a, b) => a.cluster.localeCompare(b.cluster)).forEach((g, idx) => {
+        const groupId = `diff-group-${idx}`;
+
+        // Determine Net Badge
+        let badgeClass = 'badge-gray';
+        let sign = '';
+        if (g.net > 0) { badgeClass = 'badge-green'; sign = '+'; }
+        if (g.net < 0) { badgeClass = 'badge-red'; sign = ''; } // negative number has sign already
+
+        // MAPID display for parent row
+        const mapidArr = Array.from(g.mapids);
+        let mapidDisplay = '-';
+        if (mapidArr.length === 1) {
+            mapidDisplay = `<span style="font-family:monospace; font-size:0.8rem;">${mapidArr[0]}</span>`;
+        } else if (mapidArr.length > 1) {
+            mapidDisplay = `<span style="font-size:0.75rem; opacity:0.8;">${mapidArr.length} MAPIDs</span>`;
+        }
+
+        const parentRow = document.createElement('tr');
+        parentRow.style.background = 'rgba(255,255,255,0.02)';
+        parentRow.style.cursor = 'pointer';
+        parentRow.onclick = function () {
+            const child = document.getElementById(groupId);
+            const icon = this.querySelector('.fa-chevron-right');
+            if (child.style.display === 'none') {
+                child.style.display = 'table-row';
+                if (icon) icon.style.transform = 'rotate(90deg)';
+            } else {
+                child.style.display = 'none';
+                if (icon) icon.style.transform = 'rotate(0deg)';
+            }
+        };
+
+        // Format concise Date + node count delta
+        const addedCnt = g.items.filter(i => i.type === 'ADDED').length;
+        const removedCnt = g.items.filter(i => i.type === 'REMOVED').length;
+        const nodeDeltaParts = [];
+        if (addedCnt) nodeDeltaParts.push(`<span style="color:var(--success-color);">+${addedCnt}</span>`);
+        if (removedCnt) nodeDeltaParts.push(`<span style="color:var(--danger-color);">-${removedCnt}</span>`);
+        const nodeDeltaHtml = nodeDeltaParts.length ? `${nodeDeltaParts.join(' / ')} nodes` : `${g.items.length} event(s)`;
+
+        let dateDisplay = formatEST(g.maxTs, false).split(',')[0];
+        if (g.minTs !== g.maxTs) {
+            const d1 = formatEST(g.minTs, false).split(',')[0];
+            if (d1 !== dateDisplay) dateDisplay = `${d1} – ${dateDisplay}`;
+        }
+
+        parentRow.innerHTML = `
+            <td style="text-align:center; width:26px;"><i class="fas fa-chevron-right" style="transition:transform 0.2s; font-size:0.7rem; opacity:0.7;"></i></td>
+            <td style="font-weight:600; white-space:nowrap;">${g.cluster}</td>
+            <td style="font-family:monospace; color:var(--text-secondary); font-size:0.76rem; white-space:nowrap;">${dateDisplay}</td>
+            <td style="white-space:nowrap;">${mapidDisplay}</td>
+            <td style="white-space:nowrap;">
+                 <span class="badge ${badgeClass}" style="font-size:0.78rem;">${sign}${g.net} Lic</span>
+            </td>
+            <td style="font-size:0.75rem; white-space:nowrap;">${nodeDeltaHtml}</td>
+       `;
+
+        const childRow = document.createElement('tr');
+        childRow.id = groupId;
+        childRow.style.display = 'none';
+        childRow.style.background = 'rgba(15,23,42,0.45)';
+
+        const childContent = g.items
+            .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+            .map(item => {
+                const shortNode = (item.detail || '').replace(/^Node\s+/i, '').replace(/\s*\(Licensed\)$/i, '');
+                const shortTime = formatEST(item.timestamp, false).replace(/,\s*/, ' ');
+                return `
+            <div style="padding:0.35rem 0.5rem; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; gap:0.5rem; align-items:center; justify-content:space-between;">
+                 <div style="display:flex; align-items:center; gap:0.5rem; min-width:0; flex:1;">
+                     <span class="badge ${item.type === 'ADDED' ? 'badge-green' : 'badge-red'}" style="font-size:0.62rem; min-width:52px; text-align:center; flex-shrink:0;">${item.type}</span>
+                     <span style="font-family:monospace; font-size:0.74rem; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${shortNode}">${shortNode}</span>
+                 </div>
+                 <div style="display:flex; align-items:center; gap:0.4rem; flex-shrink:0;">
+                     ${item.mapid && item.mapid !== '-' ? `<span class="badge badge-blue" style="font-size:0.62rem;" title="MAPID">${item.mapid}</span>` : ''}
+                     ${item.vcpu ? `<span class="badge badge-purple" style="font-size:0.62rem;">${item.vcpu} vCPU</span>` : ''}
+                     <span style="font-family:monospace; font-size:0.68rem; color:var(--text-secondary); white-space:nowrap;">${shortTime}</span>
+                 </div>
+            </div>`;
+            }).join('');
+
+        childRow.innerHTML = `
+            <td colspan="6" style="padding:0;">
+                <div style="max-height:240px; overflow-y:auto; padding:0.35rem 0.75rem 0.5rem 1.5rem;">
+                    ${childContent}
+                </div>
+            </td>
+       `;
+
+        tbody.appendChild(parentRow);
+        tbody.appendChild(childRow);
+    });
 
     return changedClusters;
 }
@@ -5032,8 +5068,11 @@ function renderTrendsChart(data, allowedClusters = null) {
     // Filter logic
     const activeFilters = window._activeTrendsFilters;
     const allClusters = window._allClusters || [];
+    const searchTerm = getTrendsClusterSearchTerm();
 
     const filteredEntries = Object.entries(data).filter(([clusterName, points]) => {
+        if (searchTerm && !clusterName.toLowerCase().includes(searchTerm)) return false;
+
         // Strict Sync Check (Phase 3 improvements)
         if (allowedClusters !== null) {
             if (!allowedClusters.has(clusterName)) return false;
@@ -5074,9 +5113,15 @@ function renderTrendsChart(data, allowedClusters = null) {
 
     if (filteredEntries.length === 0) {
         // Handle empty case
-        const ctx = document.getElementById('trends-chart').getContext('2d');
-        if (trendsChart) trendsChart.destroy();
-        // Maybe clear canvas or show "No selection"
+        const canvas = document.getElementById('trends-chart');
+        if (trendsChart) {
+            trendsChart.destroy();
+            trendsChart = null;
+        }
+        if (canvas) {
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
         return;
     }
 

@@ -661,3 +661,112 @@ def test_report_results_pagination_filtering_and_cache_invalidation(tmp_path):
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_namespace_cpu_run_falls_back_to_saved_daily_rows(tmp_path, monkeypatch):
+    from datetime import date
+    from app.models import NamespaceCPUDaily
+    from app.routers import namespace_cpu as nscpu_router
+    from app.services.namespace_cpu import ThanosQueryError
+
+    database_path = tmp_path / "nscpu_fallback.db"
+    engine = create_engine(
+        f"sqlite:///{database_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        cluster = Cluster(
+            name="prod-east",
+            api_url="https://example.invalid:6443",
+            token="not-used",
+            environment="PROD",
+            datacenter="Azure",
+            namespace_cpu_enabled=True,
+            thanos_url="https://thanos.example.invalid",
+        )
+        session.add(cluster)
+        session.commit()
+        session.refresh(cluster)
+
+        # Saved snapshot rows for Dec 1, Dec 2, and Dec 3
+        for day_str, ns, vcpu in [
+            ("2026-12-01", "saved-empty-fallback", 1.25),
+            ("2026-12-02", "saved-error-fallback", 2.50),
+            ("2026-12-03", "stale-db-row", 0.10),
+        ]:
+            session.add(NamespaceCPUDaily(
+                cluster_id=cluster.id,
+                day=date.fromisoformat(day_str),
+                eastern_day=True,
+                namespace=ns,
+                cluster_name=cluster.name,
+                environment=cluster.environment,
+                usage_json=json.dumps([vcpu] * 24),
+                quota_json=json.dumps([4.0] * 24),
+                mapids_json=json.dumps(["M1"] * 24),
+            ))
+
+        run = ReportRun(
+            template_name="Namespace Average vCPU by Hour (2026-12-01 to 2026-12-03)",
+            report_type="namespace_cpu",
+            config_json=json.dumps({"start": "2026-12-01", "end": "2026-12-03", "fields": ["date_et", "cluster", "namespace", "avg_vcpu"]}),
+            cluster_ids_json=json.dumps([cluster.id]),
+            requested_by="tester",
+            status="QUEUED",
+        )
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        session.add(ReportRunCluster(
+            run_id=run.id,
+            cluster_id=cluster.id,
+            cluster_name=cluster.name,
+            status="QUEUED",
+        ))
+        session.commit()
+        run_id = run.id
+
+    def fake_fetch_day(cluster_obj, day, *, progress=None, attempts=1, query_overrides=None):
+        if day == date(2026, 12, 1):
+            return []  # Simulates past Thanos 15d retention
+        if day == date(2026, 12, 2):
+            raise ThanosQueryError("Thanos timeout")
+        # Live Thanos returns fresh data for Dec 3
+        return [
+            NamespaceCPUDaily(
+                cluster_id=cluster_obj.id,
+                day=day,
+                eastern_day=True,
+                namespace="live-thanos-row",
+                cluster_name=cluster_obj.name,
+                environment=cluster_obj.environment,
+                usage_json=json.dumps([3.75] * 24),
+                quota_json=json.dumps([8.0] * 24),
+                mapids_json=json.dumps(["M2"] * 24),
+            )
+        ]
+
+    monkeypatch.setattr(nscpu_router, "engine", engine)
+    monkeypatch.setattr(nscpu_router, "fetch_day", fake_fetch_day)
+
+    nscpu_router._execute_namespace_cpu_run(run_id)
+
+    with Session(engine) as session:
+        run = session.get(ReportRun, run_id)
+        cr = session.exec(select(ReportRunCluster).where(ReportRunCluster.run_id == run_id)).one()
+        assert run.status == "COMPLETED"
+        assert cr.status == "COMPLETED"
+        assert cr.error is None
+        rows = json.loads(cr.results_json)
+        assert len(rows) == 3
+        by_day = {r["date_et"]: r for r in rows}
+        assert by_day["2026-12-01"]["namespace"] == "saved-empty-fallback"
+        assert by_day["2026-12-01"]["avg_vcpu"] == 1.25
+        assert by_day["2026-12-02"]["namespace"] == "saved-error-fallback"
+        assert by_day["2026-12-02"]["avg_vcpu"] == 2.50
+        assert by_day["2026-12-03"]["namespace"] == "live-thanos-row"
+        assert by_day["2026-12-03"]["avg_vcpu"] == 3.75
+
+    engine.dispose()

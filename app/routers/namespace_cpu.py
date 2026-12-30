@@ -797,8 +797,9 @@ def _execute_namespace_cpu_run(run_id: int) -> None:
                             raise ValueError("Cluster no longer exists.")
                         if not cluster.namespace_cpu_enabled:
                             raise ValueError("Namespace CPU collection is disabled for this cluster.")
-                        # Snapshot cluster attributes before closing the read transaction
-                        # so we don't hold a SQLite transaction open during Thanos HTTP calls.
+                        # Snapshot cluster attributes and any saved NamespaceCPUDaily rows
+                        # before closing the read transaction so we don't hold a SQLite
+                        # transaction open during Thanos HTTP calls.
                         cluster_snapshot = Cluster(
                             id=cluster.id,
                             name=cluster.name,
@@ -809,6 +810,17 @@ def _execute_namespace_cpu_run(run_id: int) -> None:
                             namespace_cpu_enabled=cluster.namespace_cpu_enabled,
                             thanos_url=cluster.thanos_url,
                         )
+                        saved_by_day: dict[date, list[NamespaceCPUDaily]] = {}
+                        saved_records = session.exec(
+                            select(NamespaceCPUDaily).where(
+                                NamespaceCPUDaily.cluster_id == cluster.id,
+                                NamespaceCPUDaily.eastern_day == True,
+                                NamespaceCPUDaily.day.between(start_d, end_d),
+                            )
+                        ).all()
+                        for rec in saved_records:
+                            session.expunge(rec)
+                            saved_by_day.setdefault(rec.day, []).append(rec)
                         session.commit()
 
                         for offset in range(total_days):
@@ -835,12 +847,27 @@ def _execute_namespace_cpu_run(run_id: int) -> None:
                                 )
                             except Exception as error:
                                 detail = str(error) if isinstance(error, ThanosQueryError) else type(error).__name__
-                                logger.warning(
-                                    "Namespace CPU report run %s failed for cluster %s on %s (%s)",
-                                    run.id, cluster_run.cluster_id, day, detail,
-                                )
-                                failures.append(f"{day} · {detail}")
-                                continue
+                                fallback_records = saved_by_day.get(day)
+                                if fallback_records:
+                                    logger.warning(
+                                        "Namespace CPU report run %s failed live Thanos for cluster %s on %s (%s); using %s saved DB row(s)",
+                                        run.id, cluster_run.cluster_id, day, detail, len(fallback_records),
+                                    )
+                                    progress(f"Live Thanos unavailable; using {len(fallback_records)} saved snapshot row(s)")
+                                    day_records = fallback_records
+                                else:
+                                    logger.warning(
+                                        "Namespace CPU report run %s failed for cluster %s on %s (%s)",
+                                        run.id, cluster_run.cluster_id, day, detail,
+                                    )
+                                    failures.append(f"{day} · {detail}")
+                                    continue
+                            else:
+                                if not day_records:
+                                    fallback_records = saved_by_day.get(day)
+                                    if fallback_records:
+                                        progress(f"No live Thanos data; using {len(fallback_records)} saved snapshot row(s)")
+                                        day_records = fallback_records
                             succeeded_days += 1
                             for rec in day_records:
                                 item = summarize(rec, mapid_lookup)
